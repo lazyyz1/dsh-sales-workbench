@@ -132,18 +132,20 @@ export function createEvidenceRoutes({ mobile, analyzeSpeakers, recordings:audio
         return page;
       });
     }
-    const { async: asyncMode } = parameters(url.searchParams, spec === upload ? ['async'] : []);
+    const { async: asyncMode, batchId } = parameters(url.searchParams,
+      spec === upload ? ['async'] : spec === pendingShots ? ['batchId'] : []);
     if (asyncMode !== undefined && asyncMode !== '1') throw invalid();
+    if (batchId !== undefined && !/^[A-Za-z0-9_-]{1,128}$/.test(batchId)) throw invalid();
     if (spec === shotJobs || spec === pendingShots) {
       return mobile.snapshot(() => {
         actor.assertCurrent();
         assertSalesTenant(identity);
-        if (spec === pendingShots) mobile.assertCanWrite(db, actor, {
-          tenantId: tenant, corpId: storage.getCustomer(customerId)?.body?.wecom?.corpId, customerId });
+        const corpId = customerId && storage.getCustomer(customerId)?.body?.wecom?.corpId;
+        if (spec === pendingShots) mobile.assertCanWrite(db, actor, { tenantId: tenant, corpId, customerId });
         if (!actor.bindingId || actor.sessionKind !== 'sales_wecom') {
           throw new RequestError(403, '请使用已绑定企微的销售会话', { code: 'MOBILE_SCOPE_FORBIDDEN' });
         }
-        return jobs.list(identity, customerId, screenshotLinks?.pendingUrls);
+        return jobs.list(identity, customerId, screenshotLinks?.pendingUrls, { batchId, corpId });
       });
     }
     const scope = { tenantId: tenant, corpId: storage.getCustomer(customerId)?.body?.wecom?.corpId, customerId };

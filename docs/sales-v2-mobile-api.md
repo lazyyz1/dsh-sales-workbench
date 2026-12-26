@@ -249,8 +249,8 @@ V4 第三阶段在已授权的客户详情中增加可选字段 `customer.transf
 |---|---|---|
 | `GET /customers/:id/evidence` | 可选 `cursor` 和正整数 `limit`，默认 50，上限 200 | `{messages, nextCursor, coverage, latestActive}`。消息按发生时间和 ID 倒序，末页游标为 null。覆盖状态为 `covered / partial / none`，空客户的最新消息为 null |
 | `POST /customers/:id/screenshots` | `multipart/form-data`，原图最多 9 张，每图可另附 1–8 段。JPEG、PNG、WebP 按文件内容识别。每文件 10 MiB，原图合计 30 MiB，含段和 multipart 边界的整包最多 64 MiB | 新页面带 `?async=1`，按下表处理复用和识别批次。旧页面不传参数，同步等待 200 的 `pending_confirmation`。新识别内容均需人工确认 |
-| `GET /customers/:id/screenshots/pending` | 无 | `{items}`，本客户当前员工和绑定的识别中、待核对和失败批次。待核对项含消息和按上传顺序排列的 `originalUrls` |
-| `GET /screenshot-jobs` | 无 | `{items}`，本人仍可写的客户中所有进行中和待核对批次，只返回摘要 |
+| `GET /customers/:id/screenshots/pending` | 可选 `batchId` | `{items}`，本客户当前员工和绑定的识别中、待核对和失败批次。待核对项含消息和按上传顺序排列的 `originalUrls`。开启上传终态回执后可另返 `terminal` |
+| `GET /screenshot-jobs` | 无 | `{items}`，本人仍可写的客户中所有进行中和待核对批次，只返回摘要。开启上传终态回执后增加 `uploadFeedback: true` |
 | `POST /customers/:id/screenshots/discard` | JSON `{pendingBatchId}`，最多 16 KiB | `{status:"discarded"}`，可放弃排队、运行、退避、失败、待核对批次。已确认的批次不可放弃 |
 | `POST /customers/:id/screenshots/confirm` | JSON `{pendingBatchId, messages?, confirmationSchema?, painPoint?, highRiskConfirmed?, riskVersion?}`，最多 5 MiB。由上传员工使用原绑定在识别完成后 24 小时内确认。编辑消息或确认高风险批次须传 `confirmationSchema: 2`，每行带原始 `sourceIndex`。`painPoint: true` 记一次「挖出痛点」 | `{status:"committed", batchId, insertedCount, dedupedCount, dedupSkippedCount, customerVersion, coachEligible}`。仅 `coachEligible` 为真时自动触发军师，传 `batchId` 到 `batchIds`。超时后以相同请求体重试，有效回执返回首次结果并带 `replayed: true` |
 | `GET /redline/alerts` | 可选 `status, limit, level, category, ownerId, customerId, cursor, paged` | 默认返回告警数组。传 `paged=1` 返回 `{items, nextCursor, counts}`。两种模式的告警行字段一致 |
@@ -311,6 +311,10 @@ for (const { file, image, part, parts, top, height } of slices) {
 #### 异步恢复与高风险确认（V3.1）
 
 服务端随批次持久化 `highRisk`、`riskVersion` 和 `riskReasons[]`。`GET /sales/m-api/customers/:id/screenshots/pending` 与 `GET /sales/m-api/screenshot-jobs` 均按批次返回这三个字段，刷新或重连后仍按最新风险版本核对。
+
+上传终态回执默认关闭，开关见 [销售 SOP](sales-sop-rules.md)。无论开关是否开启，`pending` 只接受一个可选的 `batchId`，值须匹配 `^[A-Za-z0-9_-]{1,128}$`。空值、格式非法、重复或未知参数均返回 400 `INVALID_ARGUMENT`。关闭时省略或传入合法的 `batchId` 都只返回 `{items}`，不输出 `terminal`。开启时省略该参数或批次仍在 `items` 内也不输出 `terminal`。
+
+批次退出列表后，在同一读快照中按当前租户、企业、可写客户、本人和有效绑定核对。仅 `terminal` 的 `pendingBatchId`、`customerId` 都与请求相符且 `status` 为 `committed` 才表示入档，附 `filing`、`insertedCount`、`dedupedCount`、`customerVersion` 和 `committedAt`。待核记录清理后，仍须有未撤销的确认记录，缺少原回执时方式默认 `manual`、两项计数默认 0、客户版本为 null。已撤销或已确认但确认记录缺失为 `revoked`，放弃中为 `discarded`，已过期为 `expired`，无匹配记录统一为 `missing`。这四种结果只含两个编号和状态。
 
 `POST /sales/m-api/customers/:id/screenshots/confirm` 由服务端判定风险。`highRisk === true` 时须提交 `highRiskConfirmed: true`、匹配的 `riskVersion`、`confirmationSchema: 2` 和核对后的完整 `messages`，禁止省略消息快捷确认。缺少确认、版本过期或未按要求提交消息时返回 409 `HIGH_RISK_REVIEW_REQUIRED`，重新拉取批次核对。消息方向未明确时返回 422 `DIRECTION_REQUIRED`。重放已撤销批次的旧回执返回 409 `EVIDENCE_REVOKED`。
 

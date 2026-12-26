@@ -10331,6 +10331,68 @@ function screenshotDraftImages(item, localFiles) {
       let changed = false;
       const listeners = new Set();
       const originals = new Map(), warnings = new Map();
+      // 批次可能在首次轮询前已经完成。只跟踪本次会话提交或轮询见到识别中的批次。
+      const watching = new Map(), checking = new Map(), settled = new Set();
+      const retryCounts = new Map(), maxRetries = 3;
+      const imports = new Map(), background = new Set();
+      let account, session, sessionGeneration = v2SessionGeneration;
+      function resume() {
+        if (started && listeners.size && v2Token && !session) void refresh();
+      }
+      function reset() {
+        cancelTimer(timer);
+        timer = 0;
+        session?.abort();
+        session = inflight = null;
+        changed = blocked = false;
+        for (const map of [watching, checking, settled, retryCounts, originals, warnings]) map.clear();
+        items = []; want = '';
+        for (const listener of listeners) listener(items);
+        resume();
+      }
+      v2SessionListeners.add(() => {
+        if (!v2Token || sessionGeneration !== v2SessionGeneration) {
+          sessionGeneration = v2SessionGeneration;
+          reset();
+        } else resume();
+      });
+      async function checkBatch(id, customerId, feedback, signal) {
+        if (checking.has(id) || settled.has(id)) return;
+        if (!imports.has(customerId) && !(feedback && background.size)) return;
+        const generation = v2SessionGeneration;
+        const path = '/customers/' + encodeURIComponent(customerId) + '/screenshots/pending';
+        checking.set(id, signal);
+        try {
+          const data = await v2Request(path + (feedback ? '?batchId=' + encodeURIComponent(id) : ''), { signal });
+          if (signal.aborted || generation !== v2SessionGeneration || settled.has(id) ||
+              !Array.isArray(data?.items) || items.some(item => item.pendingBatchId === id)) return;
+          const item = data.items.find(entry => entry.pendingBatchId === id);
+          const terminal = feedback && !item && data.terminal?.pendingBatchId === id &&
+            data.terminal.customerId === customerId ? data.terminal : null;
+          // 回包时重新找当前客户的组件。切客后只通知列表，不持有原详情的回调。
+          const receive = imports.get(customerId);
+          if (terminal?.status === 'committed') {
+            settled.add(id);
+            if (!receive) for (const notify of background) notify(terminal);
+          }
+          receive?.(id, item, terminal);
+        } catch (error) {
+          if (signal.aborted || generation !== v2SessionGeneration || settled.has(id)) return;
+          if (!(error?.status >= 500 || ['NETWORK_ERROR', 'REQUEST_TIMEOUT'].includes(error?.code))) return;
+          const retries = retryCounts.get(id) || 0;
+          if (retries >= maxRetries) {
+            // 停止追查。只有服务端的 committed 回执才能通知入档。
+            settled.add(id);
+            return;
+          }
+          retryCounts.set(id, retries + 1);
+          watching.set(id, customerId);
+          schedule();
+        } finally {
+          if (settled.has(id)) retryCounts.delete(id);
+          if (checking.get(id) === signal) checking.delete(id);
+        }
+      }
       const hidden = () => typeof document !== 'undefined' && document.hidden;
       // 测试环境可能没有计时器，没有就只在上传、放弃时手动刷新。
       const later = (fn, ms) => typeof setTimeout === 'function' ? setTimeout(fn, ms) : 0;
@@ -10338,33 +10400,68 @@ function screenshotDraftImages(item, localFiles) {
       function schedule() {
         cancelTimer(timer);
         if (!started || !listeners.size || blocked) return;
-        const delay = hidden() ? 60000 : items.some(item => item.status === 'recognizing') ? 3000 : 30000;
+        const delay = hidden() ? 60000 : watching.size ? 3000 : 30000;
         timer = later(() => void refresh(), delay);
       }
       function refresh() {
         cancelTimer(timer);
         if (inflight) return inflight;
         changed = false;
-        inflight = v2Request('/screenshot-jobs', { timeoutMs: 15000 }).then(data => {
-          if (changed) return;
+        session ??= new AbortController();
+        const { signal } = session;
+        inflight = v2Request('/screenshot-jobs', { timeoutMs: 15000, signal }).then(data => {
+          if (changed || signal.aborted || !Array.isArray(data?.items)) return;
           blocked = false;
-          items = Array.isArray(data?.items) ? data.items : [];
+          items = data.items;
           const live = new Set(items.map(item => item.pendingBatchId));
+          for (const item of items) {
+            if (item.status === 'recognizing' && item.sameBinding !== false)
+              watching.set(item.pendingBatchId, item.customerId);
+            else watching.delete(item.pendingBatchId);
+          }
           for (const map of [originals, warnings]) for (const id of map.keys()) if (!live.has(id)) map.delete(id);
           for (const listener of listeners) listener(items);
-        }, error => { if (!changed && [401, 403].includes(error?.status)) blocked = true; })
-          .finally(() => { inflight = null; if (changed) return refresh(); schedule(); });
+          for (const [id, customerId] of watching) if (!live.has(id)) {
+            watching.delete(id);
+            void checkBatch(id, customerId, data.uploadFeedback === true, signal);
+          }
+        }, error => { if (!signal.aborted && !changed && [401, 403].includes(error?.status)) blocked = true; })
+          .finally(() => {
+            if (signal.aborted) return;
+            inflight = null;
+            if (changed) return refresh();
+            schedule();
+          });
         return inflight;
       }
       return {
         items: () => items,
+        track(customerId, ids) { for (const id of ids) watching.set(id, customerId); },
+        onBatch(customerId, receive) {
+          imports.set(customerId, receive);
+          return () => { if (imports.get(customerId) === receive) imports.delete(customerId); };
+        },
+        onBackground(key, notify) {
+          if (account !== undefined && key !== account) reset();
+          account = key;
+          background.add(notify);
+          return () => background.delete(notify);
+        },
         subscribe(listener) {
+          if (!listeners.size && typeof window !== 'undefined') window.addEventListener?.('sales-account-changed', reset);
           listeners.add(listener);
           listener(items);
-          return () => { listeners.delete(listener); if (!listeners.size) cancelTimer(timer); };
+          return () => {
+            listeners.delete(listener);
+            if (!listeners.size) {
+              cancelTimer(timer);
+              timer = 0;
+              if (typeof window !== 'undefined') window.removeEventListener?.('sales-account-changed', reset);
+            }
+          };
         },
         // 顶栏入口挂载、或刚提交了后台识别时才开始轮询；只渲染单个客户时不额外请求。
-        start() { if (!started) { started = true; void refresh(); } },
+        start() { if (!started || !timer && !inflight) { started = true; void refresh(); } },
         // 上传或放弃后立即刷新；被会话拦下过的也重新试一次。
         kick(submitted = false) {
           if (submitted) started = true;
@@ -10436,7 +10533,7 @@ function screenshotDraftImages(item, localFiles) {
       const live = useRef({});
       live.current = { running, ready };
       const loaded = useRef('');
-      const watching = useRef('');
+      const receiveBatch = useRef(null);
       const [failed, setFailed] = useState(null);
       // 军师页的低风险批次先给摘要，一键确认；展开后逐条核对。
       const [expanded, setExpanded] = useState(false);
@@ -10447,11 +10544,15 @@ function screenshotDraftImages(item, localFiles) {
         const restore = saved && (!saved.draft.expiresAt || Date.parse(saved.draft.expiresAt) > Date.now());
         if (!restore) shotDrafts?.current?.delete(lead.id);
         pending.current = !!restore;
-        loaded.current = ''; watching.current = ''; setFailed(null);
+        loaded.current = ''; setFailed(null);
         setBusy(''); setDraft(restore ? saved.draft : null); setRows(restore ? saved.rows : []); setNotice(null); setReviewOpen(false); setOriginal(null); setExpanded(false);
         const target = files => { if (!controller.signal.aborted) return upload(files); };
         if (triggerUploadRef) triggerUploadRef.current = target;
+        const unsubscribe = shotJobs.onBatch(lead.id, (id, item, terminal) => {
+          if (!controller.signal.aborted) receiveBatch.current(lead.id, id, item, terminal);
+        });
         return () => {
+          unsubscribe();
           controller.abort();
           if (triggerUploadRef?.current === target) triggerUploadRef.current = null;
         };
@@ -10476,44 +10577,48 @@ function screenshotDraftImages(item, localFiles) {
         setNotice(cur => cur?.submitted ? null : cur);
         void loadPending(ready.pendingBatchId, wanted);
       }, [ready?.pendingBatchId, draft?.pendingBatchId, busy]);
-      // 识别中的批次从列表里消失又没有变成待核对：多半是识别失败，查一次原因。
-      useEffect(() => {
-        const id = running?.pendingBatchId;
-        if (id) { watching.current = id; return; }
-        const gone = watching.current;
-        watching.current = '';
-        if (gone && !ready) void loadPending(gone, false);
-      }, [running?.pendingBatchId, ready?.pendingBatchId]);
+      receiveBatch.current = (customerId, id, item, terminal) => {
+        if (customerId !== lead.id || scope.current?.signal.aborted) return;
+        if (item) return showPending(id, item, false);
+        if (terminal?.status === 'revoked') return dropRevoked(id);
+        if (terminal?.status !== 'committed') {
+          setNotice(cur => cur?.submitted?.includes(id) ? null : cur);
+          return;
+        }
+        clearBatch(id);
+        setNotice({ text: terminal.filing === 'automatic-double-read' ? '截图已自动入档。' : '截图已入档。' });
+        onSaved?.(terminal);
+      };
 
-      async function loadPending(id, open, { silent = false } = {}) {
+      async function loadPending(id, open) {
         const signal = scope.current?.signal;
         if (!signal || signal.aborted) return;
         try {
           const data = await v2Request(path + '/pending', { signal, timeoutMs: 20000 });
           if (signal.aborted) return;
           const item = (data?.items || []).find(entry => entry.pendingBatchId === id);
-          if (!item) {
-            if (!silent) setNotice(cur => cur?.submitted ? null : cur);
-            return;
-          }
-          if (item.status === 'failed') {
-            setNotice(null);
-            return setFailed(item);
-          }
-          if (item.status !== 'pending_confirmation' || !Array.isArray(item.messages) || pending.current) return;
-          const files = shotJobs.originals.get(id);
-          const next = { ...item, targetId: lead.id, warnings: shotJobs.warnings.get(id), ...screenshotDraftImages(item, files) };
-          const nextRows = shotDraftRows(item.messages);
-          pending.current = true;
-          shotDrafts?.current?.set(lead.id, { draft: next, rows: nextRows });
-          setFailed(null);
-          setDraft(next); setRows(nextRows); setOriginal(null); setExpanded(false);
-          if (open) shotJobs.want('');
-          if (embedded) setReviewOpen(open);
-          setNotice({ text: '截图识别好了，请逐条核对，改好后保存。' });
+          if (item) showPending(id, item, open);
+          else setNotice(cur => cur?.submitted?.includes(id) ? null : cur);
         } catch (error) {
-          if (!signal.aborted && !silent) setNotice({ error: true, text: error.message });
+          if (!signal.aborted) setNotice({ error: true, text: error.message });
         }
+      }
+      function showPending(id, item, open) {
+        if (item.status === 'failed') {
+          setNotice(null);
+          return setFailed(item);
+        }
+        if (item.status !== 'pending_confirmation' || !Array.isArray(item.messages) || pending.current) return;
+        const files = shotJobs.originals.get(id);
+        const next = { ...item, targetId: lead.id, warnings: shotJobs.warnings.get(id), ...screenshotDraftImages(item, files) };
+        const nextRows = shotDraftRows(item.messages);
+        pending.current = true;
+        shotDrafts?.current?.set(lead.id, { draft: next, rows: nextRows });
+        setFailed(null);
+        setDraft(next); setRows(nextRows); setOriginal(null); setExpanded(false);
+        if (open) shotJobs.want('');
+        if (embedded) setReviewOpen(open);
+        setNotice({ text: '截图识别好了，请逐条核对，改好后保存。' });
       }
       // 取消识别中的批次，或清掉识别失败的批次。
       async function drop(id, text) {
@@ -10573,15 +10678,10 @@ function screenshotDraftImages(item, localFiles) {
             setNotice({
               text: ['已提交识别，可以先处理别的客户。需要核对时会提醒你', ...receipt.warnings].join('。') + '。',
               error: receipt.warnings.length > 0,
-              submitted: true,
+              submitted: receipt.pendingBatchIds,
             });
-            void shotJobs.kick(true).then(() => {
-              if (signal.aborted) return;
-              const liveMine = shotJobs.items().filter(item => item.customerId === lead.id && item.sameBinding !== false);
-              if (!liveMine.some(item => receipt.pendingBatchIds.includes(item.pendingBatchId))) {
-                void loadPending(receipt.pendingBatchIds[0], false, { silent: true });
-              }
-            });
+            shotJobs.track(lead.id, receipt.pendingBatchIds.filter(id => id === result.pendingBatchId || receipt.ownsBatch(id)));
+            void shotJobs.kick(true);
             return true;
           }
           // 没有新图、只有以前上传后还没核对的批次：直接载入第一批，其余的随任务列表依次出现。
@@ -10645,12 +10745,17 @@ function screenshotDraftImages(item, localFiles) {
           if (!signal.aborted) setBusy('');
         }
       }
-      // 证据已撤回：本批草稿和附给军师的批次一起清掉。
-      function dropRevoked(id) {
+      function clearBatch(id) {
+        setFailed(cur => cur?.pendingBatchId === id ? null : cur);
+        if (shotDrafts?.current?.get(lead.id)?.draft?.pendingBatchId === id) shotDrafts.current.delete(lead.id);
+        if (draft?.pendingBatchId !== id) return;
         pending.current = false;
         loaded.current = id;
-        shotDrafts?.current?.delete(lead.id);
-        setDraft(null); setRows([]); setReviewOpen(false); setExpanded(false);
+        setDraft(null); setRows([]); setReviewOpen(false); setExpanded(false); setOriginal(null);
+      }
+      // 证据已撤回：本批草稿和附给军师的批次一起清掉。
+      function dropRevoked(id) {
+        clearBatch(id);
         setNotice({ error: true, text: '这批截图的证据已撤回，已清理本批，请重新上传。' });
         onEvidenceRevoked?.(id);
         void shotJobs.kick();
@@ -13146,6 +13251,11 @@ function screenshotDraftImages(item, localFiles) {
             }))));
     }
 
+    function notifyCustomerUpdated(id) {
+      if (typeof window !== 'undefined' && typeof CustomEvent === 'function' && typeof window.dispatchEvent === 'function')
+        window.dispatchEvent(new CustomEvent('sales-customer-updated', { detail: { id } }));
+    }
+
     // 统一 PC 客户工作台（整合原「待办」+「全部客户池」+ 两栏客户档案）
     function CrmTodoBoard({ quickShotPicker, drafts, revision, wecomAccount = '', externalSelectedId = '', navParams = null, onSelectCustomer,
       onSyncAccounts, onArchiveSettings, tools = {} }) {
@@ -13181,6 +13291,7 @@ function screenshotDraftImages(item, localFiles) {
       const [legacy, setLegacy] = useState(false);
       const [sessionRevoked, setSessionRevoked] = useState(false);
       const cycle = useRef(null);
+      const requestedFilters = useRef(filters);
       const listSeqRef = useRef(0);
       const shell = useRef(null);
       const callScope = useRef(null);
@@ -13211,6 +13322,7 @@ function screenshotDraftImages(item, localFiles) {
         if (list) list.scrollTop = 0;
       }
       async function first(next, reset = true) {
+        requestedFilters.current = next;
         cycle.current?.abort();
         const controller = new AbortController();
         cycle.current = controller;
@@ -13222,6 +13334,7 @@ function screenshotDraftImages(item, localFiles) {
           if (controller.signal.aborted || listSeqRef.current !== seq) return;
           setSessionRevoked(false);
           setLegacy(result.legacy);
+          requestedFilters.current = result.query;
           setFilters(result.query);
           setPage(result.data);
           if (reset) resetScroll();
@@ -13298,9 +13411,30 @@ function screenshotDraftImages(item, localFiles) {
       const items = !sopFilter ? rawItems
         : sopFilter === 'ai' ? rawItems.filter(c => c.aiPendingSuggestion || c.gradeSuggestion)
           : rawItems.filter(c => c.screenshotUpload?.suggested);
-      const activeId = sessionRevoked ? ''
-        : (selectedId && (selectedId === externalSelectedId || items.some(c => c.id === selectedId))
-          ? selectedId : (externalSelectedId || items[0]?.id || ''));
+      // 默认打开的首户也要保留到用户主动换筛选，后台刷新不应卸载编辑中的详情。
+      const filterKey = crmListQuery(filters).toString() + ':' + sopFilter;
+      const [opened, setOpened] = useState(null);
+      const pinned = opened?.filterKey === filterKey || draftIds.has(opened?.id) ? opened?.id : '';
+      const activeId = sessionRevoked ? '' : selectedId || externalSelectedId || pinned || items[0]?.id || '';
+      useEffect(() => {
+        if (!activeId) setOpened(null);
+        else setOpened({ id: activeId, filterKey });
+      }, [activeId, filterKey]);
+      function releaseGoneCustomer(id) {
+        setOpened(current => current?.id === id ? null : current);
+        setSelectedId(current => current === id ? '' : current);
+        if (externalSelectedId === id) onSelectCustomer?.('');
+      }
+      useEffect(() => {
+        if (sessionRevoked || tools.canQueryShots === false) return;
+        return shotJobs.onBackground(tools.personId, terminal => {
+          // 后台回执只重读当前筛选（含上传分组计数），不调用 open 或改动当前详情。
+          const id = terminal.customerId;
+          if (shotDrafts.current.get(id)?.draft?.pendingBatchId === terminal.pendingBatchId) shotDrafts.current.delete(id);
+          void first(requestedFilters.current, false);
+          notifyCustomerUpdated(id);
+        });
+      }, [sessionRevoked, tools.canQueryShots, tools.personId]);
       const activeCard = items.find(c => c.id === activeId) || null;
       // P1-05: 保留无头跨客户到期提醒与计划摘要订阅（不渲染厚重日程轴，仅到期时轻提醒 + 开放「我的安排」队列）
       const visiblePlanIds = [...new Set([activeId, ...rawItems.slice(-49).map(c => c.id)]
@@ -13388,7 +13522,7 @@ function screenshotDraftImages(item, localFiles) {
         setSelectedId(activeId);
         onSelectCustomer?.(activeId);
         setPlanRevision(n => n + 1);
-        void first(filters, false);
+        void first(requestedFilters.current, false);
       }
       const schedule = () => setQueue({ bucket: 'active' });
       const openPendingCalls = () => {
@@ -13446,7 +13580,7 @@ function screenshotDraftImages(item, localFiles) {
           activeId ? h(CrmStatusPanel, {
             key: activeId, id: activeId, quickShotPicker, noteDrafts, shotDrafts, draftStore: mediaDrafts, onDraftChange,
             focusTask: taskFocus?.customerId === activeId ? taskFocus : null, onLabel: setCurrentLabel,
-            onPlanChanged: changed, onChanged: changed,
+            onPlanChanged: changed, onChanged: changed, onGone: releaseGoneCustomer,
             canEdit: activeCard ? (activeCard.canEdit !== false && !activeCard.readOnly) : true,
             drawer, setDrawer, personId: tools.personId, personName:tools.personName, onArchiveSettings,
             onOpenCoach: tools.onOpenCoach,
@@ -14019,7 +14153,7 @@ function screenshotDraftImages(item, localFiles) {
           button('取消', { disabled: busy, onClick: onCancel })));
     }
 
-    function CrmStatusPanel({ id, canEdit, onChanged, onArchiveSettings, focusTask, onPlanChanged, quickShotPicker, noteDrafts, shotDrafts, onLabel, draftStore, onDraftChange, drawer, setDrawer, personId, personName, onOpenCoach, coachReturn = null, onEvidenceShown }) {
+    function CrmStatusPanel({ id, canEdit, onChanged, onGone, onArchiveSettings, focusTask, onPlanChanged, quickShotPicker, noteDrafts, shotDrafts, onLabel, draftStore, onDraftChange, drawer, setDrawer, personId, personName, onOpenCoach, coachReturn = null, onEvidenceShown }) {
       const [detail, setDetail] = useState(null);
       const [error, setError] = useState('');
       const [gone, setGone] = useState(false);
@@ -14129,6 +14263,9 @@ function screenshotDraftImages(item, localFiles) {
       useEffect(() => {
         if (gone || revokedWrite) invalidateReview();
       }, [gone, revokedWrite]);
+      useEffect(() => {
+        if (gone || v2Revocation(plan.error?.code) === 'customer') onGone?.(id);
+      }, [gone, plan.error?.code, id]);
       // P0-07 / R-03: 动态撤权或转交降为只读时，立即关闭已打开的编辑弹窗并阻止旧回调写入
       useEffect(() => {
         if (!liveEditable) {
@@ -14369,16 +14506,14 @@ function screenshotDraftImages(item, localFiles) {
         plan.refresh();
         void load();
         onChanged?.();
-        if (typeof window !== 'undefined' && typeof CustomEvent === 'function' && typeof window.dispatchEvent === 'function') {
-          window.dispatchEvent(new CustomEvent('sales-customer-updated', { detail: { id } }));
-        }
+        notifyCustomerUpdated(id);
       }
       function onMediaSaved(type, receipt) {
         if (scope.current?.signal.aborted) return;
         if (type === 'shot') {
           const count = Number(receipt?.insertedCount) || 0;
           const skipped = Number(receipt?.dedupedCount ?? receipt?.dedupSkippedCount) || 0;
-          setPipelineReceipt((receipt?.replayed ? '原回执 · ' : '') + '已保存 ' + count + ' 条，跳过 ' + skipped + ' 条' +
+          setPipelineReceipt((receipt?.filing === 'automatic-double-read' ? '自动入档 · ' : receipt?.replayed ? '原回执 · ' : '') + '已保存 ' + count + ' 条，跳过 ' + skipped + ' 条' +
             (receipt?.painPointRecorded ? ' · 已记挖出痛点' : ''));
         }
         notifyCustomerMediaUpdated();

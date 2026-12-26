@@ -18,7 +18,7 @@ export function evidenceActor({ actor, person, session, ownerTenantFor, customer
     bindingId: session.bindingId, sessionEpoch: session.credentialEpoch, expiresAt: session.expiresAt };
 }
 
-export function createMobileEvidence({ storage, folder, tenantKey, screenshotVlm, mobileAi, modelOptions, ai, sandbox, fetchImpl, now,
+export function createMobileEvidence({ storage, folder, tenantKey, screenshotVlm, uploadFeedback, mobileAi, modelOptions, ai, sandbox, fetchImpl, now,
   queueDossier, onRedlineAlert, onRedlineResolve, reviewOwnerForCard, resolveSalesTask }) {
   const { requireVlm, parse } = createScreenshotVlm({ screenshotVlm, mobileAi, modelOptions, fetchImpl, ai, sandbox });
   let pool;
@@ -70,7 +70,7 @@ export function createMobileEvidence({ storage, folder, tenantKey, screenshotVlm
   function services(connection) {
     const value = onConnection(connection ?? storage.open());
     if (!connection) {
-      pool ??= createScreenshotJobs({ db: value.db, storage, screenshots: value.screenshots, config: screenshotVlm,
+      pool ??= createScreenshotJobs({ db: value.db, storage, screenshots: value.screenshots, config: screenshotVlm, uploadFeedback,
         now, parse, requireVlm, assertCanWrite, resolveActor: (person, grant) => evidenceActor(resolveSalesTask(person, grant)) });
       value.jobs = pool;
     }

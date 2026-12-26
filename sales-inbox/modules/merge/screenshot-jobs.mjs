@@ -12,7 +12,7 @@ const positive = (value, fallback) => Number.isSafeInteger(value) && value > 0 ?
 const warn = () => process.emitWarning('截图任务处理异常，请检查工作台存储和媒体目录');
 const scope = batch => ({ tenantId: batch.tenantKey, corpId: batch.corpId, customerId: batch.customerId });
 
-export function createScreenshotJobs({ db, storage, screenshots, parse, requireVlm, resolveActor, assertCanWrite, now, config }) {
+export function createScreenshotJobs({ db, storage, screenshots, parse, requireVlm, resolveActor, assertCanWrite, now, config, uploadFeedback }) {
   const concurrency = positive(config?.concurrency, 4);
   const perPerson = positive(config?.perPersonConcurrency, 2);
   const calls = positive(config?.segmentConcurrency, 8);
@@ -337,9 +337,32 @@ export function createScreenshotJobs({ db, storage, screenshots, parse, requireV
     if (!rows.length && !active.size) lastTurn.clear();
   }
 
-  function list(identity, customerId, signOriginals) {
+  // 只取回执摘要。原批次仍在时也必须以同作用域的确认记录为准，撤销后不能重放成功。
+  function terminal(batchId, tenant, corpId, customerId, person, binding, at) {
+    const base = { pendingBatchId: batchId, customerId };
+    const args = [batchId, tenant, corpId, customerId, person, binding];
+    const pending = db.prepare(`SELECT confirmed_at, discarding_at, expires_at,
+      CASE WHEN confirmed_at IS NOT NULL THEN payload_json->'$.receipt' END AS receipt
+      FROM pending_screenshot_batches WHERE batch_id=? AND tenant_key=? AND corp_id=?
+      AND customer_id=? AND person_id=? AND binding_id=?`).get(...args);
+    if (pending && pending.confirmed_at == null) {
+      if (pending.discarding_at != null) return { ...base, status: 'discarded' };
+      return { ...base, status: pending.expires_at <= at ? 'expired' : 'missing' };
+    }
+    const confirmed = db.prepare(`SELECT committed_at, revoked_at FROM confirmed_screenshot_batches
+      WHERE batch_id=? AND tenant_id=? AND corp_id=? AND customer_id=? AND person_id=? AND binding_id=?`).get(...args);
+    if (!confirmed && !pending) return { ...base, status: 'missing' };
+    if (!confirmed || confirmed.revoked_at != null) return { ...base, status: 'revoked' };
+    const receipt = JSON.parse(pending?.receipt ?? 'null');
+    return { ...base, status: 'committed', filing: receipt?.filing || 'manual',
+      insertedCount: receipt?.insertedCount ?? 0, dedupedCount: receipt?.dedupedCount ?? receipt?.dedupSkippedCount ?? 0,
+      customerVersion: receipt?.customerVersion ?? null, committedAt: iso(pending?.confirmed_at ?? confirmed.committed_at) };
+  }
+
+  function list(identity, customerId, signOriginals, { batchId, corpId } = {}) {
     const tenant = identity.workspaceTenant(), person = identity.person.id;
     const binding = String(identity.session.bindingId);
+    const at = now();
     const { access } = identity.customerAccess.snapshot(identity);
     const detail = customerId !== undefined;
     const filter = 'tenant_key=? AND person_id=?' + (detail ? ' AND customer_id=? AND binding_id=?' : '');
@@ -350,7 +373,7 @@ export function createScreenshotJobs({ db, storage, screenshots, parse, requireV
       (SELECT count(*) FROM screenshot_job_segments s WHERE s.batch_id=j.batch_id AND s.state='done') AS completed,
       json_object('risk',input_json->'$.batch.risk') AS upload_json,
       expires_at,available_at FROM screenshot_jobs j WHERE ${filter} AND
-      (state!='failed' OR (? AND expires_at>?))`).all(...args, Number(detail), now());
+      (state!='failed' OR (? AND expires_at>?))`).all(...args, Number(detail), at);
     const drafts = db.prepare(`SELECT batch_id,corp_id,customer_id,binding_id,created_at,expires_at,
       json_array_length(media_refs_json) AS file_count,
       coalesce(json_array_length(upload_json,'$.originalSlots'), json_array_length(media_refs_json) + coalesce(json_array_length(upload_json,'$.duplicateImages'),0)) AS original_count,
@@ -358,7 +381,7 @@ export function createScreenshotJobs({ db, storage, screenshots, parse, requireV
       coalesce(upload_json->>'$.segmentCount',json_array_length(media_refs_json)) AS total,
       mismatch_reason,upload_json ${detail ? ',customer_name,partner_title,payload_json' : ''}
       FROM pending_screenshot_batches WHERE ${filter} AND confirmed_at IS NULL AND discarding_at IS NULL
-      AND expires_at>?`).all(...args, now());
+      AND expires_at>?`).all(...args, at);
     const bindings = new Set(db.prepare(`SELECT id FROM employee_wecom_accounts
       WHERE employee_id=? AND status='active' AND binding_status='verified'`).all(person).map(row => String(row.id)));
     const items = [], customers = new Map();
@@ -384,13 +407,20 @@ export function createScreenshotJobs({ db, storage, screenshots, parse, requireV
       } else if (row.state === 'failed') {
         Object.assign(item, { status: 'failed', code: row.error_code, expiresAt: iso(row.expires_at), attempts: row.attempts });
       } else {
-        const retry = row.state === 'queued' && row.attempts > 0 && row.available_at > now();
+        const retry = row.state === 'queued' && row.attempts > 0 && row.available_at > at;
         Object.assign(item, { status: 'recognizing', phase: retry ? 'retrying' : row.state, attempts: row.attempts,
           ...(retry && { retryAt: iso(row.available_at) }) });
       }
       items.push(item);
     }
-    return { items: items.sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt)) };
+    const result = { items: items.sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt)) };
+    if (uploadFeedback && !detail) result.uploadFeedback = true;
+    if (uploadFeedback && detail && batchId && !items.some(item => item.pendingBatchId === batchId)) {
+      if (!bindings.has(binding) || identity.session.corpId !== corpId)
+        throw new RequestError(403, '请使用已绑定企微的销售会话', { code: 'MOBILE_SCOPE_FORBIDDEN' });
+      result.terminal = terminal(batchId, tenant, corpId, customerId, person, binding, at);
+    }
+    return result;
   }
 
   return { submit, discard, list,

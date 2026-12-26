@@ -10,7 +10,7 @@ import { coachSequence } from '../sales-inbox/call-context.mjs';
 import { communicationSourcesByDate } from '../sales-inbox/customer-evidence.mjs';
 import { screenshotDaily, screenshotGrouped } from '../scripts/report-screenshot-vlm.mjs';
 import { screenshotMedia } from '../sales-inbox/modules/evidence-guard/screenshot-media.mjs';
-import { readChatMessages } from '../sales-inbox/modules/evidence-guard/evidence.mjs';
+import { createEvidenceStore, readChatMessages } from '../sales-inbox/modules/evidence-guard/evidence.mjs';
 import { routeFor } from '../sales-inbox/core/routes.mjs';
 import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
 import { fixture } from './fixtures/b1-mobile.mjs';
@@ -39,8 +39,8 @@ async function until(condition) {
   }
 }
 
-function setup(t, screenshotFetch, { modelQuota, transcribe, archive, ...screenshotConfig } = {}) {
-  const f = fixture(t, { screenshotFetch, screenshotConfig, modelQuota, transcribe, ...archive });
+function setup(t, screenshotFetch, { env, modelQuota, transcribe, archive, ...screenshotConfig } = {}) {
+  const f = fixture(t, { env, screenshotFetch, screenshotConfig, modelQuota, transcribe, ...archive });
   f.lead = (key, owner = f.seller, extra) => {
     const id = weComCustomerId(f.corp, key);
     f.customer(id, owner, { name: '客户', wecom: { externalId: key, corpId: f.corp, memberId: owner.name }, ...extra });
@@ -63,6 +63,108 @@ function setup(t, screenshotFetch, { modelQuota, transcribe, archive, ...screens
   };
   return f;
 }
+
+test('上传回执关闭时仍校验 batchId，合法值只返回 items', async t => {
+  const f = setup(t, success, { env: { DSH_SALES_UPLOAD_FEEDBACK: '0' } });
+  const pending = path(f.lead('feedback-off')) + '/pending?batchId=';
+  for (const value of ['', 'a.b', 'x'.repeat(129), 'a&batchId=b', 'a&extra=1']) {
+    assert.equal((await f.http(pending + value, { status: 400 })).code, 'INVALID_ARGUMENT');
+  }
+  for (const value of ['A', 'aZ0-' + '_'.repeat(124)]) {
+    assert.deepEqual(await f.http(pending + value), { items: [] });
+  }
+});
+
+test('上传回执按实例开启，默认和非精确配置保持旧响应，待核对项原样返回', async t => {
+  const enabled = setup(t, success, { env: { DSH_SALES_UPLOAD_FEEDBACK: '1' } });
+  for (const config of [{}, { env: { DSH_SALES_UPLOAD_FEEDBACK: 'true' }, uploadFeedback: 1 }]) {
+    const f = setup(t, () => success(), config);
+    const id = f.lead('off');
+    const { pendingBatchId } = await f.upload(id, { query: '', status: 200 });
+    assert.deepEqual(Object.keys(await f.http('screenshot-jobs')), ['items']);
+    const pending = path(id) + '/pending';
+    const normal = await f.http(pending);
+    assert.deepEqual(Object.keys(normal), ['items']);
+    assert.equal(normal.items.length, 1);
+    const queried = await f.http(pending + '?batchId=' + pendingBatchId);
+    assert.deepEqual(Object.keys(queried), ['items']);
+    // 每次读取签发新的原图链接。
+    const withoutLinks = ({ originalUrls, ...item }) => item;
+    assert.deepEqual(queried.items.map(withoutLinks), normal.items.map(withoutLinks));
+    await f.http(path(id) + '/confirm', { body: { pendingBatchId } });
+    assert.deepEqual(await f.http(pending + '?batchId=' + pendingBatchId), { items: [] });
+  }
+  assert.deepEqual(await enabled.http('screenshot-jobs'), { items: [], uploadFeedback: true });
+  const pending = path(enabled.lead('on')) + '/pending';
+  assert.deepEqual(await enabled.http(pending), { items: [] });
+  assert.equal((await enabled.http(pending + '?batchId=unknown')).terminal.status, 'missing');
+  for (const query of ['batchId=', 'batchId=a.b', 'batchId=' + 'x'.repeat(129), 'batchId=a&batchId=b', 'batchId=x&extra=1']) {
+    assert.equal((await enabled.http(pending + '?' + query, { status: 400 })).code, 'INVALID_ARGUMENT');
+  }
+  await enabled.http('screenshot-jobs?batchId=x', { status: 400 });
+});
+
+test('上传回执复验手动确认、跨户和跨人、撤销、确认缺失及清理后的确认记录', async t => {
+  const f = setup(t, () => success(), { uploadFeedback: true });
+  const customerId = f.lead('manual');
+  const { pendingBatchId } = await f.upload(customerId, { query: '', status: 200 });
+  const query = (id = customerId, options) => f.http(path(id) + '/pending?batchId=' + pendingBatchId, options);
+  const draft = await query();
+  assert.equal(draft.items[0].status, 'pending_confirmation');
+  assert.ok(!('terminal' in draft));
+  const manual = await f.http(path(customerId) + '/confirm', { body: { pendingBatchId, includeAnchors: true } });
+  const base = { pendingBatchId, customerId };
+  const committedAt = new Date(f.now()).toISOString();
+  assert.deepEqual(await query(), { items: [], terminal: { ...base, status: 'committed', filing: 'manual',
+    insertedCount: 1, dedupedCount: 0, customerVersion: manual.customerVersion, committedAt } });
+  for (const who of [f.seller, f.manager]) {
+    const id = f.lead('other-' + who.name, who);
+    assert.deepEqual(await query(id, { who }), { items: [], terminal: { pendingBatchId, customerId: id, status: 'missing' } });
+  }
+  await query(customerId, { who: f.manager, status: 403 });
+  await query(customerId, { who: f.boss, status: 403 });
+  f.storage.updateCustomer(customerId, row => ({ ...row, owner: { id: f.manager.id } }));
+  assert.deepEqual(await query(customerId, { who: f.manager }), { items: [], terminal: { ...base, status: 'missing' } });
+  await query(customerId, { status: 403 });
+  f.storage.updateCustomer(customerId, row => ({ ...row, owner: { id: f.seller.id } }));
+  const update = sql => f.write(db => db.prepare(sql + ' WHERE batch_id=?').run(pendingBatchId));
+  update("UPDATE confirmed_screenshot_batches SET person_id='other'");
+  assert.deepEqual((await query()).terminal, { ...base, status: 'revoked' });
+  f.write(db => db.prepare('UPDATE confirmed_screenshot_batches SET person_id=? WHERE batch_id=?').run(f.seller.id, pendingBatchId));
+  update('DELETE FROM pending_screenshot_batches');
+  assert.deepEqual((await query()).terminal, { ...base, status: 'committed', filing: 'manual',
+    insertedCount: 0, dedupedCount: 0, customerVersion: null, committedAt });
+  update("UPDATE confirmed_screenshot_batches SET tenant_id='other'");
+  assert.deepEqual((await query()).terminal, { ...base, status: 'missing' });
+  update("UPDATE confirmed_screenshot_batches SET tenant_id='tenant', revoked_at=1");
+  assert.deepEqual((await query()).terminal, { ...base, status: 'revoked' });
+});
+
+test('上传回执只在识别和失败项退出后返回，区分到期、放弃中及清理', async t => {
+  const gate = Promise.withResolvers();
+  const f = setup(t, () => gate.promise, { uploadFeedback: true });
+  const id = f.lead('expire');
+  const { pendingBatchId } = await f.upload(id);
+  const query = () => f.http(path(id) + '/pending?batchId=' + pendingBatchId);
+  assert.equal((await query()).items[0].status, 'recognizing');
+  assert.ok(!('terminal' in await query()));
+  gate.resolve(success());
+  await until(() => drafts(f).length);
+  f.advance(86_400_000);
+  assert.equal((await query()).terminal.status, 'expired');
+  f.write(db => db.prepare('UPDATE pending_screenshot_batches SET discarding_at=?, expires_at=? WHERE batch_id=?')
+    .run(f.now(), f.now() + 1000, pendingBatchId));
+  assert.equal((await query()).terminal.status, 'discarded');
+  await f.http(path(id) + '/discard', { body: { pendingBatchId } });
+  assert.ok(['discarded','missing'].includes((await query()).terminal.status));
+  const failure = setup(t, () => compact([]), { uploadFeedback: true });
+  const other = failure.lead('failed');
+  const batch = await failure.upload(other);
+  await until(() => job(failure, batch.pendingBatchId)?.state === 'failed');
+  const failed = await failure.http(path(other) + '/pending?batchId=' + batch.pendingBatchId);
+  assert.equal(failed.items[0].status, 'failed');
+  assert.ok(!('terminal' in failed));
+});
 
 test('通话识别区分语音消息、未接听与接通，文件名时间和时长只作推荐', () => {
   for(const text of ['语音通话 对方未接听','已取消','语音通话 00:00','语音消息 16秒','方便语音通话吗？','电话 13800000000']) assert.equal(screenshotCall(text),null);
@@ -497,7 +599,7 @@ test('上游响应体无法解析和永久 HTTP 错误不重试，连续失败�
 
 test('原会话过期仍能完成，同一销售的其他有效绑定只见摘要，勿扰客户确认不触发军师', async t => {
   const gate = Promise.withResolvers();
-  const f = setup(t, () => gate.promise);
+  const f = setup(t, () => gate.promise, { uploadFeedback: true });
   const id = f.lead('second-binding');
   f.storage.updateCustomer(id, row => ({ ...row, crmV2: { ...row.crmV2, contactRestricted: true } }));
   f.directory.bind(f.seller.id, { corpId: f.corp, userId: 'second', name: '二号' });
@@ -521,6 +623,9 @@ test('原会话过期仍能完成，同一销售的其他有效绑定只见摘�
   for (const suffix of ['/discard', '/confirm']) assert.equal((await otherBinding(path(id) + suffix, true)).status, 403);
   const result = await f.http(path(id) + '/confirm', { body: { pendingBatchId } });
   assert.equal(result.coachEligible, false);
+  const cross = await otherBinding(path(id) + '/pending?batchId=' + pendingBatchId);
+  assert.equal(cross.status, 200);
+  assert.deepEqual(await cross.json(), { items: [], terminal: { pendingBatchId, customerId: id, status: 'missing' } });
 });
 
 test('旧同步上传与新页面共用并发，旧草稿可回读并按 24 小时过期，不允许越权查询', async t => {
@@ -926,7 +1031,7 @@ for (const scenario of ['一致','姓名冲突','方向不同','数字不同','�
       const direction=review&&scenario==='方向不同'?'o':'i';
       const text=review&&scenario==='数字不同'?'我们有50名学生':'我们有15名学生';
       return Response.json({choices:[{message:{content:JSON.stringify({t:title,m:[[direction,text]],safe:scenario!=='不安全'})}}]});
-    },{autoFile:scenario!=='开关关闭'});
+    },{autoFile:scenario!=='开关关闭',uploadFeedback:true});
     const lead=f.lead('file');
     const {pendingBatchId}=await f.upload(lead,{files:['两张一致','混图'].includes(scenario)?[1,2]:[1]});
     await until(()=>drafts(f).length);
@@ -936,5 +1041,15 @@ for (const scenario of ['一致','姓名冲突','方向不同','数字不同','�
     assert.equal(!!row.confirmed_at,accepted);
     if (accepted) assert.equal(JSON.parse(row.payload_json).receipt.filing,'automatic-double-read');
     assert.equal(f.storage.read(db=>db.prepare('SELECT count(*) n FROM confirmed_screenshot_batches').get().n),Number(accepted));
+    const query = () => f.http(path(lead) + '/pending?batchId=' + pendingBatchId);
+    if (accepted) {
+      const { terminal } = await query();
+      assert.equal(terminal.status, 'committed');
+      assert.equal(terminal.filing, 'automatic-double-read');
+      assert.equal(terminal.pendingBatchId, pendingBatchId);
+      assert.equal(terminal.customerId, lead);
+      createEvidenceStore(f.storage.open()).revokeBatch({ tenantKey: 'tenant', corpId: f.corp, customerId: lead, batchId: pendingBatchId });
+      assert.deepEqual((await query()).terminal, { pendingBatchId, customerId: lead, status: 'revoked' });
+    } else assert.ok(!('terminal' in await query()));
   });
 }

@@ -760,6 +760,11 @@
             }))));
     }
 
+    function notifyCustomerUpdated(id) {
+      if (typeof window !== 'undefined' && typeof CustomEvent === 'function' && typeof window.dispatchEvent === 'function')
+        window.dispatchEvent(new CustomEvent('sales-customer-updated', { detail: { id } }));
+    }
+
     // 统一 PC 客户工作台（整合原「待办」+「全部客户池」+ 两栏客户档案）
     function CrmTodoBoard({ quickShotPicker, drafts, revision, wecomAccount = '', externalSelectedId = '', navParams = null, onSelectCustomer,
       onSyncAccounts, onArchiveSettings, tools = {} }) {
@@ -795,6 +800,7 @@
       const [legacy, setLegacy] = useState(false);
       const [sessionRevoked, setSessionRevoked] = useState(false);
       const cycle = useRef(null);
+      const requestedFilters = useRef(filters);
       const listSeqRef = useRef(0);
       const shell = useRef(null);
       const callScope = useRef(null);
@@ -825,6 +831,7 @@
         if (list) list.scrollTop = 0;
       }
       async function first(next, reset = true) {
+        requestedFilters.current = next;
         cycle.current?.abort();
         const controller = new AbortController();
         cycle.current = controller;
@@ -836,6 +843,7 @@
           if (controller.signal.aborted || listSeqRef.current !== seq) return;
           setSessionRevoked(false);
           setLegacy(result.legacy);
+          requestedFilters.current = result.query;
           setFilters(result.query);
           setPage(result.data);
           if (reset) resetScroll();
@@ -912,9 +920,30 @@
       const items = !sopFilter ? rawItems
         : sopFilter === 'ai' ? rawItems.filter(c => c.aiPendingSuggestion || c.gradeSuggestion)
           : rawItems.filter(c => c.screenshotUpload?.suggested);
-      const activeId = sessionRevoked ? ''
-        : (selectedId && (selectedId === externalSelectedId || items.some(c => c.id === selectedId))
-          ? selectedId : (externalSelectedId || items[0]?.id || ''));
+      // 默认打开的首户也要保留到用户主动换筛选，后台刷新不应卸载编辑中的详情。
+      const filterKey = crmListQuery(filters).toString() + ':' + sopFilter;
+      const [opened, setOpened] = useState(null);
+      const pinned = opened?.filterKey === filterKey || draftIds.has(opened?.id) ? opened?.id : '';
+      const activeId = sessionRevoked ? '' : selectedId || externalSelectedId || pinned || items[0]?.id || '';
+      useEffect(() => {
+        if (!activeId) setOpened(null);
+        else setOpened({ id: activeId, filterKey });
+      }, [activeId, filterKey]);
+      function releaseGoneCustomer(id) {
+        setOpened(current => current?.id === id ? null : current);
+        setSelectedId(current => current === id ? '' : current);
+        if (externalSelectedId === id) onSelectCustomer?.('');
+      }
+      useEffect(() => {
+        if (sessionRevoked || tools.canQueryShots === false) return;
+        return shotJobs.onBackground(tools.personId, terminal => {
+          // 后台回执只重读当前筛选（含上传分组计数），不调用 open 或改动当前详情。
+          const id = terminal.customerId;
+          if (shotDrafts.current.get(id)?.draft?.pendingBatchId === terminal.pendingBatchId) shotDrafts.current.delete(id);
+          void first(requestedFilters.current, false);
+          notifyCustomerUpdated(id);
+        });
+      }, [sessionRevoked, tools.canQueryShots, tools.personId]);
       const activeCard = items.find(c => c.id === activeId) || null;
       // P1-05: 保留无头跨客户到期提醒与计划摘要订阅（不渲染厚重日程轴，仅到期时轻提醒 + 开放「我的安排」队列）
       const visiblePlanIds = [...new Set([activeId, ...rawItems.slice(-49).map(c => c.id)]
@@ -1002,7 +1031,7 @@
         setSelectedId(activeId);
         onSelectCustomer?.(activeId);
         setPlanRevision(n => n + 1);
-        void first(filters, false);
+        void first(requestedFilters.current, false);
       }
       const schedule = () => setQueue({ bucket: 'active' });
       const openPendingCalls = () => {
@@ -1060,7 +1089,7 @@
           activeId ? h(CrmStatusPanel, {
             key: activeId, id: activeId, quickShotPicker, noteDrafts, shotDrafts, draftStore: mediaDrafts, onDraftChange,
             focusTask: taskFocus?.customerId === activeId ? taskFocus : null, onLabel: setCurrentLabel,
-            onPlanChanged: changed, onChanged: changed,
+            onPlanChanged: changed, onChanged: changed, onGone: releaseGoneCustomer,
             canEdit: activeCard ? (activeCard.canEdit !== false && !activeCard.readOnly) : true,
             drawer, setDrawer, personId: tools.personId, personName:tools.personName, onArchiveSettings,
             onOpenCoach: tools.onOpenCoach,
@@ -1633,7 +1662,7 @@
           button('取消', { disabled: busy, onClick: onCancel })));
     }
 
-    function CrmStatusPanel({ id, canEdit, onChanged, onArchiveSettings, focusTask, onPlanChanged, quickShotPicker, noteDrafts, shotDrafts, onLabel, draftStore, onDraftChange, drawer, setDrawer, personId, personName, onOpenCoach, coachReturn = null, onEvidenceShown }) {
+    function CrmStatusPanel({ id, canEdit, onChanged, onGone, onArchiveSettings, focusTask, onPlanChanged, quickShotPicker, noteDrafts, shotDrafts, onLabel, draftStore, onDraftChange, drawer, setDrawer, personId, personName, onOpenCoach, coachReturn = null, onEvidenceShown }) {
       const [detail, setDetail] = useState(null);
       const [error, setError] = useState('');
       const [gone, setGone] = useState(false);
@@ -1743,6 +1772,9 @@
       useEffect(() => {
         if (gone || revokedWrite) invalidateReview();
       }, [gone, revokedWrite]);
+      useEffect(() => {
+        if (gone || v2Revocation(plan.error?.code) === 'customer') onGone?.(id);
+      }, [gone, plan.error?.code, id]);
       // P0-07 / R-03: 动态撤权或转交降为只读时，立即关闭已打开的编辑弹窗并阻止旧回调写入
       useEffect(() => {
         if (!liveEditable) {
@@ -1983,16 +2015,14 @@
         plan.refresh();
         void load();
         onChanged?.();
-        if (typeof window !== 'undefined' && typeof CustomEvent === 'function' && typeof window.dispatchEvent === 'function') {
-          window.dispatchEvent(new CustomEvent('sales-customer-updated', { detail: { id } }));
-        }
+        notifyCustomerUpdated(id);
       }
       function onMediaSaved(type, receipt) {
         if (scope.current?.signal.aborted) return;
         if (type === 'shot') {
           const count = Number(receipt?.insertedCount) || 0;
           const skipped = Number(receipt?.dedupedCount ?? receipt?.dedupSkippedCount) || 0;
-          setPipelineReceipt((receipt?.replayed ? '原回执 · ' : '') + '已保存 ' + count + ' 条，跳过 ' + skipped + ' 条' +
+          setPipelineReceipt((receipt?.filing === 'automatic-double-read' ? '自动入档 · ' : receipt?.replayed ? '原回执 · ' : '') + '已保存 ' + count + ' 条，跳过 ' + skipped + ' 条' +
             (receipt?.painPointRecorded ? ' · 已记挖出痛点' : ''));
         }
         notifyCustomerMediaUpdated();

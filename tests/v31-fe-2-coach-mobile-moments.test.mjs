@@ -30,11 +30,12 @@ const buttonOf = (tree, label) => findAll(tree, n => n.tag === 'button' && textO
 // 在隔离环境里跑电脑端真实组件，状态和副作用跨重绘保留。
 function pc(exportNames, respond) {
   let factory;
+  const events = new EventTarget();
   const calls = [];
   const code = buildClient().replace('    if (teamMode) return { SalesPanel };',
     '    if (teamMode) return { SalesPanel, ' + exportNames.join(', ') + ' };');
   runInNewContext(code, {
-    URL, URLSearchParams, AbortController, AbortSignal, Headers, Response, TextDecoder, TextEncoder, FormData, Uint8Array, crypto,
+    URL, URLSearchParams, AbortController, AbortSignal, Headers, Response, TextDecoder, TextEncoder, FormData, Uint8Array, crypto, CustomEvent,
     setTimeout: (fn, ms, ...args) => { const timer = setTimeout(fn, ms, ...args); timer.unref?.(); return timer; }, clearTimeout,
     fetch: async (url, init = {}) => {
       const path = String(url).replace('/sales/m-api', '');
@@ -43,7 +44,8 @@ function pc(exportNames, respond) {
       calls.push({ path, method: init.method || 'GET', json, body: init.body });
       return respond(path, json, calls, init);
     },
-    window: { location: new URL('https://office.example/sales/team'), addEventListener() {}, removeEventListener() {},
+    window: { location: new URL('https://office.example/sales/team'), addEventListener: events.addEventListener.bind(events),
+      removeEventListener: events.removeEventListener.bind(events), dispatchEvent: events.dispatchEvent.bind(events),
       [Symbol.for('dsh-sales-inbox.team-view')]: fn => { factory = fn; } },
   });
   const states = [], refs = [], effects = [];
@@ -68,7 +70,7 @@ function pc(exportNames, respond) {
     for (const { i, fn, deps } of queue) { effects[i]?.cleanup?.(); effects[i] = { deps, cleanup: fn() }; }
     return tree;
   };
-  return { api, calls, draw, dispose() { for (const effect of effects) effect?.cleanup?.(); } };
+  return { api, calls, events, draw, dispose() { for (const effect of effects) effect?.cleanup?.(); } };
 }
 
 test('无客户对话走统一 /coach/chat，只发问题和编号（不带客户与批次），支持粘贴文本，未核价回答不可复制', async t => {
@@ -408,6 +410,285 @@ test('返工 2-3：截图异步识别失败或完成后不再同时显示绿色�
   const readyText = textOf(drawOk());
   assert.match(readyText, /确认入档/);
   assert.doesNotMatch(readyText, /已提交识别/, '识别完成后不再显示「已提交识别」');
+});
+
+const recognizing = (pendingBatchId, customerId = customer) => ({ pendingBatchId, customerId, status: 'recognizing', sameBinding: true });
+const committed = (pendingBatchId, customerId = customer) => ({ pendingBatchId, customerId, status: 'committed',
+  filing: 'automatic-double-read', insertedCount: 2, dedupedCount: 1, customerVersion: 3 });
+
+test('上传回执 · 首次轮询前结束，只有同户同批明确成功才刷新一次，其他结果清除提交提示', async t => {
+  let jobs = [], feedback = true, id, terminal;
+  const saved = [], revoked = [], queries = [];
+  const f = pc(['ScreenshotImport', 'shotJobs'], path => {
+    if (path.endsWith('?async=1')) return Response.json(recognizing(id));
+    if (path === '/screenshot-jobs') return Response.json({ items: jobs, ...(feedback && { uploadFeedback: true }) });
+    queries.push(path);
+    return Response.json({ items: [], terminal });
+  });
+  t.after(f.dispose);
+  const triggerUploadRef = {};
+  const draw = () => f.draw('ScreenshotImport', { lead: { id: customer }, compact: true, triggerUploadRef,
+    onSaved: receipt => saved.push(receipt), onEvidenceRevoked: value => revoked.push(value) });
+  draw();
+  for (const status of ['off', 'none', 'expired', 'discarded', 'missing', 'wrong-id', 'wrong-customer', 'revoked', 'committed']) {
+    id = 'b-' + status;
+    feedback = status !== 'off';
+    terminal = status === 'none' ? undefined : status === 'wrong-id' ? committed('other') :
+      status === 'wrong-customer' ? committed(id, 'other') : status === 'off' ? committed(id) : { ...committed(id), status };
+    await triggerUploadRef.current([image(id + '.png')]);
+    await settle();
+    const text = textOf(draw());
+    assert.equal(queries.at(-1), '/customers/' + customer + '/screenshots/pending' + (feedback ? '?batchId=' + id : ''));
+    assert.doesNotMatch(text, /已提交识别/);
+    if (status !== 'committed') {
+      assert.equal(saved.length, 0);
+      assert.doesNotMatch(text, /自动入档/);
+    } else assert.match(text, /截图已自动入档/);
+  }
+  assert.deepEqual(revoked, ['b-revoked']);
+  jobs = [recognizing(id)];
+  await f.api.shotJobs.kick();
+  jobs = [];
+  await f.api.shotJobs.kick();
+  await settle();
+  assert.deepEqual(plain(saved), [committed(id)]);
+  assert.equal(queries.length, 9);
+});
+
+test('上传回执 · 轮询按批次跟踪，待确认和其他绑定不查终态，失败项不能被成功覆盖', async t => {
+  let jobs = [recognizing('one'), recognizing('two'), recognizing('ready'), { ...recognizing('foreign'), sameBinding: false }];
+  const saved = [], queries = [];
+  const f = pc(['ScreenshotImport','shotJobs'], path => {
+    if (path === '/screenshot-jobs') return Response.json({ items: jobs, uploadFeedback: true });
+    const id = new URL(path, 'https://offline.example').searchParams.get('batchId');
+    queries.push(id);
+    const items = id === 'two' ? [{ pendingBatchId: id, status: 'failed', code: 'EMPTY_EXTRACTION' }] : [];
+    return Response.json({ items, terminal: committed(id) });
+  });
+  t.after(f.dispose);
+  const draw = () => f.draw('ScreenshotImport', { lead: { id: customer }, compact: true, hideTrigger: true, onSaved: r => saved.push(r) });
+  draw();
+  await f.api.shotJobs.kick(true);
+  draw();
+  jobs = [{ ...recognizing('ready'), status: 'pending_confirmation' }];
+  await f.api.shotJobs.kick();
+  await settle();
+  assert.deepEqual(queries.sort(), ['one','two']);
+  assert.deepEqual(plain(saved), [committed('one')]);
+  assert.match(textOf(draw()), /截图识别没有成功/);
+});
+
+test('上传回执 · 终态持续 500 时每 3 秒重试，最多追加三次，不误报成功，换号重置次数', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const tick = async ms => {
+    t.mock.timers.tick(ms);
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  const saved = [], first = Promise.withResolvers();
+  let attempts = 0, jobs = [recognizing('retry')];
+  const failure = () => Response.json({ error: '暂不可用' }, { status: 500 });
+  const f = pc(['ScreenshotImport', 'shotJobs'], path => {
+    if (path === '/screenshot-jobs') return Response.json({ items: jobs, uploadFeedback: true });
+    if (path.endsWith('/pending?batchId=retry')) return ++attempts === 1 ? first.promise : failure();
+    return Response.json({ items: [] });
+  });
+  t.after(f.dispose);
+  const tray = f.api.shotJobs;
+  f.draw('ScreenshotImport', { lead: { id: customer }, compact: true, onSaved: r => saved.push(r) });
+  await tray.kick(true);
+  jobs = [];
+  await tray.kick();
+  // 先让列表刷新结束并排好慢轮询，再回送第一次失败。
+  first.resolve(failure());
+  await tick(0);
+  assert.equal(attempts, 1);
+  for (let retry = 1; retry <= 3; retry++) {
+    await tick(2999);
+    assert.equal(attempts, retry);
+    await tick(1);
+    assert.equal(attempts, retry + 1);
+  }
+  await tick(30000);
+  await tray.kick();
+  await tick(0);
+  assert.equal(attempts, 4);
+  assert.deepEqual(saved, []);
+  jobs = [recognizing('retry')];
+  f.events.dispatchEvent(new Event('sales-account-changed'));
+  await tick(0);
+  jobs = [];
+  await tick(3000);
+  await tick(3000);
+  assert.equal(attempts, 6);
+  // 在重试额度尚未耗尽时再换号，同名批次应有完整的新额度。
+  jobs = [recognizing('retry')];
+  f.events.dispatchEvent(new Event('sales-account-changed'));
+  await tick(0);
+  jobs = [];
+  for (let i = 0; i < 5; i++) await tick(3000);
+  assert.equal(attempts, 10);
+  assert.deepEqual(saved, []);
+});
+
+test('上传回执 · 切换工作号筛选保留识别任务和在途核查，自动入档只重读当前筛选', async t => {
+  const gate = Promise.withResolvers(), updated = [], lists = [];
+  let jobs = [recognizing('batch', 'A')], signal;
+  const f = pc(['CrmTodoBoard', 'shotJobs'], (path, json, calls, init) => {
+    if (path === '/screenshot-jobs') return Response.json({ items: jobs, uploadFeedback: true });
+    if (path === '/customers/A/screenshots/pending?batchId=batch') {
+      signal = init.signal;
+      return gate.promise;
+    }
+    if (path.startsWith('/customers?')) lists.push(new URL(path, 'https://offline.example').searchParams.get('wecomAccount'));
+    return Response.json({ items: [], planCounts: { all: 0 } });
+  });
+  t.after(f.dispose);
+  const tray = f.api.shotJobs;
+  t.after(tray.subscribe(() => {}));
+  f.events.addEventListener('sales-customer-updated', event => updated.push(event.detail.id));
+  const draw = wecomAccount => f.draw('CrmTodoBoard', { revision: 1, wecomAccount, tools: { personId: 'owner' } });
+  draw('work1');
+  await tray.kick(true);
+  draw('work2');
+  assert.deepEqual(plain(tray.items()), jobs);
+  jobs = [];
+  await tray.kick();
+  await settle();
+  draw('work3');
+  await settle();
+  assert.equal(signal.aborted, false);
+  gate.resolve(Response.json({ items: [], terminal: committed('batch', 'A') }));
+  await settle();
+  assert.deepEqual(updated, ['A']);
+  assert.deepEqual(lists, ['work1', 'work2', 'work3', 'work3']);
+});
+
+test('上传回执 · 迟到响应不能覆盖新客户，换号、撤权和退出后不再刷新', async t => {
+  for (const action of ['switch', 'account', 'replace', 'logout', 'denied']) {
+    const gate = Promise.withResolvers(), saved = [], background = [];
+    let jobs = [recognizing('late')], signal;
+    // 模拟宿主直接换票，通知订阅者时 token 始终有效。
+    const replace = `replaceSession() {
+      v2Token = { ...v2Token, token: 'new-ticket' };
+      v2SessionGeneration++;
+      for (const notify of v2SessionListeners) notify();
+    }`;
+    const f = pc(['ScreenshotImport','shotJobs','v2ResetSession','v2Session', replace], (path, json, calls, init) => {
+      if (path === '/screenshot-jobs') return Response.json({ items: jobs, uploadFeedback: true });
+      signal = init.signal;
+      return gate.promise;
+    });
+    t.after(f.dispose);
+    t.after(f.api.shotJobs.onBackground('owner', receipt => background.push(receipt)));
+    const draw = id => f.draw('ScreenshotImport', { lead: { id }, compact: true, onSaved: r => saved.push(r) });
+    draw(customer);
+    await f.api.shotJobs.kick(true);
+    draw(customer);
+    jobs = [];
+    await f.api.shotJobs.kick();
+    await settle();
+    assert.ok(signal);
+    jobs = [recognizing('fresh', 'new')];
+    if (action === 'switch') draw('new');
+    if (action === 'account') f.events.dispatchEvent(new Event('sales-account-changed'));
+    if (action === 'replace') f.api.replaceSession();
+    if (action === 'logout') f.api.v2ResetSession();
+    if (['account','replace','logout'].includes(action)) assert.ok(signal.aborted, action);
+    gate.resolve(action === 'denied' ? Response.json({ code: 'MOBILE_SALES_REVOKED' }, { status: 403 }) :
+      Response.json({ items: [], terminal: committed('late') }));
+    await settle();
+    if (action === 'logout') {
+      assert.equal(f.calls.filter(c => c.path === '/screenshot-jobs').length, 2);
+      await f.api.v2Session();
+      await settle();
+    }
+    if (['account','replace','logout'].includes(action)) assert.deepEqual(plain(f.api.shotJobs.items()), jobs, action);
+    assert.deepEqual(saved, []);
+    assert.deepEqual(plain(background), action === 'switch' ? [committed('late')] : []);
+    assert.doesNotMatch(textOf(draw(action === 'switch' ? 'new' : customer)), /入档/);
+  }
+});
+
+test('上传回执 · 未上传分组的默认首户和草稿保留，后台只重读列表计数并通知待核对卡', async t => {
+  let ids = ['B', 'A', 'C'], jobs = [recognizing('batch', 'A')];
+  const selected = [], updated = [], paths = [];
+  const f = pc(['CrmTodoBoard', 'shotJobs'], path => {
+    if (path === '/screenshot-jobs') return Response.json({ items: jobs, uploadFeedback: true });
+    if (path === '/customers/A/screenshots/pending?batchId=batch') return Response.json({ items: [], terminal: committed('batch','A') });
+    if (path.startsWith('/customers?')) {
+      paths.push(path);
+      return Response.json({ items: ids.map(id => ({ id })), planCounts: { all: 3 },
+        uploadCounts: { all: 3, unuploaded: ids.length, uploaded: 3 - ids.length } });
+    }
+    return Response.json({ items: [] });
+  });
+  t.after(f.dispose);
+  f.events.addEventListener('sales-customer-updated', event => updated.push(event.detail.id));
+  const drafts = { notes: new Map(), shots: new Map(), media: new Map([['B', { text: '尚未提交' }]]) };
+  const draw = () => {
+    const tree = f.draw('CrmTodoBoard', { revision: 1, tools: { personId: 'owner' }, drafts, onSelectCustomer: id => selected.push(id) });
+    const props = name => findAll(tree, node => node.tag?.name === name)[0]?.props;
+    return { list: props('VisualList'), panel: props('CrmStatusPanel') };
+  };
+  draw();
+  await settle();
+  draw().list.onChange({ uploadState: 'unuploaded' });
+  await settle();
+  const before = draw();
+  assert.equal(before.panel.id, 'B');
+  before.panel.onLabel({ id: 'B', name: '乙' });
+  await f.api.shotJobs.kick(true);
+  jobs = [];
+  ids = ['C'];
+  await f.api.shotJobs.kick();
+  await settle();
+  const after = draw();
+  assert.equal(paths.length, 3);
+  assert.match(paths.at(-1), /uploadState=unuploaded/);
+  assert.equal(after.list.page.uploadCounts.uploaded, 2);
+  assert.deepEqual(updated, ['A']);
+  assert.deepEqual(selected, []);
+  assert.equal(after.list.selected, 'B');
+  assert.equal(after.list.currentLabel.id, 'B');
+  assert.equal(after.panel.id, 'B');
+  assert.equal(after.panel.draftStore.current.get('B').text, '尚未提交');
+  assert.ok(after.list.drafts.has('B'));
+  after.panel.onChanged();
+  await settle();
+  assert.equal(draw().panel.id, 'B');
+  draw().panel.onGone('B');
+  assert.equal(draw().panel.id, 'C');
+  draw().list.onOpen('A');
+  assert.equal(draw().panel.id, 'A');
+});
+
+test('上传回执 · 当前客户沿媒体保存入口刷新详情、画像、证据流、计划、列表和待核对卡', async t => {
+  const updates = [], base = '/customers/' + customer;
+  let changed = 0;
+  const f = pc(['CrmStatusPanel'], path => {
+    if (path === base) return Response.json({ version: 3, canEdit: true,
+      customer: { id: customer, name: '客户', stage: 'contacting', tags: [] } });
+    if (path === base + '/followups') return Response.json({ items: [], canEdit: true, mediaRevision: 1 });
+    return Response.json({});
+  });
+  t.after(f.dispose);
+  f.events.addEventListener('sales-customer-updated', event => updates.push(event.detail.id));
+  const draw = () => f.draw('CrmStatusPanel', { id: customer, canEdit: true, onChanged: () => changed++ });
+  const chat = tree => findAll(tree, n => n.tag?.name === 'VisualConversation')[0].props;
+  draw();
+  await settle();
+  draw();
+  await settle();
+  const before = chat(draw());
+  f.calls.length = 0;
+  before.onSaved('shot', committed('current'));
+  const after = draw();
+  await settle();
+  assert.equal(chat(after).evidenceRevision, before.evidenceRevision + 1);
+  assert.match(textOf(after), /自动入档/);
+  for (const suffix of ['', '/profile', '/followups']) assert.ok(f.calls.some(call => call.path === base + suffix), suffix);
+  assert.equal(changed, 1);
+  assert.deepEqual(updates, [customer]);
 });
 
 test('通话缺转写提醒只在影响回答时显示', () => {
