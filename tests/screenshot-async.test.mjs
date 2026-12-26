@@ -1,15 +1,18 @@
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { callMatch, fileCallDate, positionRows, finishDraftCalls } from '../mobile-client/src/call-timeline.js';
 import { screenshotCall } from '../sales-inbox/customer-media.mjs';
 import { decorateCalls } from '../sales-inbox/modules/merge/call-positions.mjs';
+import { autoScreenshotsEnabled, parseEmployeeAllowlist } from '../sales-inbox/modules/merge/auto-filing-policy.mjs';
 import { coachSequence } from '../sales-inbox/call-context.mjs';
 import { communicationSourcesByDate } from '../sales-inbox/customer-evidence.mjs';
 import { screenshotDaily, screenshotGrouped } from '../scripts/report-screenshot-vlm.mjs';
 import { screenshotMedia } from '../sales-inbox/modules/evidence-guard/screenshot-media.mjs';
+import { AutomaticReviewRequired, createScreenshotService } from '../sales-inbox/modules/evidence-guard/screenshots.mjs';
 import { createEvidenceStore, readChatMessages } from '../sales-inbox/modules/evidence-guard/evidence.mjs';
 import { routeFor } from '../sales-inbox/core/routes.mjs';
 import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
@@ -1034,10 +1037,10 @@ for (const scenario of ['一致','姓名冲突','方向不同','数字不同','�
     },{autoFile:scenario!=='开关关闭',uploadFeedback:true});
     const lead=f.lead('file');
     const {pendingBatchId}=await f.upload(lead,{files:['两张一致','混图'].includes(scenario)?[1,2]:[1]});
-    await until(()=>drafts(f).length);
+    const accepted=['一致','两张一致'].includes(scenario);
+    await until(()=>accepted ? drafts(f)[0]?.confirmed_at : drafts(f).length);
     const row=drafts(f)[0];
     assert.equal(row.batch_id,pendingBatchId);
-    const accepted=['一致','两张一致'].includes(scenario);
     assert.equal(!!row.confirmed_at,accepted);
     if (accepted) assert.equal(JSON.parse(row.payload_json).receipt.filing,'automatic-double-read');
     assert.equal(f.storage.read(db=>db.prepare('SELECT count(*) n FROM confirmed_screenshot_batches').get().n),Number(accepted));
@@ -1051,5 +1054,272 @@ for (const scenario of ['一致','姓名冲突','方向不同','数字不同','�
       createEvidenceStore(f.storage.open()).revokeBatch({ tenantKey: 'tenant', corpId: f.corp, customerId: lead, batchId: pendingBatchId });
       assert.deepEqual((await query()).terminal, { pendingBatchId, customerId: lead, status: 'revoked' });
     } else assert.ok(!('terminal' in await query()));
+  });
+}
+
+const safeRead = (title = '客户') => Response.json({
+  choices: [{ message: { content: JSON.stringify({ t: title, m: [['i', '想了解课程']], safe: true }) } }],
+});
+
+test('独立服务兼容布尔自动确认，强制守卫时拒绝缺少快照的调用，同户已入档也拦截', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const customer = { id: weComCustomerId('ww-local', 'local'), name: '客户' };
+  const actor = { tenantId: 'tenant', corpId: 'ww-local', customerId: customer.id, personId: 'P-local', bindingId: 'binding' };
+  const options = { db, evidenceStore: createEvidenceStore(db), assertCanWrite: () => true,
+    parseWithVlm: () => ({ chatPartnerTitle: customer.name, messages: [{ direction: 'incoming', content: '客户原话' }] }) };
+  const service = createScreenshotService(options);
+  const strict = createScreenshotService({ ...options, requireAutomaticGuard: true });
+  const upload = async () => ({ ...actor, pendingBatchId: (await service.upload({
+    ...actor, customer, files: [png(1)], forceRecognize: true,
+  })).pendingBatchId });
+  const first = await upload(), second = await upload();
+  await assert.rejects(strict.confirm(first, true), AutomaticReviewRequired);
+  assert.equal((await service.confirm(first, true)).filing, 'automatic-double-read');
+  await assert.rejects(service.confirm(second, true), AutomaticReviewRequired);
+  assert.equal((await service.confirm(second)).status, 'committed');
+});
+
+async function retainedDraft(f, customerId, pendingBatchId, byte = 1) {
+  await until(() => drafts(f).some(row => row.batch_id === pendingBatchId));
+  const row = drafts(f).find(row => row.batch_id === pendingBatchId);
+  assert.equal(row.confirmed_at, null);
+  assert.equal(JSON.parse(row.payload_json)[0].content, '想了解课程');
+  assert.deepEqual(readFileSync(join(dir(f, pendingBatchId), '1.png')), png(byte));
+  assert.equal(f.storage.read(db => db.prepare('SELECT 1 FROM confirmed_screenshot_batches WHERE batch_id=?').get(pendingBatchId)), undefined);
+  const result = await f.http(path(customerId) + '/pending?batchId=' + pendingBatchId);
+  const item = result.items.find(item => item.pendingBatchId === pendingBatchId);
+  assert.equal(item.status, 'pending_confirmation');
+  assert.ok(!result.terminal);
+  return item;
+}
+
+test('免确认名单整表校验，程序化显式名单也不能被环境开关放宽', () => {
+  const personId = 'P-ok';
+  const env = { DSH_AUTO_SCREENSHOTS: '1', DSH_AUTO_SCREENSHOTS_EMPLOYEES: personId };
+  for (const raw of [undefined, null, 1, {}, '', ' ', [], [null], ['P-ok', 1], ['P-ok', ' '],
+    'P-ok,', ',P-ok', 'P-ok, ,P-b', 'P-ok,bad', 'P-', 'p-a', 'P-a.b', 'P-' + 'a'.repeat(121)]) {
+    assert.equal(parseEmployeeAllowlist(raw), null);
+    if (raw !== undefined) assert.equal(autoScreenshotsEnabled({ personId, env, config: { autoFile: true, autoFileEmployees: raw } }), false);
+  }
+  assert.deepEqual([...parseEmployeeAllowlist(' P-ok, P-ab_0- ')], ['P-ok', 'P-ab_0-']);
+  assert.ok(parseEmployeeAllowlist([' P-' + 'a'.repeat(120)]));
+  assert.equal(autoScreenshotsEnabled({ env, config: { autoFile: true } }), false);
+  assert.equal(autoScreenshotsEnabled({ personId, config: { autoFile: true } }), true);
+  assert.equal(autoScreenshotsEnabled({ personId, config: { autoFile: true, autoFileEmployees: [' P-ok '] } }), true);
+  assert.equal(autoScreenshotsEnabled({ personId, env, config: { autoFile: true, autoFileEmployees: ['P-out'] } }), false);
+  assert.equal(autoScreenshotsEnabled({ personId, env: { ...env, DSH_AUTO_SCREENSHOTS: 'true' } }), false);
+});
+
+test('免确认只认本实例名单，缺失、空项、混入非法工号、名单外均只读一次', async t => {
+  const env = { DSH_AUTO_SCREENSHOTS: '1' };
+  const calls = [];
+  const f = setup(t, (_, { body }) => { calls.push(readByte(body)); return safeRead(); }, { env, uploadFeedback: true });
+  const id = f.lead('pilot');
+  const lists = [undefined, '', '  ', 'P-out', f.seller.id + ',bad', f.seller.id + ','];
+  for (const [i, list] of lists.entries()) {
+    if (list !== undefined) env.DSH_AUTO_SCREENSHOTS_EMPLOYEES = list;
+    const { pendingBatchId } = await f.upload(id, { files: [i] });
+    await retainedDraft(f, id, pendingBatchId, i);
+  }
+  env.DSH_AUTO_SCREENSHOTS_EMPLOYEES = ' P-out, ' + f.seller.id + ' ';
+  const other = setup(t, () => safeRead(), { env: { DSH_AUTO_SCREENSHOTS: '1' } });
+  const external = other.lead('pilot');
+  const [allowed, denied] = await Promise.all([f.upload(id, { files: [9] }), other.upload(external)]);
+  await until(() => drafts(f).some(row => row.batch_id === allowed.pendingBatchId && row.confirmed_at));
+  assert.equal((await f.http(path(id) + '/pending?batchId=' + allowed.pendingBatchId)).terminal.filing, 'automatic-double-read');
+  await retainedDraft(other, external, denied.pendingBatchId);
+  assert.deepEqual(calls, [0, 1, 2, 3, 4, 5, 9, 9]);
+});
+
+test('首次读图期间移出名单、关闭开关或临时加人均不复读，不追补入档', async t => {
+  const env = {};
+  let change, calls = 0;
+  const f = setup(t, () => { calls++; change(); return safeRead(); }, { env });
+  const id = f.lead('policy');
+  for (const byte of [1, 2, 3]) {
+    env.DSH_AUTO_SCREENSHOTS = '1';
+    env.DSH_AUTO_SCREENSHOTS_EMPLOYEES = byte === 3 ? 'P-other' : f.seller.id;
+    change = () => {
+      if (byte === 1) env.DSH_AUTO_SCREENSHOTS_EMPLOYEES = 'P-other';
+      if (byte === 2) env.DSH_AUTO_SCREENSHOTS = '0';
+      if (byte === 3) env.DSH_AUTO_SCREENSHOTS_EMPLOYEES = f.seller.id;
+    };
+    const { pendingBatchId } = await f.upload(id, { files: [byte] });
+    await retainedDraft(f, id, pendingBatchId, byte);
+    assert.equal(calls, byte);
+  }
+});
+
+test('独立单段附件、夹带分段或复用原图的整批均不复读，人工仍可核对完整原图', async t => {
+  const calls = [];
+  const f = setup(t, (_, { body }) => { calls.push(readByte(body)); return safeRead(); }, { autoFile: true });
+  const id = f.lead('segment');
+  const first = await f.upload(id, { segments: [['segment.0.0.1.0.2000', 99]] });
+  await retainedDraft(f, id, first.pendingBatchId);
+  assert.deepEqual(readdirSync(dir(f, first.pendingBatchId)), ['1.png']);
+  await f.http(path(id) + '/confirm', { body: { pendingBatchId: first.pendingBatchId } });
+  const mixed = await f.upload(id, { files: [2, 3], segments: split([98], 1) });
+  await retainedDraft(f, id, mixed.pendingBatchId, 2);
+  const skipped = await f.upload(id, { files: [1, 4] });
+  await retainedDraft(f, id, skipped.pendingBatchId, 4);
+  assert.deepEqual(calls.sort((a, b) => a - b), [2, 4, 98, 99]);
+});
+
+test('两户同图并发，先完成者遇在途预占，后完成者遇待核，均保留原图', async t => {
+  const gate = Promise.withResolvers();
+  let calls = 0;
+  const f = setup(t, async () => {
+    const n = ++calls;
+    if (n === 1) await gate.promise;
+    return safeRead(n === 1 || n === 4 ? '甲' : '乙');
+  }, { autoFile: true });
+  const a = f.lead('one', f.seller, { name: '甲' }), b = f.lead('two', f.seller, { name: '乙' });
+  const first = await f.upload(a);
+  await until(() => calls === 1);
+  const second = await f.upload(b);
+  const item = await retainedDraft(f, b, second.pendingBatchId);
+  assert.equal(item.highRisk, false);
+  assert.equal(job(f, first.pendingBatchId).state, 'running');
+  gate.resolve();
+  assert.equal((await retainedDraft(f, a, first.pendingBatchId)).highRisk, false);
+  assert.equal(calls, 4);
+  assert.ok(drafts(f).every(row => row.confirmed_at == null));
+});
+
+for (const state of ['待核', '已确认', '不可读已确认']) {
+  test('同图跨户阻断免确认且隔离身份 ' + state, async t => {
+    const hidden = state === '不可读已确认';
+    let title = '保密客户甲';
+    const f = setup(t, () => safeRead(title), { autoFile: true, uploadFeedback: true });
+    const a = f.lead('private', f.manager, { name: title });
+    const b = f.lead('visible');
+    const prior = await f.upload(a, { who: f.manager, query: '', status: 200 });
+    if (state !== '待核') await f.http(path(a) + '/confirm', { who: f.manager, body: { pendingBatchId: prior.pendingBatchId } });
+    if (hidden) {
+      const outsider = f.employee('private-owner', 'sales_rep', 'another-tenant', 'wwPrivate');
+      f.storage.updateCustomer(a, lead => ({ ...lead, owner: { id: outsider.id, name: outsider.name } }));
+      await f.http('customers/' + a, { status: 404 });
+    }
+    title = '客户';
+    const queued = await f.upload(b);
+    const pending = await retainedDraft(f, b, queued.pendingBatchId);
+    const visibleWarning = state === '已确认';
+    assert.equal(queued.items[0].crossCustomerWarning, visibleWarning);
+    assert.deepEqual(pending.riskReasons, visibleWarning ? ['cross_customer'] : []);
+    const row = drafts(f).find(row => row.batch_id === queued.pendingBatchId);
+    const output = JSON.stringify([queued, pending, await f.http('screenshot-jobs'), row.payload_json, row.upload_json]);
+    for (const secret of ['crossCustomerConflict', '保密客户甲', a, prior.pendingBatchId, f.manager.id, f.manager.name, 'wwPrivate', 'private-owner']) {
+      assert.ok(!output.includes(secret), secret);
+    }
+  });
+}
+
+// 在测试库的草稿提交后、下一次 BEGIN IMMEDIATE 取得写锁前，用另一连接提交变化。
+// 这样即使有人把复验移回 confirm 调用前，用例也会发现。
+function atConfirmationLock(t, f, change, afterStage = false) {
+  const writer = f.storage.open(), file = writer.location();
+  const exec = DatabaseSync.prototype.exec;
+  let injected = false;
+  t.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
+    if (!injected && sql === (afterStage ? 'COMMIT' : 'BEGIN IMMEDIATE') && this !== writer && this.location() === file) {
+      const row = this.prepare('SELECT * FROM pending_screenshot_batches WHERE confirmed_at IS NULL').get();
+      if (row) {
+        if (afterStage) exec.call(this, sql);
+        change(row);
+        injected = true;
+        if (afterStage) return;
+      }
+    }
+    return exec.call(this, sql);
+  });
+  return () => injected;
+}
+
+test('免确认前重读落盘原图，草稿提交后被替换的文件不入档也不清理', async t => {
+  const f = setup(t, () => safeRead(), { autoFile: true, segmentConcurrency: 1 });
+  const id = f.lead('replaced');
+  const { pendingBatchId } = await f.upload(id);
+  const file = join(dir(f, pendingBatchId), '1.png');
+  const changed = atConfirmationLock(t, f, () => writeFileSync(file, png(90)), true);
+  await until(changed);
+  await f.upload(id, { files: [2], query: '', status: 200 });
+  await retainedDraft(f, id, pendingBatchId, 90);
+});
+
+for (const race of ['改名', '新增同名', '主责转交', '更改草稿标题', '清空哈希', '替换哈希', '移出名单', '关闭开关', '跨企业在途']) {
+  test('免确认最终事务阻断 ' + race, async t => {
+    const env = { DSH_AUTO_SCREENSHOTS: '1' };
+    const f = setup(t, () => safeRead(), { env, uploadFeedback: true });
+    env.DSH_AUTO_SCREENSHOTS_EMPLOYEES = f.seller.id;
+    const id = f.lead('race');
+    const { pendingBatchId } = await f.upload(id);
+    const injected = atConfirmationLock(t, f, row => {
+      switch (race) {
+        case '改名':
+          // 旧名仍匹配备注，需复验上传时的标题指纹。
+          f.storage.updateCustomer(id, lead => ({ ...lead, name: '新姓名', remark: '客户' }));
+          break;
+        case '新增同名': f.lead('namesake', f.manager); break;
+        case '主责转交':
+          f.storage.updateCustomer(id, lead => ({ ...lead, owner: { id: f.manager.id } }));
+          break;
+        case '更改草稿标题':
+          f.write(db => db.prepare("UPDATE pending_screenshot_batches SET partner_title='其他人' WHERE batch_id=?").run(row.batch_id));
+          break;
+        case '清空哈希':
+        case '替换哈希':
+          f.write(db => db.prepare('UPDATE pending_screenshot_batches SET image_hashes_json=? WHERE batch_id=?')
+            .run(JSON.stringify(race === '清空哈希' ? [] : ['0'.repeat(64)]), row.batch_id));
+          break;
+        case '移出名单': env.DSH_AUTO_SCREENSHOTS_EMPLOYEES = 'P-other'; break;
+        case '关闭开关': env.DSH_AUTO_SCREENSHOTS = '0'; break;
+        case '跨企业在途':
+          f.write(db => db.prepare(`INSERT INTO screenshot_image_index
+            SELECT 'private-batch',slot,hash,tenant_key,'wwPrivate','secret-id','P-secret','secret-binding',?
+            FROM screenshot_image_index WHERE batch_id=?`).run(f.now() + 1, row.batch_id));
+          break;
+      }
+    });
+    await until(injected);
+    assert.equal(receipts(f).length, 2);
+    assert.equal(f.storage.read(db => db.prepare('SELECT count(*) n FROM evidence_messages').get().n), 0);
+    if (race === '主责转交') {
+      await f.http(path(id) + '/pending', { status: 403 });
+      assert.deepEqual((await f.http(path(id) + '/pending', { who: f.manager })).items, []);
+      f.storage.updateCustomer(id, lead => ({ ...lead, owner: { id: f.seller.id } }));
+    }
+    const pending = await retainedDraft(f, id, pendingBatchId);
+    assert.equal(pending.highRisk, false);
+    assert.doesNotMatch(JSON.stringify(pending), /wwPrivate|secret-|P-secret|private-batch|crossCustomerConflict/);
+    if (race === '移出名单' || race === '关闭开关') {
+      const receipt = await f.http(path(id) + '/confirm', { body: { pendingBatchId } });
+      assert.equal(receipt.status, 'committed');
+      assert.equal(receipt.filing, undefined);
+    }
+  });
+}
+
+for (const active of [true, false]) {
+  test('免确认落草稿时区分未清理的' + (active ? '有效预占，随后消失仍阻断' : '过期预占，不误拦'), async t => {
+    let calls = 0;
+    const f = setup(t, () => {
+      if (++calls === 2) f.write(db => db.exec(`
+        INSERT INTO screenshot_image_index
+          SELECT 'other',slot,hash,tenant_key,'wwInvisible','other-customer','P-hidden','other-binding',${f.now() + Number(active)}
+          FROM screenshot_image_index;
+        CREATE TRIGGER end_reservation AFTER INSERT ON pending_screenshot_batches
+          BEGIN DELETE FROM screenshot_image_index WHERE batch_id='other'; END;`));
+      return safeRead();
+    }, { autoFile: true, segmentConcurrency: 1 });
+    const id = f.lead('reservation');
+    const { pendingBatchId } = await f.upload(id);
+    await until(() => drafts(f).length);
+    // 单并发，等下一个同步请求完成，确保前一批的自动确认尝试已经结束。
+    await f.upload(id, { files: [2], query: '', status: 200 });
+    assert.equal(calls, 3);
+    const row = drafts(f).find(row => row.batch_id === pendingBatchId);
+    assert.equal(Boolean(row.confirmed_at), !active);
+    if (active) assert.equal((await retainedDraft(f, id, pendingBatchId)).highRisk, false);
   });
 }

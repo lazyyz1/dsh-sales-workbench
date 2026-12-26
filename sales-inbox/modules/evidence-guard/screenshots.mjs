@@ -23,6 +23,13 @@ const defaultRates = { perMinute: 10, perDay: 200 };
 const tooLarge = message => new RequestError(413, message, { code: MOBILE_ERROR_CODES.PAYLOAD_TOO_LARGE });
 const digest = buffer => createHash('sha256').update(buffer).digest('hex');
 
+// 仅在后台免确认流程内部使用，外部继续按普通待核批次读取。
+export class AutomaticReviewRequired extends Error {}
+
+function matchesTitle(normalized, { name, remark }) {
+  return Boolean(normalized) && [name, remark].some(value => normalizeTitle(value) === normalized);
+}
+
 export function detectImageMime(buffer) {
   if (!Buffer.isBuffer(buffer)) return null;
   if (buffer.subarray(0, 3).equals(jpeg)) return 'image/jpeg';
@@ -385,7 +392,7 @@ export function restoreScreenshotDraft(row) {
     alreadyUploaded: meta.alreadyUploaded ?? rows.some(message => message.alreadyUploaded), expiresAt: row.expires_at, rows }) };
 }
 
-export function createScreenshotService({ db, evidenceStore, parseWithVlm, assertCanWrite, canRead, storageDir, limits = DEFAULT_LIMITS,
+export function createScreenshotService({ db, evidenceStore, parseWithVlm, assertCanWrite, canRead, storageDir, requireAutomaticGuard = false, limits = DEFAULT_LIMITS,
   rateLimits = defaultRates, onCommitted, redlineService, onCommitInTx, recordTouch, recordPainPoint, customerVersion, queueDossier, now = Date.now }) {
   limits = { ...DEFAULT_LIMITS, ...limits };
   const forbidden = () => new RequestError(403, '无权写入该客户截图', { code: 'FORBIDDEN' });
@@ -595,7 +602,7 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
       titleConflict: result?.titleConflict === true };
   }
 
-  async function stage(batch, { rows, partnerTitle, titleConflict }, review) {
+  async function stage(batch, { rows, partnerTitle, titleConflict }, review, onConflictFree) {
     const { tenantKey, corpId, customerId, batchId, hashes, mediaRefs, indices, duplicateImages } = batch;
     const scope = [tenantKey, corpId, customerId];
     const context = { tenantKey, corpId, customerId, batchId };
@@ -611,13 +618,15 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
       const { actor: identity, customer } = review();
       const actor = checkActor(identity);
       const { personId, bindingId } = actor;
-      const { name, remark, ambiguousName, titlesChanged } = customer;
-      const matched = [name, remark].some(value => normalizeTitle(value) === title);
+      const { name, ambiguousName, titlesChanged } = customer;
+      const matched = matchesTitle(title, customer);
       const mismatchReason = ambiguousName === true ? 'ambiguous_name'
         : !title ? 'missing_title' : titlesChanged || titleConflict || !matched ? 'title_mismatch' : null;
       const createdAt = now();
       const authorized = authorize(actor, context, 'screenshot_stage');
       const checks = hashes.map(hash => index.lookup(actor, context, hash, createdAt, canRead));
+      // 只通过内部回调放行，不把不可见的跨户冲突写入草稿或响应。
+      if (!checks.some(check => check.crossCustomerConflict)) onConflictFree?.(actor);
       const risk = reviewRisk(batchId, mismatchReason, checks.some(check => check.crossCustomerWarning) && 'cross_customer');
       const alreadyUploaded = checks.some(check => check.alreadyUploaded);
       const summary = batch.summary;
@@ -702,10 +711,33 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
     return { batch, authorized, at };
   }
 
-  async function confirm({ customerId, pendingBatchId, messages, confirmationSchema, painPoint, includeAnchors, coachEligible, highRiskConfirmed, riskVersion, ...identity }, automatic = false) {
+  function checkAutomatic({ actor, context }, batch, authorized, at, hashes, refs, guard) {
+    // Core 必须提供任务守卫。独立服务的旧 confirm(input, true) 按原始预占槽位核对。
+    if (requireAutomaticGuard && !guard) throw new AutomaticReviewRequired();
+    const expected = guard?.batch.hashes ?? db.prepare(
+      'SELECT hash FROM screenshot_image_index WHERE batch_id=? ORDER BY slot'
+    ).all(context.batchId).map(row => row.hash);
+    if (!Array.isArray(hashes) || !hashes.length || hashes.length !== expected.length ||
+        hashes.some((hash, slot) => !hash || hash !== expected[slot]) ||
+        (guard && JSON.stringify(refs) !== JSON.stringify(guard.batch.mediaRefs))) throw new AutomaticReviewRequired();
+    index.expire(at);
+    for (const hash of hashes) {
+      const check = index.lookup(actor, context, hash, at, canRead);
+      if (check.crossCustomerConflict || check.crossCustomerWarning || check.alreadyUploaded) throw new AutomaticReviewRequired();
+    }
+    const fresh = guard ? guard.review() : authorized === true ? { name: batch.customer_name } : authorized;
+    if (!fresh || fresh.ambiguousName || fresh.titlesChanged || !matchesTitle(normalizeTitle(batch.partner_title), fresh) ||
+        ownerOf(authorized) !== batch.owner_id) throw new AutomaticReviewRequired();
+  }
+
+  async function confirm({ customerId, pendingBatchId, messages, confirmationSchema, painPoint, includeAnchors, coachEligible, highRiskConfirmed, riskVersion, ...identity }, automatic = false, guard) {
     const input = batchContext(customerId, pendingBatchId, identity);
     const { context, personId, bindingId } = input;
     const requestHash = confirmationHash(messages, confirmationSchema, painPoint, highRiskConfirmed, riskVersion);
+    // 落草稿后再读原图，文件 I/O 留在同步写事务外。事务内按同一份任务快照核对哈希和引用。
+    if (automatic && guard) {
+      for (const slot of guard.batch.hashes.keys()) await loadOriginal(guard.batch, slot);
+    }
     const { result, rows, receipt } = immediate(db, () => {
       const { batch, authorized, at, replay } = pendingFor(input, 'screenshot_confirm', requestHash);
       if (replay) return { receipt: replay };
@@ -719,6 +751,7 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
         throw new RequestError(409, '请按最新风险提示逐条核对截图后确认', { code: MOBILE_ERROR_CODES.HIGH_RISK_REVIEW_REQUIRED });
       }
       const hashes = JSON.parse(batch.image_hashes_json ?? '[]'), refs = JSON.parse(batch.media_refs_json);
+      if (automatic) checkAutomatic(input, batch, authorized, at, hashes, refs, guard);
       const rows = messages === undefined && confirmationSchema === undefined
         ? draft : editedRows(messages, draft, at, confirmationSchema, Math.max(hashes.length, refs.length) > 1);
       if (rows.some(row => !['incoming','outgoing'].includes(row.direction))) {

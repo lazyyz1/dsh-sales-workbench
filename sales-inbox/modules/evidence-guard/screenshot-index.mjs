@@ -26,7 +26,7 @@ export function createScreenshotIndex(db) {
     LEFT JOIN pending_screenshot_batches p ON p.batch_id=i.batch_id
     LEFT JOIN confirmed_screenshot_batches b ON b.batch_id=i.batch_id
     WHERE i.tenant_key=? AND i.hash=? AND (
-      (p.batch_id IS NULL AND i.reserved_until IS NOT NULL) OR
+      (p.batch_id IS NULL AND i.reserved_until IS NOT NULL AND i.reserved_until > ?) OR
       (p.tenant_key=i.tenant_key AND p.customer_id=i.customer_id AND p.corp_id=i.corp_id
         AND p.person_id=i.person_id AND p.binding_id=i.binding_id AND p.discarding_at IS NULL AND
         json_extract(p.image_hashes_json,'$['||i.slot||']')=i.hash AND (
@@ -44,15 +44,19 @@ export function createScreenshotIndex(db) {
   const release = db.prepare('DELETE FROM screenshot_image_index WHERE batch_id=? AND reserved_until IS NOT NULL');
   const finish = db.prepare('UPDATE screenshot_image_index SET reserved_until=NULL WHERE batch_id=?');
   function lookup(actor, context, hash, now, canRead) {
-    const candidates = matches.all(context.tenantKey, hash, now);
+    const candidates = matches.all(context.tenantKey, hash, now, now);
     const local = candidates.filter(row => row.customer_id === context.customerId && row.corp_id === context.corpId &&
       row.person_id === actor.personId);
     const own = local.filter(row => row.binding_id === actor.bindingId);
     const hit = own.find(row => row.state === 'inflight_duplicate') ?? own[0] ?? local[0];
-    const crossCustomerWarning = candidates.some(row => row.customer_id !== context.customerId &&
+    // 冲突只供服务端阻断免确认。可展示的警告仍限有权读取的已确认记录。
+    const conflicts = candidates.filter(row => row.batch_id !== context.batchId &&
+      (row.customer_id !== context.customerId || row.corp_id !== context.corpId));
+    const crossCustomerWarning = conflicts.some(row =>
       row.state === 'confirmed_duplicate' && canRead?.(actor, row.customer_id, row.corp_id));
     const alreadyUploaded = own.some(row => row.state === 'confirmed_duplicate');
-    return { hit, sameBinding: !hit || hit.binding_id === actor.bindingId, crossCustomerWarning, alreadyUploaded };
+    return { hit, sameBinding: !hit || hit.binding_id === actor.bindingId,
+      crossCustomerConflict: conflicts.length > 0, crossCustomerWarning, alreadyUploaded };
   }
   return {
     lookup,

@@ -510,7 +510,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const configuredDelivery = redlineDelivery?.isEnabled ? redlineDelivery : null;
   const onRedlineAlert = config.redlineOnAlert ?? configuredDelivery?.onAlert;
   const uploadFeedback = sourceEnv.DSH_SALES_UPLOAD_FEEDBACK === '1' || config.screenshotVlm?.uploadFeedback === true;
-  const mobileEvidence = createMobileEvidence({ storage, folder, tenantKey: mobileTenant, now, screenshotVlm: config.screenshotVlm, uploadFeedback,
+  const mobileEvidence = createMobileEvidence({ storage, folder, tenantKey: mobileTenant, now, env: sourceEnv,
+    screenshotVlm: config.screenshotVlm, uploadFeedback,
     resolveSalesTask: (person, grant) => ({ ...mobileLogin.authorizeSalesTask(person, grant), customerAccess,
       ownerTenantFor: id => accounts.directory.get(id)?.feishu_tenant }),
     mobileAi: config.mobileAi, modelOptions, fetchImpl: rawFetch, ai, sandbox,
