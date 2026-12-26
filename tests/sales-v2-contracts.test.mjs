@@ -57,6 +57,7 @@ test('16 API groups expose the exact method/path pairs, owners, authentication a
       'POST /sales/m-api/customers/:id/quick-note sales_wecom',
     ]],
     ['evidence', 'A', ['GET /sales/m-api/customers/:id/evidence mobile_bearer', 'GET /sales/m-api/customers/:id/recording-media signed_mobile_bearer',
+      'GET /sales/m-api/overnight-card/mine mobile_bearer',
       'GET /sales/m-api/material-focus/mine mobile_bearer',
       'GET /sales/m-api/customers/:id/private-review mobile_bearer',
       'GET /sales/m-api/customers/:id/screenshot-media signed_mobile_bearer', 'POST /sales/m-api/customers/:id/recordings sales_wecom',

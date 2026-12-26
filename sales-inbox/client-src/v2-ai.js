@@ -74,7 +74,10 @@
     const v2SessionListeners = new Set();
     const privateReviewClears = new Set();
     function clearPrivateReview() {
-      if (v2Token) v2Token.privateReview = false;
+      if (v2Token) {
+        v2Token.privateReview = false;
+        v2Token.overnightCard = false;
+      }
       for (const clear of privateReviewClears) clear();
     }
     function useV2UiFlag(name) {
@@ -119,7 +122,7 @@
         v2Token = { token: data.token, expiresAt: Number.isFinite(expiresAt) ? expiresAt : Date.now() + 30 * 60000,
           cohortReviewFor: data.cohortReviewFor, materialReviewUi: data.materialReviewUi === true,
           mdBatch: data.mdBatch === true, materialFocus: data.materialFocus === true,
-          privateReview: data.privateReview === true };
+          overnightCard: data.overnightCard === true, privateReview: data.privateReview === true };
         for (const notify of v2SessionListeners) notify();
         return data.token;
       })().finally(() => {
@@ -131,6 +134,8 @@
 
     async function v2Fetch(path, init, signal, timeoutMs, reviewOwner) {
       const privateRead = /^\/customers\/[^/?]+\/private-review(?:[?#]|$)/.test(path);
+      const overnightRead = /^\/overnight-card\/mine(?:[?#]|$)/.test(path);
+      if (overnightRead && v2Token?.overnightCard !== true) throw v2Error('MOBILE_SCOPE_FORBIDDEN', 403);
       if (privateRead && v2Token?.privateReview !== true) throw v2Error('MOBILE_SCOPE_FORBIDDEN', 403);
       const reqGeneration = v2SessionGeneration;
       const assertSameSession = () => {
@@ -146,6 +151,8 @@
           assertSameSession();
           const token = await v2Session(attempt > 0, reqGeneration);
           assertSameSession();
+          if (overnightRead && (controller.signal.aborted || v2Token?.overnightCard !== true))
+            throw v2Error('MOBILE_SCOPE_FORBIDDEN', 403);
           if (privateRead && (controller.signal.aborted || v2Token?.privateReview !== true))
             throw v2Error('MOBILE_SCOPE_FORBIDDEN', 403);
           if (path === '/material-focus/mine' && (controller.signal.aborted || v2Token?.materialFocus !== true))
@@ -183,8 +190,9 @@
       }
     }
 
-    async function v2Request(path, { method = 'GET', json, body, signal, timeoutMs = 20000, reviewOwner } = {}) {
-      const headers = { accept: 'application/json', ...(json !== undefined && { 'content-type': 'application/json' }) };
+    async function v2Request(path, { method = 'GET', json, body, signal, timeoutMs = 20000, reviewOwner, expectedEmployee } = {}) {
+      const headers = { accept: 'application/json', ...(path === '/overnight-card/mine' && expectedEmployee &&
+        { 'X-Sales-Employee-ID': expectedEmployee }), ...(json !== undefined && { 'content-type': 'application/json' }) };
       const { response, reqGeneration, release } = await v2Fetch(path, { method, headers, body: json !== undefined ? JSON.stringify(json) : body },
         signal, timeoutMs, reviewOwner);
       try {

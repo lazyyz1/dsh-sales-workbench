@@ -300,6 +300,48 @@
           }))));
     }
 
+    function overnightCardEntry(card, onOpen) {
+      if (!card?.items?.length) return null;
+      const items = card.items.slice(0,3);
+      const stamp = value => crmStamp(value).slice(5);
+      const toggle = () => { if (card.current()) card.setExpanded(!card.expanded); };
+      async function copy(draft) {
+        if (!card.current() || !reviewDraftCopyable(draft)) return;
+        let message;
+        try { await navigator.clipboard.writeText(draft.text); message = '已复制'; }
+        catch { message = '请手动复制'; }
+        if (card.current()) card.setFeedback({ draft, message });
+      }
+      return h('section', { className:'v-overnight', ref:card.root },
+        visButton('昨日重点复盘 · ' + items.length + ' 位', toggle, 'v-overnight-toggle plain', null,
+          { 'aria-expanded':card.expanded }),
+        card.expanded && h('div', { className:'v-overnight-list' },
+          h('p', { className:'fine' }, card.disclaimer),
+          ...items.map(item => {
+            const review = item.review;
+            return h('article', { key:item.customerId },
+              h('button', { type:'button', className:'v-overnight-customer plain',
+                onClick:() => { if (card.current()) onOpen(item.customerId); } },
+                h('b', { className:'cut' }, item.customerName),
+                h('strong', null, item.grade === 'pending' ? '待评级' : item.grade),
+                h('span', null, item.reason)),
+              h('small', null, '入档 ' + stamp(item.uploadedAt)),
+              item.actualOccurredAt && h('small', { className:item.historicalBackfill ? 'orange' : '' },
+                item.historicalBackfill ? '历史补传 · 实际沟通 ' : '实际沟通 ', stamp(item.actualOccurredAt)),
+              review && h(Fragment, null,
+                review.materialAsOf && h('small', null, '复盘材料截至 ' + stamp(review.materialAsOf)),
+                h('p', null, review.summary),
+                h('p', null, h('b', null, '下一步关注 '), review.nextFocus),
+                ...(review.drafts || []).slice(0,2).map((draft,i) =>
+                  h('div', { className:'private-review-draft', key:draft.id || i },
+                    h('p', null, draft.text),
+                    reviewDraftCopyable(draft)
+                      ? quietButton(card.feedback?.draft === draft ? card.feedback.message : '复制话术',
+                          { onClick:() => copy(draft) })
+                      : h('small', null, '报价待核，不可一键复制')))));
+          })));
+    }
+
     function VisualList({ page, items, selected, summaries, drafts, filters, search, loading, error,
       focusOwner, focusRevision,
       onSearch, onChange, onOpen, more, showFilters, showAgenda, agendaCount = null, legacy, onRetryGrouping, currentLabel, now,
@@ -310,8 +352,10 @@
       const shots = new Map();
       const jobs = useShotJobs();
       for (const job of jobs) if (shots.get(job.customerId) !== 'pending_confirmation') shots.set(job.customerId, job.status);
-      const focus = useMaterialFocus(focusOwner, JSON.stringify([account, focusRevision,
-        jobs.map(job => [job.pendingBatchId, job.status, job.sameBinding])]));
+      const listRevision = JSON.stringify([account, focusRevision,
+        jobs.map(job => [job.pendingBatchId, job.status, job.sameBinding])]);
+      const focus = usePersonalList(focusOwner, listRevision, 'materialFocus', '/material-focus/mine');
+      const overnight = usePersonalList(focusOwner, listRevision, 'overnightCard', '/overnight-card/mine');
       const group = filters.planBucket || 'all';
       const uploadState = filters.uploadState || 'all';
       const pickUpload = key => onChange({ planBucket: 'all', uploadState: key, bucket: 'ALL' });
@@ -347,6 +391,7 @@
             !focus && onShotJob && h(ShotJobsTray, { onOpen: onShotJob }),
             !focus && onPendingCall && visTool('phone-incoming', '待补录音', onPendingCall)),
           materialFocusEntry(focus, onOpen),
+          overnightCardEntry(overnight, onOpen),
           h('div', { className: 'row' },
             h('label', { className: 'row grow search' }, visIcon('search'),
               h('input', { type: 'search', value: search, maxLength: 40, placeholder: '客户、机构或下一步',

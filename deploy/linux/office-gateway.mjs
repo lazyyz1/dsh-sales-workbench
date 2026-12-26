@@ -13,7 +13,7 @@ import { prepareOfficeExternalPanels } from './office-external-panels.mjs';
 import { prepareOfficeSidebar } from './office-sidebar.mjs';
 import { profileIsCurrent } from './prepare-profile.mjs';
 import { isHarnessAdmin, isOfficeAdmin, officePlugins } from '../../sales-inbox/plugins-registry.mjs';
-import { COHORT_REVIEW_PATH, MATERIAL_FOCUS_PATH, PRIVATE_REVIEW_PATTERN } from '../../sales-inbox/modules/shared/contracts.mjs';
+import { COHORT_REVIEW_PATH, MATERIAL_FOCUS_PATH, OVERNIGHT_CARD_PATH, PRIVATE_REVIEW_PATTERN } from '../../sales-inbox/modules/shared/contracts.mjs';
 import { salesWorkbenchPath } from '../../sales-inbox/core/team.mjs';
 import { createRequire } from 'node:module';
 
@@ -695,7 +695,7 @@ export function createOfficeGateway({
     coreUrl, coreProxyToken, fetchImpl, checkCoreSession, employeeToken, ui,
   });
   const desktop = standaloneSales === true && coreParsed && createSalesProxy();
-  let privateReviewProxy;
+  let personalReadProxy;
   const rollout = standaloneRollout === undefined ? readStandaloneRollout(env) : standaloneRollout;
 
   // The two switches are independent. Never select a host from a request
@@ -872,10 +872,10 @@ export function createOfficeGateway({
       const pathname = parsed.pathname;
 
       // Reject a body before either desktop proxy can strip it from a GET.
-      const privateReview = PRIVATE_REVIEW_PATTERN.test(pathname);
-      if (pathname === COHORT_REVIEW_PATH || pathname === MATERIAL_FOCUS_PATH || privateReview) {
+      const personalRead = pathname === OVERNIGHT_CARD_PATH || PRIVATE_REVIEW_PATTERN.test(pathname);
+      if (pathname === COHORT_REVIEW_PATH || pathname === MATERIAL_FOCUS_PATH || personalRead) {
         if (req.method !== 'GET') return errorReply(res,405,'METHOD_NOT_ALLOWED','仅支持读取');
-        if (privateReview && parsed.search) return errorReply(res,400,'INVALID_ARGUMENT','此查询不接收参数');
+        if (personalRead && parsed.search) return errorReply(res,400,'INVALID_ARGUMENT','此查询不接收参数');
         if (Number(req.headers['content-length']) > 0 || req.headers['transfer-encoding'])
           return errorReply(res,400,'INVALID_ARGUMENT','此查询不接收请求体');
       }
@@ -1010,9 +1010,9 @@ export function createOfficeGateway({
 
       // Private results must never pass through a personal Harness instance or its session grace cache.
       if (target === 'sales' && independent) return await desktop(req, res, parsed);
-      if (privateReview) {
-        privateReviewProxy ??= desktop || createSalesProxy();
-        return await privateReviewProxy(req, res, parsed);
+      if (personalRead) {
+        personalReadProxy ??= desktop || createSalesProxy();
+        return await personalReadProxy(req, res, parsed);
       }
       if (['/sales/team-static/standalone.js','/sales/team-static/standalone.css'].includes(pathname))
         return errorReply(res,404,'NOT_FOUND','此入口未启用');

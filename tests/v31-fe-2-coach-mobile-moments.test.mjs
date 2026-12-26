@@ -2266,3 +2266,190 @@ test('P1-CD ⑪ 切户、只读、切号、重置、续票关停和离页中止�
     assert.doesNotMatch(JSON.stringify(f.state()),/CANARY/);
   }
 });
+
+const overnightPath = '/overnight-card/mine';
+function overnightResponse(count=3,asOf='2026-12-27T01:10:00Z') {
+  const drafts = [
+    {id:'one',text:'核对后的参考话术',copyAllowed:true,priceVerification:{priceUnverified:false}},
+    {id:'two',text:'报价［待核价］',copyAllowed:true},
+    {id:'three',text:'价格未通过',copyAllowed:true,priceVerification:{priceUnverified:true}},
+    {id:'four',text:'不可复制',copyAllowed:false},
+  ];
+  const items = Array.from({length:count},(_,i)=>({customerId:'overnight'+i,customerName:'重点客户'+i,
+    grade:'A',reason:'A 级重点客户',uploadedAt:'2026-12-26T12:10:00Z',historicalBackfill:true,
+    actualOccurredAt:'2026-12-23T02:05:00Z',review:i<2 ? {summary:'讨论了上课时间',nextFocus:'核实开课日期',
+      drafts:drafts.slice(i*2,i*2+2)} : null}));
+  return Response.json({schemaVersion:1,counts:{total:count},businessDate:'2026-12-26',asOf,
+    disclaimer:'基于截至 09:10 已上传材料生成，发送前请核对企微最新聊天',items});
+}
+function overnightList(t,respond,flags) {
+  const copied=[],opened=[],writes=[];
+  const storage={setItem(...args){writes.push(args);}};
+  const f=pc(['VisualList','v2Request','v2Session','v2ResetSession','Modal','CohortReview'],respond,flags,
+    {navigator:{clipboard:{writeText:text=>copied.push(text)}},localStorage:storage,sessionStorage:storage});
+  t.after(()=>{f.dispose();assert.deepEqual(writes,[]);});
+  const draw=(revision=0)=>f.draw('VisualList',{page:{},items:[],filters:{scope:'mine'},focusOwner:'P-one',
+    focusRevision:revision,onOpen:id=>opened.push(id)});
+  const fire=name=>f.events.dispatchEvent(new Event(name));
+  return {...f,draw,fire,opened,copied};
+}
+
+test('P1-E 关态本地拒绝且无节点，今日待核与昨日重点独立，最多三户、历史补传、复制与打开详情',async t=>{
+  let enabled=false;
+  const f=overnightList(t,path=>path===overnightPath?overnightResponse(4):focusResponse(),
+    ()=>({overnightCard:enabled,materialFocus:enabled}));
+  await f.api.v2Session();
+  await assert.rejects(f.api.v2Request(overnightPath),{status:403,code:'MOBILE_SCOPE_FORBIDDEN'});
+  assert.equal(findAll(f.draw(),n=>n.props?.className==='v-overnight').length,0);
+  f.fire('focus');
+  await settle();
+  assert.equal(f.calls.length,0);
+  enabled=true;
+  await f.api.v2Session(true);
+  f.draw();
+  await settle();
+  const collapsed=f.draw();
+  assert.match(textOf(collapsed),/今日材料待核 5.*昨日重点复盘 · 3 位/);
+  assert.doesNotMatch(textOf(collapsed),/讨论了上课时间/);
+  buttonOf(collapsed,'昨日重点复盘 · 3 位').props.onClick();
+  const tree=f.draw();
+  assert.equal(findAll(tree,n=>n.tag==='article').length,3);
+  assert.equal(findAll(tree,n=>n.tag===f.api.Modal || n.tag===f.api.CohortReview).length,0);
+  assert.match(textOf(tree),/基于截至 09:10 已上传材料生成，发送前请核对企微最新聊天/);
+  assert.match(textOf(tree),/历史补传 · 实际沟通 12-23 10:05/);
+  assert.match(textOf(tree),/讨论了上课时间.*核实开课日期/);
+  assert.doesNotMatch(textOf(tree),/昨天刚聊|重点客户3/);
+  assert.equal(findAll(tree,n=>n.tag==='button' && textOf(n)==='复制话术').length,1);
+  assert.match(textOf(tree),/报价［待核价］.*不可一键复制/);
+  await buttonOf(tree,'复制话术').props.onClick();
+  assert.deepEqual(f.copied,['核对后的参考话术']);
+  findAll(tree,n=>n.props?.className==='v-overnight-customer plain')[0].props.onClick();
+  assert.deepEqual(f.opened,['overnight0']);
+  assert.deepEqual(f.calls.map(c=>c.path).sort(),['/material-focus/mine',overnightPath]);
+});
+
+test('P1-E 复制反馈随重绘保留，刷新及换号后重置',async t=>{
+  const f=overnightList(t,()=>overnightResponse(),()=>({overnightCard:true}));
+  await f.api.v2Session();
+  f.draw();
+  await settle();
+  buttonOf(f.draw(),'昨日重点复盘 · 3 位').props.onClick();
+  for (const event of ['sales-customer-updated','sales-account-changed']) {
+    await buttonOf(f.draw(),'复制话术').props.onClick();
+    assert.ok(buttonOf(f.draw(),'已复制'));
+    f.fire(event);
+    await settle();
+    if (event==='sales-account-changed') {
+      assert.doesNotMatch(textOf(f.draw()),/已复制|复制话术/);
+      buttonOf(f.draw(),'昨日重点复盘 · 3 位').props.onClick();
+    }
+    assert.ok(buttonOf(f.draw(),'复制话术'));
+  }
+});
+
+test('P1-E 连续过期响应最多重试两次，正常响应、换号和重签均重置上限',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const tick=async ms=>{
+    t.mock.timers.tick(ms);
+    await new Promise(resolve=>setImmediate(resolve));
+  };
+  let expired=true;
+  const f=overnightList(t,()=>expired ? overnightResponse(1,'2026-12-27T14:00:00Z') : overnightResponse(),
+    ()=>({overnightCard:true}));
+  await f.api.v2Session();
+  for (const trigger of [()=>f.draw(),()=>f.fire('sales-account-changed'),()=>f.api.v2Session(true),async()=>{
+    expired=false;
+    f.fire('focus');
+    await tick(0);
+    assert.match(textOf(f.draw()),/昨日重点/);
+    expired=true;
+    f.fire('focus');
+  }]) {
+    await trigger();
+    await tick(0);
+    const initial=f.calls.length;
+    await tick(500);
+    await tick(500);
+    assert.equal(f.calls.length,initial+2);
+    await tick(5000);
+    assert.equal(f.calls.length,initial+2);
+    assert.doesNotMatch(textOf(f.draw()),/昨日重点/);
+  }
+});
+
+test('P1-E 刷新保持展开，空名单隐藏，换号、离页、续票关闭、登出作废回调并丢弃迟到响应',async t=>{
+  const reads=[];
+  let enabled=true;
+  const f=overnightList(t,(path,json,calls,init)=>new Promise(resolve=>reads.push({resolve,signal:init.signal})),
+    ()=>({overnightCard:enabled}));
+  const show=async()=>{
+    await settle();
+    reads.at(-1).resolve(overnightResponse());
+    await settle();
+    const button=buttonOf(f.draw(),'昨日重点复盘 · 3 位');
+    if (!button.props['aria-expanded']) button.props.onClick();
+    return f.draw();
+  };
+  await f.api.v2Session();
+  f.draw();
+  await show();
+  f.fire('sales-customer-updated');
+  assert.match(textOf(f.draw()),/重点客户0/);
+  await settle();
+  reads.at(-1).resolve(overnightResponse());
+  await settle();
+  assert.match(textOf(f.draw()),/重点客户0/);
+  f.fire('online');
+  await settle();
+  reads.at(-1).resolve(overnightResponse(0));
+  await settle();
+  assert.doesNotMatch(textOf(f.draw()),/昨日重点/);
+  f.fire('focus');
+  for (const event of ['sales-account-changed','pagehide','renew','reset']) {
+    const old=await show();
+    f.fire('focus');
+    await settle();
+    const late=reads.at(-1);
+    if (event==='renew') {enabled=false;await f.api.v2Session(true);}
+    else if (event==='reset') f.api.v2ResetSession();
+    else f.fire(event);
+    assert.equal(late.signal.aborted,true);
+    findAll(old,n=>n.props?.className==='v-overnight-customer plain')[0].props.onClick();
+    await buttonOf(old,'复制话术').props.onClick();
+    late.resolve(overnightResponse());
+    await settle();
+    assert.doesNotMatch(textOf(f.draw()),/昨日重点|重点客户0/);
+    if (event==='pagehide') f.fire('pageshow');
+    if (event==='renew') {enabled=true;await f.api.v2Session(true);f.draw();}
+  }
+  assert.deepEqual(f.opened,[]);
+  assert.deepEqual(f.copied,[]);
+});
+
+test('P1-E 403 / 404 同票停止重试，重签才恢复，撤权立即清空',async t=>{
+  let response=()=>overnightResponse();
+  const f=overnightList(t,()=>response(),()=>({overnightCard:true}));
+  await f.api.v2Session();
+  f.draw();
+  await settle();
+  for (const status of [403,404]) {
+    assert.match(textOf(f.draw()),/昨日重点/);
+    response=()=>Response.json({}, {status});
+    f.fire('focus');
+    await settle();
+    const n=f.calls.length;
+    f.fire('online');
+    f.fire('sales-customer-updated');
+    assert.doesNotMatch(textOf(f.draw(n)),/昨日重点/);
+    await settle();
+    assert.equal(f.calls.length,n);
+    response=()=>overnightResponse();
+    await f.api.v2Session(true);
+    await settle();
+  }
+  response=()=>Response.json({code:'MOBILE_ACCESS_REVOKED'},{status:403});
+  f.fire('focus');
+  await settle();
+  assert.doesNotMatch(textOf(f.draw()),/昨日重点/);
+  await assert.rejects(f.api.v2Request(overnightPath),{status:403});
+});

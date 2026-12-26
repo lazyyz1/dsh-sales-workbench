@@ -3959,6 +3959,18 @@ function screenshotDraftImages(item, localFiles) {
         min-height:26px; margin:0 0 8px; padding:3px 8px; border-radius:14px;
         color:var(--blue); background:var(--surface-hover); font-size:12px; white-space:nowrap;
       }
+      .sales-visual .v-overnight { margin:0 0 8px; border:1px solid var(--line); border-radius:10px; }
+      .sales-visual .leftTop .v-overnight-toggle { width:100%; min-height:26px; font-size:12px; color:var(--blue); }
+      .sales-visual .v-overnight-toggle::after { content:'＋'; margin-left:6px; }
+      .sales-visual .v-overnight-toggle[aria-expanded=true]::after { content:'−'; }
+      .sales-visual .v-overnight-list { max-height:min(34vh, 330px); overflow:auto; overscroll-behavior:contain;
+        padding:0 10px; font-size:12px; line-height:1.55; overflow-wrap:anywhere; }
+      .sales-visual .v-overnight-list p { margin:4px 0; }
+      .sales-visual .v-overnight-list article { padding:6px 0; border-top:1px solid var(--line); }
+      .sales-visual .v-overnight-list small { display:block; color:var(--muted); }
+      .sales-visual .leftTop .v-overnight-customer { display:flex; gap:6px; width:100%; padding:4px 0; font-size:12px; }
+      .sales-visual .v-overnight-customer strong { color:var(--blue); }
+      .sales-visual .v-overnight-customer span { margin-left:auto; }
       .sales-visual .v-material-focus small { color:var(--muted); font-size:11px; }
       .sales-visual .v-material-items button { flex-wrap:wrap; }
       .sales-visual .v-material-items b { max-width:15em; }
@@ -8957,7 +8969,10 @@ function screenshotDraftImages(item, localFiles) {
     const v2SessionListeners = new Set();
     const privateReviewClears = new Set();
     function clearPrivateReview() {
-      if (v2Token) v2Token.privateReview = false;
+      if (v2Token) {
+        v2Token.privateReview = false;
+        v2Token.overnightCard = false;
+      }
       for (const clear of privateReviewClears) clear();
     }
     function useV2UiFlag(name) {
@@ -9002,7 +9017,7 @@ function screenshotDraftImages(item, localFiles) {
         v2Token = { token: data.token, expiresAt: Number.isFinite(expiresAt) ? expiresAt : Date.now() + 30 * 60000,
           cohortReviewFor: data.cohortReviewFor, materialReviewUi: data.materialReviewUi === true,
           mdBatch: data.mdBatch === true, materialFocus: data.materialFocus === true,
-          privateReview: data.privateReview === true };
+          overnightCard: data.overnightCard === true, privateReview: data.privateReview === true };
         for (const notify of v2SessionListeners) notify();
         return data.token;
       })().finally(() => {
@@ -9014,6 +9029,8 @@ function screenshotDraftImages(item, localFiles) {
 
     async function v2Fetch(path, init, signal, timeoutMs, reviewOwner) {
       const privateRead = /^\/customers\/[^/?]+\/private-review(?:[?#]|$)/.test(path);
+      const overnightRead = /^\/overnight-card\/mine(?:[?#]|$)/.test(path);
+      if (overnightRead && v2Token?.overnightCard !== true) throw v2Error('MOBILE_SCOPE_FORBIDDEN', 403);
       if (privateRead && v2Token?.privateReview !== true) throw v2Error('MOBILE_SCOPE_FORBIDDEN', 403);
       const reqGeneration = v2SessionGeneration;
       const assertSameSession = () => {
@@ -9029,6 +9046,8 @@ function screenshotDraftImages(item, localFiles) {
           assertSameSession();
           const token = await v2Session(attempt > 0, reqGeneration);
           assertSameSession();
+          if (overnightRead && (controller.signal.aborted || v2Token?.overnightCard !== true))
+            throw v2Error('MOBILE_SCOPE_FORBIDDEN', 403);
           if (privateRead && (controller.signal.aborted || v2Token?.privateReview !== true))
             throw v2Error('MOBILE_SCOPE_FORBIDDEN', 403);
           if (path === '/material-focus/mine' && (controller.signal.aborted || v2Token?.materialFocus !== true))
@@ -9066,8 +9085,9 @@ function screenshotDraftImages(item, localFiles) {
       }
     }
 
-    async function v2Request(path, { method = 'GET', json, body, signal, timeoutMs = 20000, reviewOwner } = {}) {
-      const headers = { accept: 'application/json', ...(json !== undefined && { 'content-type': 'application/json' }) };
+    async function v2Request(path, { method = 'GET', json, body, signal, timeoutMs = 20000, reviewOwner, expectedEmployee } = {}) {
+      const headers = { accept: 'application/json', ...(path === '/overnight-card/mine' && expectedEmployee &&
+        { 'X-Sales-Employee-ID': expectedEmployee }), ...(json !== undefined && { 'content-type': 'application/json' }) };
       const { response, reqGeneration, release } = await v2Fetch(path, { method, headers, body: json !== undefined ? JSON.stringify(json) : body },
         signal, timeoutMs, reviewOwner);
       try {
@@ -12006,6 +12026,48 @@ function screenshotDraftImages(item, localFiles) {
           }))));
     }
 
+    function overnightCardEntry(card, onOpen) {
+      if (!card?.items?.length) return null;
+      const items = card.items.slice(0,3);
+      const stamp = value => crmStamp(value).slice(5);
+      const toggle = () => { if (card.current()) card.setExpanded(!card.expanded); };
+      async function copy(draft) {
+        if (!card.current() || !reviewDraftCopyable(draft)) return;
+        let message;
+        try { await navigator.clipboard.writeText(draft.text); message = '已复制'; }
+        catch { message = '请手动复制'; }
+        if (card.current()) card.setFeedback({ draft, message });
+      }
+      return h('section', { className:'v-overnight', ref:card.root },
+        visButton('昨日重点复盘 · ' + items.length + ' 位', toggle, 'v-overnight-toggle plain', null,
+          { 'aria-expanded':card.expanded }),
+        card.expanded && h('div', { className:'v-overnight-list' },
+          h('p', { className:'fine' }, card.disclaimer),
+          ...items.map(item => {
+            const review = item.review;
+            return h('article', { key:item.customerId },
+              h('button', { type:'button', className:'v-overnight-customer plain',
+                onClick:() => { if (card.current()) onOpen(item.customerId); } },
+                h('b', { className:'cut' }, item.customerName),
+                h('strong', null, item.grade === 'pending' ? '待评级' : item.grade),
+                h('span', null, item.reason)),
+              h('small', null, '入档 ' + stamp(item.uploadedAt)),
+              item.actualOccurredAt && h('small', { className:item.historicalBackfill ? 'orange' : '' },
+                item.historicalBackfill ? '历史补传 · 实际沟通 ' : '实际沟通 ', stamp(item.actualOccurredAt)),
+              review && h(Fragment, null,
+                review.materialAsOf && h('small', null, '复盘材料截至 ' + stamp(review.materialAsOf)),
+                h('p', null, review.summary),
+                h('p', null, h('b', null, '下一步关注 '), review.nextFocus),
+                ...(review.drafts || []).slice(0,2).map((draft,i) =>
+                  h('div', { className:'private-review-draft', key:draft.id || i },
+                    h('p', null, draft.text),
+                    reviewDraftCopyable(draft)
+                      ? quietButton(card.feedback?.draft === draft ? card.feedback.message : '复制话术',
+                          { onClick:() => copy(draft) })
+                      : h('small', null, '报价待核，不可一键复制')))));
+          })));
+    }
+
     function VisualList({ page, items, selected, summaries, drafts, filters, search, loading, error,
       focusOwner, focusRevision,
       onSearch, onChange, onOpen, more, showFilters, showAgenda, agendaCount = null, legacy, onRetryGrouping, currentLabel, now,
@@ -12016,8 +12078,10 @@ function screenshotDraftImages(item, localFiles) {
       const shots = new Map();
       const jobs = useShotJobs();
       for (const job of jobs) if (shots.get(job.customerId) !== 'pending_confirmation') shots.set(job.customerId, job.status);
-      const focus = useMaterialFocus(focusOwner, JSON.stringify([account, focusRevision,
-        jobs.map(job => [job.pendingBatchId, job.status, job.sameBinding])]));
+      const listRevision = JSON.stringify([account, focusRevision,
+        jobs.map(job => [job.pendingBatchId, job.status, job.sameBinding])]);
+      const focus = usePersonalList(focusOwner, listRevision, 'materialFocus', '/material-focus/mine');
+      const overnight = usePersonalList(focusOwner, listRevision, 'overnightCard', '/overnight-card/mine');
       const group = filters.planBucket || 'all';
       const uploadState = filters.uploadState || 'all';
       const pickUpload = key => onChange({ planBucket: 'all', uploadState: key, bucket: 'ALL' });
@@ -12053,6 +12117,7 @@ function screenshotDraftImages(item, localFiles) {
             !focus && onShotJob && h(ShotJobsTray, { onOpen: onShotJob }),
             !focus && onPendingCall && visTool('phone-incoming', '待补录音', onPendingCall)),
           materialFocusEntry(focus, onOpen),
+          overnightCardEntry(overnight, onOpen),
           h('div', { className: 'row' },
             h('label', { className: 'row grow search' }, visIcon('search'),
               h('input', { type: 'search', value: search, maxLength: 40, placeholder: '客户、机构或下一步',
@@ -13449,6 +13514,11 @@ function screenshotDraftImages(item, localFiles) {
         window.dispatchEvent(new CustomEvent('sales-customer-updated', { detail: { id } }));
     }
 
+    function reviewDraftCopyable(draft) {
+      return draft.copyAllowed === true && !draft.priceUnverified && !draft.priceVerification?.priceUnverified &&
+        typeof draft.text === 'string' && !draft.text.includes('［待核价］');
+    }
+
     function PrivateReviewCard({ id, liveEditable, gone, card, revision }) {
       const enabled = useV2UiFlag('privateReview') === true && liveEditable === true && !gone &&
         card?.id === id && !card.readOnly && !card.contactRestricted && card.planBucket !== 'stop' &&
@@ -13536,38 +13606,64 @@ function screenshotDraftImages(item, localFiles) {
         ...(status === 'ready' && payload.draftsEnabled ? payload.drafts || [] : []).slice(0,2).map(draft =>
           h('div', { key:draft.id, className:'private-review-draft' },
             h('p', null, draft.text),
-            draft.copyAllowed === true && !draft.priceVerification?.priceUnverified && !draft.text.includes('［待核价］')
+            reviewDraftCopyable(draft)
               ? quietButton(shown.feedback?.id === draft.id ? shown.feedback.message : '复制话术', { onClick:() => copy(draft) })
               : h('small', null, '含［待核价］，请先核对官方报价，不可一键复制'))));
     }
 
-    function useMaterialFocus(owner, revision) {
-      const enabled = useV2UiFlag('materialFocus') === true && Boolean(owner);
+    // Two independent, fixed hook slots in VisualList. Neither flag grants the other read.
+    function usePersonalList(owner, revision, flag, path) {
+      const overnight = flag === 'overnightCard';
+      const enabled = useV2UiFlag(flag) === true && Boolean(owner);
+      const root = useRef(null);
       const [result, setResult] = useState(null);
       const [expanded, setExpanded] = useState(false);
       const clearEpoch = useRef(0);
       const readRef = useRef(null);
       useEffect(() => {
         if (!enabled) return;
-        let controller, denied = null;
+        let controller, timer, hidden = false, denied = null, cutoffRetries = 0;
         function clear() {
           ++clearEpoch.current;
+          clearTimeout(timer);
+          if (root.current) root.current.hidden = true;
           controller?.abort();
           setResult(null);
           setExpanded(false);
         }
         async function read() {
           const ticket = v2Token;
-          if (ticket === denied || ticket?.materialFocus !== true) return;
+          if (hidden || ticket === denied || ticket?.[flag] !== true) return;
+          const started = Date.now();
           controller?.abort();
           controller = new AbortController();
           const { signal } = controller;
           try {
-            const data = await v2Request('/material-focus/mine', { signal });
+            const data = await v2Request(path, { signal, expectedEmployee:overnight ? owner : undefined });
             if (signal.aborted || ticket !== v2Token) return;
             if (data?.schemaVersion !== 1 || !Array.isArray(data.items) || data.counts?.total !== data.items.length)
               return clear();
+            if (overnight) {
+              // Server time drives the next Beijing 22:00 boundary, including empty lists.
+              const cutoff = Date.parse(data.businessDate + 'T14:00:00Z') + 86400000;
+              const remaining = cutoff - Date.parse(data.asOf) - (Date.now() - started);
+              clearTimeout(timer);
+              if (Number.isFinite(remaining) && remaining <= 86400000) {
+                if (remaining <= 0) {
+                  clear();
+                  if (cutoffRetries < 2) {
+                    cutoffRetries++;
+                    timer = setTimeout(read, 500);
+                  }
+                  return;
+                }
+                cutoffRetries = 0;
+                timer = setTimeout(switchAccount, remaining);
+              }
+              ++clearEpoch.current;
+            }
             if (!data.items.length) setExpanded(false);
+            if (root.current) root.current.hidden = false;
             setResult({ owner, ticket, epoch:clearEpoch.current, data });
           } catch (error) {
             if (signal.aborted || ticket !== v2Token) return;
@@ -13576,11 +13672,14 @@ function screenshotDraftImages(item, localFiles) {
           }
         }
         function switchAccount() {
+          cutoffRetries = 0;
           clear();
           void read();
         }
         const events = { 'sales-customer-updated':read, 'sales-account-changed':switchAccount,
-          focus:read, online:read, pageshow:read, pagehide:clear };
+          focus:read, online:read, pageshow:() => { hidden = false; void read(); },
+          pagehide:() => { hidden = true; clear(); } };
+        if (overnight) privateReviewClears.add(clear);
         for (const [name, fn] of Object.entries(events)) window.addEventListener(name, fn);
         v2SessionListeners.add(switchAccount);
         reviewInvalidations.add(read);
@@ -13590,13 +13689,15 @@ function screenshotDraftImages(item, localFiles) {
           for (const [name, fn] of Object.entries(events)) window.removeEventListener(name, fn);
           v2SessionListeners.delete(switchAccount);
           reviewInvalidations.delete(read);
+          if (overnight) privateReviewClears.delete(clear);
           clear();
         };
       }, [enabled, owner]);
-      // 首次读取和普通刷新共用入口。仅清空清单时作废已展示行的点击回调。
+      // 首次读取和普通刷新共用入口。隔夜话术在新快照到达后立即作废旧回调。
       useEffect(() => { void readRef.current?.(); }, [enabled, owner, revision]);
       if (!enabled || result?.owner !== owner || result.ticket !== v2Token) return null;
-      return { ...result.data, expanded, setExpanded,
+      return { ...result.data, root, expanded, setExpanded, feedback:result.feedback,
+        setFeedback:feedback => setResult(prev => prev?.data === result.data ? { ...prev, feedback } : prev),
         current: () => clearEpoch.current === result.epoch && result.ticket === v2Token };
     }
 

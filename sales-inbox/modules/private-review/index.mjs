@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { immediate } from '../../store/schema.mjs';
 import { privateReviewEnabled, privateReviewWindows } from '../merge/auto-filing-policy.mjs';
+import { readOvernight } from './overnight-card.mjs';
 import { createReviewAccess } from './access.mjs';
 import { currentMaterials, digest, materialSources, reviewKey } from './materials.mjs';
 
@@ -198,5 +199,6 @@ export function createPrivateReviews(options) {
   }
 
   return { enqueuePrivateReview,claimDuePrivateReview,completePrivateReview,failPrivateReview,readPrivateReview,
+    readOvernightCard:request => readOvernight(request,options,{ snapshot,access,valid }),
     readClaim,discardClaim };
 }

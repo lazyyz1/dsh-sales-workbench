@@ -69,7 +69,7 @@ import { createMobileEvidence } from '../modules/merge/evidence-services.mjs';
 import { createEvidenceRoutes } from '../modules/merge/evidence-routes.mjs';
 import { createPrivateReviews } from '../modules/private-review/index.mjs';
 import { createPrivateReviewWorker } from '../modules/private-review/worker.mjs';
-import { materialFocusEnabled, privateReviewEnabled, privateReviewLimits } from '../modules/merge/auto-filing-policy.mjs';
+import { materialFocusEnabled, overnightCardEnabled, privateReviewEnabled, privateReviewLimits } from '../modules/merge/auto-filing-policy.mjs';
 import { createMobileAiBudget } from '../modules/mobile-api/ai-budget.mjs';
 import { createMomentsRoute, createMomentsScheduleRoutes, momentsRouteSpec } from '../modules/mobile-api/moments-routes.mjs';
 import { coachRouteSpec, createCoachRoute, generalCoachRouteSpec, createGeneralCoachRoute, createChatRoute } from '../modules/sidebar/coach-route.mjs';
@@ -831,7 +831,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const mobileLogin = createMobileAuthRoutes({ storage, accounts, companyIdentity, getApp: officeApp, fetchImpl, now,
     refreshSalesProfile: person => offboarding.refreshProfile(person, { force: true }),
     settings: { ...oauth, mobileRedirect }, officeCallback: url => office.mobileCallback(url) });
-  const privateReviews = createPrivateReviews({ storage, accounts, customerAccess, workspaceTenant:mobileTenant,
+  const privateReviews = createPrivateReviews({ readProfile, dossierFor:dossiers.view, storage, accounts, customerAccess, workspaceTenant:mobileTenant,
     contactView:lead=>customerFacts.enabled(lead) ? dossiers.view(lead) : undefined,
     mobileAuth:mobileLogin.mobileAuth, ratingFor:gradeSuggestions.rating, sourceEnv, now, logger });
   const salesTeam = accounts && createSalesTeam({
@@ -842,6 +842,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       return { ...issued,
         ...(cohortReviewEnabled(sourceEnv, session.person.id) && { cohortReviewFor: session.person.id }),
         ...(materialFocusEnabled(sourceEnv, session.person.id) && { materialFocus: true }),
+        ...(overnightCardEnabled(sourceEnv, session.person.id) && { overnightCard: true }),
         ...(privateReviewEnabled(sourceEnv, session.person.id) && { privateReview: true }),
         ...(sourceEnv.DSH_SALES_MATERIAL_REVIEW_UI === '1' && { materialReviewUi: true }),
         ...(sourceEnv.DSH_SALES_MD_BATCH === '1' && { mdBatch: true }) };

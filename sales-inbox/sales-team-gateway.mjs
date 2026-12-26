@@ -17,7 +17,7 @@ import { disabledCollector } from './collector/protocol.mjs';
 import { feishuCallbackPath } from './core/feishu-oauth.mjs';
 import { publicHttpsOrigin, rateLimit, sanitizedHeaders, wecomReturnCsp, workbenchCsp } from './core/trusted-web.mjs';
 import { wecomAccountPath, wecomAccountsRouteSpec } from './modules/mobile-api/wecom-accounts-routes.mjs';
-import { API_CONTRACTS, DEFAULT_LIMITS, MOBILE_API_PREFIX, MOBILE_BASE_PATH, MOBILE_BEARER_PATTERN, PRIVATE_REVIEW_PATTERN } from './modules/shared/contracts.mjs';
+import { API_CONTRACTS, DEFAULT_LIMITS, MOBILE_API_PREFIX, MOBILE_BASE_PATH, MOBILE_BEARER_PATTERN, OVERNIGHT_CARD_PATH, PRIVATE_REVIEW_PATTERN } from './modules/shared/contracts.mjs';
 
 const mobilePage = path => path === MOBILE_BASE_PATH || path.startsWith(MOBILE_BASE_PATH + '/');
 const mobileApi = API_CONTRACTS.flatMap(group => group.routes)
@@ -369,7 +369,7 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       const callbackEnabled = url.pathname === feishuCallbackPath &&
         (typeof allowFeishuCallback === 'function' ? allowFeishuCallback() : allowFeishuCallback);
       const spa = mobilePage(url.pathname) && ['GET', 'HEAD'].includes(req.method);
-      if (PRIVATE_REVIEW_PATTERN.test(url.pathname)) {
+      if (url.pathname === OVERNIGHT_CARD_PATH || PRIVATE_REVIEW_PATTERN.test(url.pathname)) {
         if (req.method !== 'GET') return reply(res,405,'仅支持读取','METHOD_NOT_ALLOWED');
         if (url.search || Number(req.headers['content-length']) > 0 || req.headers['transfer-encoding'])
           return reply(res,400,'此查询不接收参数或请求体','INVALID_ARGUMENT');
@@ -416,6 +416,12 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
           oauthProvider === 'wecom' && /^sales_mobile_wecom_flow=[A-Za-z0-9_-]{1,256}$/.test(value));
       const authorization = req.headers.authorization;
       const mobileBearer = MOBILE_BEARER_PATTERN.test(authorization);
+      if (url.pathname === OVERNIGHT_CARD_PATH) {
+        if (!sessions.some(value => value.startsWith('sales_workbench=')))
+          return reply(res,403,'仅限本人电脑销售会话','MOBILE_SCOPE_FORBIDDEN');
+        if (req.headers['x-sales-employee-id'] !== undefined)
+          requestHeaders.set('x-sales-employee-id',req.headers['x-sales-employee-id']);
+      }
       const salesBoard = url.pathname === bossSalesPath;
       if (salesBoard && authorization !== undefined && !mobileBearer) {
         return reply(res, 401, '移动端登录凭证无效', 'INVALID_BEARER');

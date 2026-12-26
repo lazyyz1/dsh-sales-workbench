@@ -19,6 +19,12 @@ export function materialFocusEnabled(env, personId) {
   return list === undefined || parseEmployeeAllowlist(list)?.has(personId) === true;
 }
 
+export function overnightCardEnabled(env, personId) {
+  if (env?.DSH_SALES_OVERNIGHT_CARD !== '1' || typeof personId !== 'string' || !employeeId.test(personId)) return false;
+  const list = env.DSH_SALES_OVERNIGHT_CARD_EMPLOYEES;
+  return list === undefined || parseEmployeeAllowlist(list)?.has(personId) === true;
+}
+
 export function privateReviewEnabled(env, personId) {
   if (env?.DSH_SALES_PRIVATE_REVIEW !== '1' || typeof personId !== 'string' || !employeeId.test(personId)) return false;
   const list = env.DSH_SALES_PRIVATE_REVIEW_EMPLOYEES;

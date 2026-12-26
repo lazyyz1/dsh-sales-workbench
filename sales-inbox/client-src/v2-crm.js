@@ -765,6 +765,11 @@
         window.dispatchEvent(new CustomEvent('sales-customer-updated', { detail: { id } }));
     }
 
+    function reviewDraftCopyable(draft) {
+      return draft.copyAllowed === true && !draft.priceUnverified && !draft.priceVerification?.priceUnverified &&
+        typeof draft.text === 'string' && !draft.text.includes('［待核价］');
+    }
+
     function PrivateReviewCard({ id, liveEditable, gone, card, revision }) {
       const enabled = useV2UiFlag('privateReview') === true && liveEditable === true && !gone &&
         card?.id === id && !card.readOnly && !card.contactRestricted && card.planBucket !== 'stop' &&
@@ -852,38 +857,64 @@
         ...(status === 'ready' && payload.draftsEnabled ? payload.drafts || [] : []).slice(0,2).map(draft =>
           h('div', { key:draft.id, className:'private-review-draft' },
             h('p', null, draft.text),
-            draft.copyAllowed === true && !draft.priceVerification?.priceUnverified && !draft.text.includes('［待核价］')
+            reviewDraftCopyable(draft)
               ? quietButton(shown.feedback?.id === draft.id ? shown.feedback.message : '复制话术', { onClick:() => copy(draft) })
               : h('small', null, '含［待核价］，请先核对官方报价，不可一键复制'))));
     }
 
-    function useMaterialFocus(owner, revision) {
-      const enabled = useV2UiFlag('materialFocus') === true && Boolean(owner);
+    // Two independent, fixed hook slots in VisualList. Neither flag grants the other read.
+    function usePersonalList(owner, revision, flag, path) {
+      const overnight = flag === 'overnightCard';
+      const enabled = useV2UiFlag(flag) === true && Boolean(owner);
+      const root = useRef(null);
       const [result, setResult] = useState(null);
       const [expanded, setExpanded] = useState(false);
       const clearEpoch = useRef(0);
       const readRef = useRef(null);
       useEffect(() => {
         if (!enabled) return;
-        let controller, denied = null;
+        let controller, timer, hidden = false, denied = null, cutoffRetries = 0;
         function clear() {
           ++clearEpoch.current;
+          clearTimeout(timer);
+          if (root.current) root.current.hidden = true;
           controller?.abort();
           setResult(null);
           setExpanded(false);
         }
         async function read() {
           const ticket = v2Token;
-          if (ticket === denied || ticket?.materialFocus !== true) return;
+          if (hidden || ticket === denied || ticket?.[flag] !== true) return;
+          const started = Date.now();
           controller?.abort();
           controller = new AbortController();
           const { signal } = controller;
           try {
-            const data = await v2Request('/material-focus/mine', { signal });
+            const data = await v2Request(path, { signal, expectedEmployee:overnight ? owner : undefined });
             if (signal.aborted || ticket !== v2Token) return;
             if (data?.schemaVersion !== 1 || !Array.isArray(data.items) || data.counts?.total !== data.items.length)
               return clear();
+            if (overnight) {
+              // Server time drives the next Beijing 22:00 boundary, including empty lists.
+              const cutoff = Date.parse(data.businessDate + 'T14:00:00Z') + 86400000;
+              const remaining = cutoff - Date.parse(data.asOf) - (Date.now() - started);
+              clearTimeout(timer);
+              if (Number.isFinite(remaining) && remaining <= 86400000) {
+                if (remaining <= 0) {
+                  clear();
+                  if (cutoffRetries < 2) {
+                    cutoffRetries++;
+                    timer = setTimeout(read, 500);
+                  }
+                  return;
+                }
+                cutoffRetries = 0;
+                timer = setTimeout(switchAccount, remaining);
+              }
+              ++clearEpoch.current;
+            }
             if (!data.items.length) setExpanded(false);
+            if (root.current) root.current.hidden = false;
             setResult({ owner, ticket, epoch:clearEpoch.current, data });
           } catch (error) {
             if (signal.aborted || ticket !== v2Token) return;
@@ -892,11 +923,14 @@
           }
         }
         function switchAccount() {
+          cutoffRetries = 0;
           clear();
           void read();
         }
         const events = { 'sales-customer-updated':read, 'sales-account-changed':switchAccount,
-          focus:read, online:read, pageshow:read, pagehide:clear };
+          focus:read, online:read, pageshow:() => { hidden = false; void read(); },
+          pagehide:() => { hidden = true; clear(); } };
+        if (overnight) privateReviewClears.add(clear);
         for (const [name, fn] of Object.entries(events)) window.addEventListener(name, fn);
         v2SessionListeners.add(switchAccount);
         reviewInvalidations.add(read);
@@ -906,13 +940,15 @@
           for (const [name, fn] of Object.entries(events)) window.removeEventListener(name, fn);
           v2SessionListeners.delete(switchAccount);
           reviewInvalidations.delete(read);
+          if (overnight) privateReviewClears.delete(clear);
           clear();
         };
       }, [enabled, owner]);
-      // 首次读取和普通刷新共用入口。仅清空清单时作废已展示行的点击回调。
+      // 首次读取和普通刷新共用入口。隔夜话术在新快照到达后立即作废旧回调。
       useEffect(() => { void readRef.current?.(); }, [enabled, owner, revision]);
       if (!enabled || result?.owner !== owner || result.ticket !== v2Token) return null;
-      return { ...result.data, expanded, setExpanded,
+      return { ...result.data, root, expanded, setExpanded, feedback:result.feedback,
+        setFeedback:feedback => setResult(prev => prev?.data === result.data ? { ...prev, feedback } : prev),
         current: () => clearEpoch.current === result.epoch && result.ticket === v2Token };
     }
 

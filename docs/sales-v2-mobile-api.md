@@ -241,6 +241,16 @@ V4 第三阶段在已授权的客户详情中增加可选字段 `customer.transf
 
 已有模型通道的全局限额或暂停也可能返回 `429 MODEL_LIMIT`、`503 MODEL_PAUSED`。这两种状态独立于手机端的人均日配额。
 
+## 电脑销售本人隔夜重点复盘（P1-E 本地候选，默认关闭）
+
+`GET /sales/m-api/overnight-card/mine` 无查询参数、无正文，响应 `Cache-Control: no-store`。只接受电脑登录 Cookie 及同一父会话派生的 `sales_pc` 或有效绑定的 `sales_wecom` Bearer。读前及返回前复验本人、父会话、租户、读写资格和[隔夜卡放行条件](sales-sop-rules.md)。只读本人当前可编辑客户的快照，不留同事查看记录，不调模型、不生成或更新私评。
+
+成功返回 `{ schemaVersion: 1, businessDate, windowLabel, asOf, disclaimer, counts: { total, withReview }, items }`。按北京时间 22:00 切日，`businessDate` 是上个完整业务日，`windowLabel` 表示左闭右开的入档窗口。`total` 等于返回条数，最多 3 位，`withReview` 仅统计其中有效私评。当前业务日截至 `asOf` 有新入档、上期材料已全部撤销或不再符合跟进条件时隐藏。
+
+每项含 `customerId, customerName, grade, reason, uploadedAt, actualOccurredAt, historicalBackfill, materialCount, review, drafts`。时间使用 ISO 格式。最新入档对应的实际沟通时间不明为 null，早于窗口标记历史补传。私评为空时 `review: null`、`drafts: []`。有效时 `review` 仅含 `summary, nextFocus, materialAsOf, disclaimer, drafts`，话术同项内 `drafts`，每条含 `id, text, priceVerification, copyAllowed`。只允许复制已获许可且不含未核价标记的文字。发送前须核对企微最新聊天。
+
+非 GET 返回 405 `METHOD_NOT_ALLOWED`，带参数或正文返回 400 `INVALID_ARGUMENT`。手机、老板、父票或本人不符返回 403 `MOBILE_SCOPE_FORBIDDEN`，未放行返回 404 `CUSTOMER_NOT_FOUND`。无效票沿用会话错误。
+
 ## 电脑销售本人私人复盘（P1-B 至 P1-D 本地候选，默认关闭）
 
 `GET /sales/m-api/customers/:id/private-review` 只接受无查询参数、无正文的请求，响应 `Cache-Control: no-store`。须同时携带当前电脑登录 Cookie 与该父会话派生的 `sales_pc` 或有效绑定的 `sales_wecom` Bearer。按[私人复盘规则](sales-sop-rules.md)在读取和返回时核验本人主责、任期、公司、编辑资格、绑定与材料版本。无同事查看留痕，不触发生成或公共档案发布。

@@ -26,13 +26,16 @@ function bindingVersion(db, owner, session, bindingId) {
   return binding.id + ':' + digest([owner,binding.corp_id,binding.user_id,binding.bound_at,binding.is_primary]);
 }
 
+export function futureOpenPlans(items, at, today) {
+  return items.filter(item => item.state==='open' && (item.day>today ||
+    (item.day===today && item.start && instantForDate(item.day,item.start)>at)));
+}
+
 function futurePlans(db, tenant, lead, rating, at) {
   const today = dateInTimezone(at);
   const input = planInputs(db,tenant,[lead]).get(lead.id);
   const { items } = projectPlans({...input,rating},at,today);
-  return items.filter(item => item.state==='open' && (item.day>today ||
-    (item.day===today && item.start && instantForDate(item.day,item.start)>at)))
-    .map(item => [item.id,item.version,item.day,item.start,item.end]);
+  return futureOpenPlans(items, at, today).map(item => [item.id,item.version,item.day,item.start,item.end]);
 }
 
 export function createReviewAccess({ storage, accounts, customerAccess, workspaceTenant, ratingFor, contactView, sourceEnv, mobileAuth, now = Date.now }) {
@@ -81,7 +84,7 @@ export function createReviewAccess({ storage, accounts, customerAccess, workspac
       rule_version:limits.some(Boolean) ? mode + ':' + digest(limits) : mode, knowledge_version:'1',
     } };
   }
-  function desktop(db, request, customerId) {
+  function desktopIdentity(request) {
     const identity = mobileAuth(request);
     const { actor, person, session } = identity;
     actor.assertCurrent();
@@ -91,6 +94,11 @@ export function createReviewAccess({ storage, accounts, customerAccess, workspac
         !matchesDesktopLogin(request.headers.get('cookie'),session) ||
         !person?.id || actor.realActorId !== person.id || person.feishu_tenant !== actor.tenantId ||
         !can(actor,'customers:read') || !can(actor,'customers:write')) throw forbidden();
+    return identity;
+  }
+  function desktop(db, request, customerId) {
+    const identity = desktopIdentity(request);
+    const { person, session } = identity;
     if (!privateReviewEnabled(sourceEnv,person.id)) throw missing();
     return scope(db,customerId,person.id,identity,session.bindingId);
   }
@@ -99,5 +107,5 @@ export function createReviewAccess({ storage, accounts, customerAccess, workspac
     const expectedBindingId = row.binding_version === 'unbound' ? null : row.binding_version.split(':')[0];
     return scope(db,row.customer_id,row.owner_person_id,null,expectedBindingId);
   }
-  return { desktop, forCommit, forTrigger:(db,t) => scope(db,t.customerId,t.ownerId,null,t.bindingId) };
+  return { desktop, desktopIdentity, scope, forCommit, forTrigger:(db,t) => scope(db,t.customerId,t.ownerId,null,t.bindingId) };
 }

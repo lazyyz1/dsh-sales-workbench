@@ -7,7 +7,7 @@ import { customerFlags } from '../mobile-api/customer-access.mjs';
 import { recordView, viewSnapshot } from '../mobile-api/view-audit.mjs';
 import { parseMultipartImages } from '../evidence-guard/screenshots.mjs';
 import { assertSalesTenant, fields, invalid, jsonBody, missing, parameters, wrongMethod } from '../mobile-api/shared.mjs';
-import { DEFAULT_LIMITS, MATERIAL_FOCUS_PATH, PRIVATE_REVIEW_PATH, MOBILE_API_PREFIX, REDLINE_CATEGORIES, REDLINE_LEVELS } from '../shared/contracts.mjs';
+import { DEFAULT_LIMITS, MATERIAL_FOCUS_PATH, OVERNIGHT_CARD_PATH, PRIVATE_REVIEW_PATH, MOBILE_API_PREFIX, REDLINE_CATEGORIES, REDLINE_LEVELS } from '../shared/contracts.mjs';
 import { collectMaterialFocus, pendingCallSlots } from './material-focus.mjs';
 import { evidenceActor } from './evidence-services.mjs';
 
@@ -21,6 +21,7 @@ const evidence = operation('customers/:id/evidence', 'GET');
 const speakers = operation('customers/:id/speaker-review','POST','application/json',DEFAULT_LIMITS.speakerReviewMaxBytes);
 const changeCall = operation('customers/:id/call-positions', 'POST', 'application/json', DEFAULT_LIMITS.customerJsonMaxBytes);
 const pendingCalls = operation('pending-calls', 'GET');
+const overnightCard = operation(OVERNIGHT_CARD_PATH, 'GET');
 const privateReview = operation(PRIVATE_REVIEW_PATH, 'GET');
 const materialFocus = operation(MATERIAL_FOCUS_PATH, 'GET');
 const upload = operation('customers/:id/screenshots', 'POST', 'multipart/form-data', DEFAULT_LIMITS.screenshotRequestMaxBytes);
@@ -30,7 +31,7 @@ const confirm = operation('customers/:id/screenshots/confirm', 'POST', 'applicat
 const discard = operation('customers/:id/screenshots/discard', 'POST', 'application/json', DEFAULT_LIMITS.customerJsonMaxBytes);
 const alerts = operation('redline/alerts', 'GET');
 const resolve = operation('redline/alerts/:id/resolve', 'POST', 'application/json', DEFAULT_LIMITS.customerJsonMaxBytes);
-export const evidenceRouteSpecs = [evidence, speakers, changeCall, pendingCalls, materialFocus, privateReview, upload, pendingShots, shotJobs, confirm, discard, alerts, resolve];
+export const evidenceRouteSpecs = [evidence, speakers, changeCall, pendingCalls, materialFocus, overnightCard, privateReview, upload, pendingShots, shotJobs, confirm, discard, alerts, resolve];
 
 function pageLimit(value) {
   if (value === undefined) return undefined;
@@ -45,10 +46,11 @@ export function createEvidenceRoutes({ privateReviews, mobile, analyzeSpeakers, 
     const match = spec.matcher.exec(url.pathname);
     if (!match) throw missing();
     if (!spec.methods.includes(request.method)) throw wrongMethod();
-    if (spec === privateReview) {
+    if (spec === privateReview || spec === overnightCard) {
       parameters(url.searchParams, []);
       if (request.body || Number(request.headers.get('content-length')) > 0 || request.headers.has('transfer-encoding'))
         throw invalid();
+      if (spec === overnightCard) return privateReviews.readOvernightCard(request);
       return privateReviews.readPrivateReview(request,match[1]);
     }
     const review = spec === alerts || spec === resolve;
