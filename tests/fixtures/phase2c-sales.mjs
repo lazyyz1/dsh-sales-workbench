@@ -205,7 +205,7 @@ export async function createSalesFixture(t, { standaloneSales = true, standalone
       });
       return context;
     }
-    return { root, origin, cookies, cookieFor, ids, people, accounts, storage, stats, now, advance, send, login,
+    return { root, origin, cookies, cookieFor, ids, people, accounts, office, storage, stats, now, advance, send, login,
       coreOrigin:service.origin,
       issue, mobileToken, revoke, sourceEnv, pollReview, async poll() {
         polls.forEach(fn=>fn());

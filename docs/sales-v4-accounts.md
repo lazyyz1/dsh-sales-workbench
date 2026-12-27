@@ -20,6 +20,37 @@
 
 所有结果只含批准的统计值和时段，不提供客户、员工、原文、金额或下钻链接。查询不调用模型，不改动进线、客户、跟进计划、既有日报或飞书。关闭该扩展无需数据迁移或重放业务。
 
+#### P2-D 单老板灰度与离线对账（本地候选，未放行）
+
+销售 Core 的 `DSH_SALES_COHORT` 默认关闭，仅字符串 `1` 生效。未设置 `DSH_SALES_COHORT_EMPLOYEES` 时维持原行为，全部符合上文资格的显式老板可见。设置后按英文逗号分隔，逐项去掉首尾空白，每项必须匹配 `^P-[A-Za-z0-9_-]{1,120}$`。空串、空项或任一非法项使整张名单失效。身份解析和汇总计算前均读取本实例当前配置。名单不授予岗位、销售资格、独立入口或本人卡权限。未放行时仍按原权限返回经营汇总，同时省略 `operations` 与 `cohort`。
+
+单人试点先核实独立入口及其名单，再核实 Core 名单中只有获批的稳定工号，最后才可按独立审批启用总开关。回退时关闭总开关，**切勿仅删除名单**。进程外配置变更须按实际运行环境确认 Core 已加载。开发与离线核验均不改实际开关。
+
+放行前仅在隔离目录使用经授权的 `VACUUM INTO` 独立副本。用同一时点的脱敏权限与业务配置准备本地 `context.json`，不含密钥、令牌或原文，不入库。以下为合成示例，实际核验须保留所有员工的真实岗位配置、适用的 `office.feishuRoles` 和 `salesGovernance`，不能只截取试点人员。
+
+```json
+{
+  "asOf": "2026-12-24T13:59:59.999Z",
+  "tenantKey": "synthetic-sales",
+  "configuredCorps": ["wwSynthetic"],
+  "bossId": "P-example",
+  "office": {
+    "salesGovernance": {"tenantKey": "synthetic-sales"},
+    "employeeRoles": {"P-example": {"boss": "boss", "sales": "admin"}, "P-rep": {"sales": "sales"}}
+  }
+}
+```
+
+```sh
+node scripts/verify-boss-4a-cohort.mjs --db snapshot.sqlite --context context.json --json
+```
+
+- `asOf` 使用制取快照时刻，不能事后挪动时间让检查点通过。企业 ID 和岗位需与该时点配置一致。自定义产品和评级规则时传同版 `profile`，缺省沿用默认业务配置。只支持上海时区 22 点。脚本用指定老板复算权限，用所有合资格销售的本人视角核对，不签发会话。真实登录及网关仍需独立验收。
+- 多名老板符合资格时必须用 `bossId` 指定唯一核验对象。脚本不会打印该工号。程序调用可用 `verifyBoss4aCopy({ dbPath, ...context })`，负责路径检查和连接生命周期。直接调用 `verifyBoss4aSnapshot({ db, ...context })` 时，调用方须提供已按只读方式打开、启用 `query_only` 并已开始事务的副本连接。
+- 不带 `--json` 输出简报。副本文件名含 `snapshot`、`copy` 或“副本”，其他命名需显式加 `--allow-readonly-copy`。该参数不能绕过生产目录、硬链接、WAL 模式或伴随文件检查。只读打开后启用连接级查询限制，同一事务内核验，退出复查文件大小、修改时间和文件标识。
+- `coverage` 复查进线窗口、暂停、默认消费水位、逐序回执与前缀哈希。可提供随快照留存的最近成功轮询 `checkpoint`，含 `instance_epoch`、`last_seq`、`last_event_key`、`last_prefix_hash` 和 ISO 时间 `observed`。缺省取库内消费水位 `updated_at`，无新事件的空轮询不会刷新它。两种来源均限观察时刻之前 90 秒内。离线核验无法证明上游无遗漏或当前无积压，审批时另核对 M1 实际健康与成功水位。
+- `modes`、`parity`、`invariants` 见[销售 SOP](sales-sop-rules.md)。仅 `pass` 退出 0。`degraded` 退出 2，需补齐覆盖或确认健康后重新取副本。`fail` 退出 1，需排查输入、权限、只读保护、口径差异或隐私检查。后两种结论均不得放行。
+
 ### 跨岗位、历史保护与独立看板（2B、2C 已部署，独立看板未开启）
 
 只有公司当前员工编号直接配置的老板，且任职有效，才能在销售移出后重新登录看板。旧看板凭据、派生凭据及待换票不能恢复。新会话仅允许汇总，不因恢复销售而自动升级。独立人事岗位不随移出销售撤销。

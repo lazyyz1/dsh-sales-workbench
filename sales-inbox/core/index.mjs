@@ -12,7 +12,7 @@ import { noContactPermission, readWeComSyncState as readSyncState } from '../sta
 import { createChatWorkspace } from '../chat-workspace.mjs';
 import { withFactPortrait } from '../customer-dossier.mjs';
 import { createCustomerFacts } from '../customer-facts.mjs';
-import { autoCallFactsAllowed, dispositionEnabled } from '../modules/merge/auto-filing-policy.mjs';
+import { autoCallFactsAllowed, bossCohortEnabled, dispositionEnabled } from '../modules/merge/auto-filing-policy.mjs';
 import { createDossierQueue } from '../modules/dossier-queue.mjs';
 import { createFeishuCardEvents } from '../store/feishu-card-events.mjs';
 import { initializeWorkbench, WorkbenchStorageError } from '../store/index.mjs';
@@ -1364,7 +1364,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
             actor.boardSummaryOnly || board.status !== 'ok') return board;
         actor.assertCurrent();
         const person = accounts.directory.get(actor.realActorId);
-        if (!explicitBoss(actor.realActorId) || !person || !accounts.officeRolesFor(person).sales) return board;
+        if (!explicitBoss(actor.realActorId) || !person || !accounts.officeRolesFor(person).sales ||
+            !bossCohortEnabled(sourceEnv, actor.realActorId)) return board;
         // Period flow and current stock are separate from the prior intake batch.
         board.operations = {
           firstContacted:board.v2Funnel?.flow.find(item => item.key === 'firstContacted')?.count,
@@ -1419,7 +1420,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       if (!actor || (new URL(request.url).pathname === bossSalesPath && !can(actor, 'sales:board:read'))) {
         return reply(403, { error: '你没有老板看板岗位权限，请联系管理员', code: 'PLUGIN_DENIED' });
       }
-      if (sourceEnv.DSH_SALES_COHORT === '1' && new URL(request.url).pathname === bossBoardSummaryPath &&
+      if (new URL(request.url).pathname === bossBoardSummaryPath && bossCohortEnabled(sourceEnv, signedIn.person.id) &&
           !actor.boardSummaryOnly && !signedIn.salesRevoked && signedIn.pluginRoles?.sales) {
         return Object.freeze({ ...actor, includeSalesCohort:true });
       }
