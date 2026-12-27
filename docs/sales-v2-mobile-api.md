@@ -107,6 +107,18 @@ A 版顶部横卡只用于电脑客户档案，保留原到期提醒和“我的
 - `actionableRuleVersion` 为 `legacy-v1` 时保留原 actionable 与 items，同时给出 `shadowActionable`，即原名单去掉有效标记后的户数，介于 0 与 actionable 之间。
 - `actionableRuleVersion` 为 `disposition-v1` 时 actionable 和 items 已排除有效标记，省略 shadowActionable。两种版本均与老板同批汇总采用相同的逐户判定，名单不带处置原因或备注。
 
+## 主管历史批次追踪（P2-E 本地候选）
+
+`GET /sales/m-api/team-cohort/history` 使用工作台 Bearer，无请求体，响应 `Cache-Control: private, no-store`。默认关闭，放行与统计规则见[销售 SOP](sales-sop-rules.md)。独立于原老板汇总和本人名单。
+
+- 可选 `date=YYYY-MM-DD` 查单日，或成对传 `from` 和 `to` 查闭区间，最多 31 个业务日，起日不得晚于止日。两种写法互斥，省略时取上个已结束业务日。拒绝未结束业务日和未来日期。可选单个 `teamId`，限 1 至 64 位英文字母、数字、下划线或短横线。所有参数均不得重复。
+- 读前、返回前均核验同租户有效员工、会话、销售资格、显式角色及实时团队。主管 `sales_manager` 仅看当前显式授权团队，空或非法 `teamIds` 拒绝。具备销售资格的 `boss` 或 `admin` 仅看本公司有效团队。不传团队时取获准团队并集。个人销售视图、只读经营汇总、旧管理角色和普通销售均不可查。
+- 成功返回 `{ schemaVersion: 1, scopeVersion, batches }`。范围版本由当前授权团队、所选范围及有效成员关系生成。每批按 `businessDate` 升序，含 `window: { start, end }`、`observedAt`、`batchVersion`、`status`、`acquisitionAttribution`、`handlingAttribution`、`byTeam`。窗口为北京时间前日 22 点含至当日 22 点不含，窗口与观察时刻用 UTC ISO 时间。批次版本绑定业务日、消费水位、覆盖、规则、范围与聚合结果。两个版本只用于识别结果变化，均不接受回传。范围变化即丢弃旧数据，禁止跨版本差分。
+- `status` 为 `ok` 时可解释零值，`partial` 仅含已观察子集。缺源或覆盖不完整且无可用样本时为 `unavailable`，两项归属均为 null，`byTeam` 为空数组。其余情况下，`byTeam` 按团队编号升序，每项仅含 `teamId` 和同名两项归属。顶层按授权并集同户去重，多组成员可在各组各计一次。
+- 两项归属都有 `total = followed + timePending + attemptOnly + noEvidence`，依次表示有依据、时间待核、仅尝试、暂无依据。另含 `first, unknownFirst, restricted, closed, outOfPool, actionable`。启用处置对账时增加 `waived, actionableRuleVersion`，仅影子模式另含 `shadowActionable`，与 4A 一致。
+- 获客按原进线获客人分组，另计 `unassigned`、换主责的 `transferredOut`、当前已不在该范围的 `transferredOutOfScope`。处理按现有效主责分组，另计原获客人不同的 `transferredIn` 和原获客人不在该范围的 `transferredInFromOutside`。组内转交也计换人。各组独立判断是否跨组。无公司总计、他组余数、个人或客户明细、私评、处置备注及下钻。
+- 关闭或名单未放行返回 404，非法、重复、未知参数或正文返回 400 `INVALID_ARGUMENT`，非 GET 返回 405 `METHOD_NOT_ALLOWED`。越权或范围变化返回 403 `FORBIDDEN_SCOPE`，失效会话和撤权沿用原 401 或 403 错误。目录或服务异常导致无法核验时返回 503，不带批次。
+
 ## 列表与翻页
 
 证据分页使用独立游标，见下方「证据、截图与红线」。

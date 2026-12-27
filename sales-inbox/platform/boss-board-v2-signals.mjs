@@ -82,7 +82,7 @@ function deletionCounts(db, tenant, dates, ids, verified) {
 
 export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allowedPersonIds, scoped,
   accounts, reviewAllowed, canReviewOwner, customerFactsCompact, profile, fullDirectory = allowedPersonIds == null,
-  configuredCorps = [], mobileAccess, companyRollup = false, includeReplay = false, onCohortWinner }) {
+  configuredCorps = [], mobileAccess, companyRollup = false, includeReplay = false, onCohortWinner, onCohortPending }) {
   // The cohort observer only needs the original acquisition selection and its scope.
   const cohortOnly = typeof onCohortWinner === 'function';
   if (!tenantKey || storage.readOnly && !storage.sqlite) return;
@@ -277,11 +277,14 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
         for (const [index, window] of windows.entries()) {
           const result = customerAcquisitions(lead, source, window, sortedDates[index]);
           countAcquisitions(acquisitions, result, visibleAdd);
-          if (sales.has(lead.owner?.id)) acquisitions.pending += result.pending;
+          if (sales.has(lead.owner?.id)) {
+            acquisitions.pending += result.pending;
+            if (result.pending) onCohortPending?.(lead, result, sortedDates[index]);
+          }
           const w = result.winner;
           if (w && visibleAdd(w)) {
             // Internal observer only. Never attach individual winners to the board response.
-            onCohortWinner?.(lead, result, { conflict, waiting:waiting.has(lead.id), queued:queued.has(lead.id) });
+            onCohortWinner?.(lead, result, { conflict, waiting:waiting.has(lead.id), queued:queued.has(lead.id) }, sortedDates[index]);
             if (cohortOnly) continue;
             const account = accountKey(w.corp, w.member);
             if (!conflict && historic(w)) acquisitions.former++;

@@ -67,6 +67,7 @@ import { checkPromisesFromRedlines } from '../modules/merge/callbacks.mjs';
 import { createMobileWecomRoutes } from '../modules/merge/wecom-routes.mjs';
 import { createMobileEvidence } from '../modules/merge/evidence-services.mjs';
 import { createTacticRoutes } from '../modules/tactics/routes.mjs';
+import { createTeamCohortRoutes } from '../modules/team-cohort/routes.mjs';
 import { createEvidenceRoutes } from '../modules/merge/evidence-routes.mjs';
 import { createPrivateReviews } from '../modules/private-review/index.mjs';
 import { createPrivateReviewWorker } from '../modules/private-review/worker.mjs';
@@ -1032,6 +1033,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       }) }),
     ...createMobileWecomRoutes({ storage, mobileLogin, wecomLoginConfig, sidebarConfig: () => config.wecom ?? readSyncConfig(), workbenchOrigin, fetchImpl, now }),
     ...createTacticRoutes({ storage, mobileAuth: mobileLogin.mobileAuth, sourceEnv, now }),
+    ...createTeamCohortRoutes({ mobileAuth: mobileLogin.mobileAuth, sourceEnv, logger, getOptions: () => cohortOptions(now()) }),
     ...createEvidenceRoutes({ privateReviews, mobile: mobileEvidence, storage, mobileAuth: mobileLogin.mobileAuth, tenantKey: mobileTenant,
       sourceEnv, matchesDesktopLogin,
       customerAccess, recordingLinks, screenshotLinks, ratingFor: gradeSuggestions.rating, now,recordings,
