@@ -136,6 +136,7 @@ export const DEFAULT_LIMITS = Object.freeze({
 const mobile = path => MOBILE_API_PREFIX + path;
 export const TACTIC_CASES_PATH = mobile('/tactics/cases');
 export const COHORT_REVIEW_PATH = mobile('/customers/cohort-review/mine');
+export const TEAM_COHORT_HISTORY_PATH = mobile('/team-cohort/history');
 export const OVERNIGHT_CARD_PATH = mobile('/overnight-card/mine');
 export const MATERIAL_FOCUS_PATH = mobile('/material-focus/mine');
 const customer = mobile('/customers/:id');
@@ -162,6 +163,7 @@ export const API_CONTRACTS = Object.freeze([
   group('wecomJsSdk', 'A', route('GET', mobile('/wecom/jssdk-sign'), sales)),
   group('customers', 'B', route('GET', mobile('/customers'), 'mobile_bearer'),
     route('GET', COHORT_REVIEW_PATH, 'mobile_bearer'), route('GET', mobile('/view-audit'), 'settings:manage')),
+  group('teamCohort', 'B', route('GET', TEAM_COHORT_HISTORY_PATH, 'mobile_bearer')),
   // A 侧独立扩展，现有网关与宿主路由共用此声明。
   group('followupPlan', 'A', route('GET', mobile('/customers/followups'), 'mobile_bearer'),
     route('GET', customer + '/followups', 'mobile_bearer'), route('POST', customer + '/followups', sales),

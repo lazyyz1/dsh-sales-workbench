@@ -17,7 +17,8 @@ import { disabledCollector } from './collector/protocol.mjs';
 import { feishuCallbackPath } from './core/feishu-oauth.mjs';
 import { publicHttpsOrigin, rateLimit, sanitizedHeaders, wecomReturnCsp, workbenchCsp } from './core/trusted-web.mjs';
 import { wecomAccountPath, wecomAccountsRouteSpec } from './modules/mobile-api/wecom-accounts-routes.mjs';
-import { API_CONTRACTS, DEFAULT_LIMITS, MOBILE_API_PREFIX, MOBILE_BASE_PATH, MOBILE_BEARER_PATTERN, OVERNIGHT_CARD_PATH, PRIVATE_REVIEW_PATTERN } from './modules/shared/contracts.mjs';
+import { API_CONTRACTS, DEFAULT_LIMITS, MOBILE_API_PREFIX, MOBILE_BASE_PATH, MOBILE_BEARER_PATTERN, OVERNIGHT_CARD_PATH,
+  PRIVATE_REVIEW_PATTERN, TEAM_COHORT_HISTORY_PATH } from './modules/shared/contracts.mjs';
 
 const mobilePage = path => path === MOBILE_BASE_PATH || path.startsWith(MOBILE_BASE_PATH + '/');
 const mobileApi = API_CONTRACTS.flatMap(group => group.routes)
@@ -268,8 +269,13 @@ function clientIp(req, config) {
   return peer;
 }
 
+function gatewayHeaders(response) {
+  return response.req?.url?.split('?', 1)[0] === TEAM_COHORT_HISTORY_PATH
+    ? { ...responseHeaders, 'cache-control':'private, no-store' } : { ...responseHeaders };
+}
+
 const reply = (response, status, error, code) => {
-  response.writeHead(status, { ...responseHeaders, 'content-type': 'application/json; charset=utf-8' });
+  response.writeHead(status, { ...gatewayHeaders(response), 'content-type': 'application/json; charset=utf-8' });
   response.end(JSON.stringify({ error, ...(code && { code }) }));
 };
 
@@ -369,10 +375,11 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       const callbackEnabled = url.pathname === feishuCallbackPath &&
         (typeof allowFeishuCallback === 'function' ? allowFeishuCallback() : allowFeishuCallback);
       const spa = mobilePage(url.pathname) && ['GET', 'HEAD'].includes(req.method);
-      if (url.pathname === OVERNIGHT_CARD_PATH || PRIVATE_REVIEW_PATTERN.test(url.pathname)) {
+      const teamHistory = url.pathname === TEAM_COHORT_HISTORY_PATH;
+      if (teamHistory || url.pathname === OVERNIGHT_CARD_PATH || PRIVATE_REVIEW_PATTERN.test(url.pathname)) {
         if (req.method !== 'GET') return reply(res,405,'仅支持读取','METHOD_NOT_ALLOWED');
-        if (url.search || Number(req.headers['content-length']) > 0 || req.headers['transfer-encoding'])
-          return reply(res,400,'此查询不接收参数或请求体','INVALID_ARGUMENT');
+        if ((!teamHistory && url.search) || Number(req.headers['content-length']) > 0 || req.headers['transfer-encoding'])
+          return reply(res,400,teamHistory ? '此查询不接收请求体' : '此查询不接收参数或请求体','INVALID_ARGUMENT');
       }
       const mobileRoute = url.pathname.startsWith(MOBILE_API_PREFIX + '/') &&
         mobileApi.find(route => route.method === req.method && route.matcher.test(url.pathname));
@@ -520,7 +527,7 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       if (!location && result.status >= 300 && result.status < 400 && !(staticPath && result.status === 304)) {
         return reply(res, 502, '销售工作台暂不可用');
       }
-      const headers = { ...responseHeaders };
+      const headers = gatewayHeaders(res);
       if (url.pathname === '/sales/team-static/recording-worker.js')
         headers['content-security-policy'] = "default-src 'none'; script-src 'self'";
       if (spa) headers['content-security-policy'] = mobileCsp;

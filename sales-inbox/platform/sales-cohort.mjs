@@ -37,7 +37,7 @@ function screenshotTimes(db, tables, tenant, leads, start, now) {
   const time = columns('evidence_messages').has('time_estimated') ? 'e.time_estimated' : 'NULL';
   const active = columns('confirmed_screenshot_batches').has('revoked_at') ? 'AND b.revoked_at IS NULL' : '';
   const keys = leads.map(lead => [lead.wecom.corpId,lead.id]);
-  return Map.groupBy(db.prepare(`SELECT e.customer_id customer, e.occurred_at occurred, ${time} estimated
+  return Map.groupBy(db.prepare(`SELECT e.customer_id customer, e.occurred_at occurred, round(unixepoch(e.observed_at,'subsec')*1000) observed, ${time} estimated
     FROM confirmed_screenshot_batches b JOIN json_each(b.evidence_ids_json) ref
     JOIN evidence_messages e ON e.id=ref.value AND e.batch_id=b.batch_id
       AND e.tenant_key=b.tenant_id AND e.corp_id=b.corp_id AND e.customer_id=b.customer_id
@@ -96,7 +96,7 @@ export function observeCohortSync(host, now) {
   };
 }
 
-function continuous(db,tables,checkpoint,at) {
+export function continuous(db,tables,checkpoint,at) {
   if (tables.has('intake_pauses') && db.prepare('SELECT 1 FROM intake_pauses WHERE resumed_at IS NULL').get()) return false;
   if (!checkpoint || !tables.has('intake_consumer_state') || !tables.has('intake_consumed_events') ||
       !(at-checkpoint.observed >= 0 && at-checkpoint.observed <= 90_000)) return false;
@@ -144,6 +144,66 @@ function reviewReason(state, plan, rating, at, today) {
   return decision.code ? null : state;
 }
 
+export function cohortCoverage(db, tables, tenantKey, at) {
+  return tables.has('intake_event_facts') && db.prepare(`SELECT
+      min(round(unixepoch(occurred_at,'subsec')*1000)) earliest,
+      max(round(unixepoch(occurred_at,'subsec')*1000)) latest
+    FROM intake_event_facts WHERE tenant_key=? AND round(unixepoch(occurred_at,'subsec')*1000)<=?`).get(tenantKey,at);
+}
+
+// One bulk load for all selected days. A repeat acquisition still has its own
+// screenshot upload window and its own lower bound for actual communication.
+export function cohortEvaluator(db, tables, options, rows, start, allowedPersonIds) {
+  const { storage, tenantKey, at, profile, ratingFor } = options;
+  const leads = [...new Map(rows.map(({lead}) => [lead.id, lead])).values()];
+  const apply = dispositionApplyEnabled(options.sourceEnv);
+  const shadow = !apply && dispositionShadowEnabled(options.sourceEnv);
+  const waived = apply || shadow ? waivedDispositions(db, tenantKey, leads) : null;
+  const plans = planInputs(db, tenantKey, leads.filter(lead => lead.crmV2));
+  const calls = windowRecordings(db, tenantKey, start, at + 1, leads.map(l=>l.id));
+  const shots = screenshotTimes(db,tables,tenantKey,leads,start,at);
+  const inPool = followupPool(storage);
+  const nowDay = dateInTimezone(at,profile.timezone);
+  const disposition = waived ? { waived:0, ...(shadow && { shadowActionable:0 }),
+    actionableRuleVersion:apply ? 'disposition-v1' : 'legacy-v1' } : {};
+  function evaluate({lead, result, flags, editable=true}, windowStart=start) {
+    const {winner} = result;
+    const current = lead.owner?.id;
+    const unassigned = flags.waiting || flags.queued || flags.conflict || !allowedPersonIds.has(current);
+    const transferred = !unassigned && winner.owner && !winner.owner.startsWith('unclaimed-') && winner.owner !== current;
+    const state = evidenceState(lead,winner.ms,at,calls,shots.get(lead.id)?.filter(shot => shot.observed >= windowStart));
+    const rating = ratingFor?.(lead);
+    const plan = lead.crmV2 && projectPlans({...plans.get(lead.id),rating}, at, nowDay);
+    const restriction = plan?.restriction;
+    const globalBlock = !purchasePlanApplies({grade:lead.grade,contactRestriction:lead.contactRestriction}, null) &&
+      !rating?.active?.restriction?.allowance;
+    const restricted = restriction === 'stop' || isContactRestricted(lead, rating) || !purchasePlanApplies(lead,null);
+    const closed = restriction === 'closed' || lead.wecom.removed || lead.queueOverride === 'closed' ||
+      lead.stage === '已结束' || ['won','lost'].includes(lead.crmV2?.terminalType) || ['won','lost'].includes(lead.crmV2?.stage);
+    const excluded = !inPool(lead);
+    const marked = waived?.has(lead.id);
+    const blocked = !editable || globalBlock || unassigned || lead.wecom.transferReview || closed || excluded;
+    const reason = blocked || (apply && marked) ? null : reviewReason(state,plan,rating,at,nowDay);
+    return { result, state, marked, transferred, restricted, closed, unassigned, excluded, reason };
+  }
+  function add(totals, {result, state, marked, restricted, closed, unassigned, excluded, reason}) {
+    totals.total++;
+    totals.first += Number(result.first);
+    totals.unknownFirst += Number(result.unknownFirst);
+    totals[state]++;
+    if (marked) totals.waived++;
+    if (restricted) totals.restricted++;
+    if (closed) totals.closed++;
+    if (unassigned && 'unassigned' in totals) totals.unassigned++;
+    if (excluded) totals.outOfPool++;
+    if (!reason) return;
+    if (shadow && !marked) totals.shadowActionable++;
+    totals.actionable++;
+  }
+  const dispositionFields = totals => Object.fromEntries(Object.keys(disposition).map(key => [key,totals[key]]));
+  return { evaluate, add, disposition, dispositionFields };
+}
+
 function personalResult(meta,status,totals,items=[]) {
   const ready=status==='ok';
   return {schemaVersion:1,businessDate:meta.date,asOf:meta.asOf,status,
@@ -152,7 +212,7 @@ function personalResult(meta,status,totals,items=[]) {
 }
 
 function readCohort(db, options, window, identity) {
-  const {storage, actor, tenantKey, date, at, profile, accounts, configuredCorps, customerAccess, ratingFor} = options;
+  const {storage, actor, tenantKey, date, at, profile, accounts, configuredCorps, customerAccess} = options;
   const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map(row => row.name));
   const meta = {schemaVersion:1, date, asOf:iso(at), window:{start:iso(window.start), end:iso(window.end)}};
   const unavailable = () => identity ? personalResult(meta,'unavailable') : {...meta,status:'unavailable',...counts(null)};
@@ -176,10 +236,7 @@ function readCohort(db, options, window, identity) {
     },
   });
   if (!signals) return unavailable();
-  const coverage = tables.has('intake_event_facts') && db.prepare(`SELECT
-      min(round(unixepoch(occurred_at,'subsec')*1000)) earliest,
-      max(round(unixepoch(occurred_at,'subsec')*1000)) latest
-    FROM intake_event_facts WHERE tenant_key=? AND round(unixepoch(occurred_at,'subsec')*1000)<=?`).get(tenantKey,at);
+  const coverage = cohortCoverage(db,tables,tenantKey,at);
   if (!coverage || coverage.earliest === null || coverage.earliest > window.start ||
       coverage.latest < Math.min(window.end, at) || signals.acquisitions.pending ||
       !continuous(db,tables,options.checkpoint,at)) partial = true;
@@ -188,55 +245,18 @@ function readCohort(db, options, window, identity) {
   if (identity) rows.sort((a,b)=>a.result.winner.ms-b.result.winner.ms ||
     (a.lead.id<b.lead.id?-1:a.lead.id>b.lead.id?1:0));
 
-  const leads = rows.map(row => row.lead);
-  const apply = dispositionApplyEnabled(options.sourceEnv);
-  const shadow = !apply && dispositionShadowEnabled(options.sourceEnv);
-  const waived = apply || shadow ? waivedDispositions(db, tenantKey, leads) : null;
-  const plans = planInputs(db, tenantKey, leads.filter(lead => lead.crmV2));
-  const calls = windowRecordings(db, tenantKey, window.start, at + 1, leads.map(l=>l.id));
-  const shots = screenshotTimes(db,tables,tenantKey,leads,window.start,at);
-  const inPool = followupPool(storage);
-  const nowDay = dateInTimezone(at,profile.timezone);
-  const totals = counts(0), items=[];
-  // 交叉标签覆盖整批。影子数只从原本可办理的客户中扣除有效标记。
-  const disposition = waived ? { waived:0, ...(shadow && { shadowActionable:0 }),
-    actionableRuleVersion:apply ? 'disposition-v1' : 'legacy-v1' } : null;
-  for (const {lead, result, flags, editable} of rows) {
-    const {winner} = result;
-    const current = lead.owner?.id;
-    const unassigned = flags.waiting || flags.queued || flags.conflict || !signals.allowedPersonIds.has(current);
-    const transferred = !unassigned && winner.owner && !winner.owner.startsWith('unclaimed-') && winner.owner !== current;
-    const state = evidenceState(lead,winner.ms,at,calls,shots.get(lead.id));
-    const rating = ratingFor?.(lead);
-    const plan = lead.crmV2 && projectPlans({...plans.get(lead.id),rating}, at, nowDay);
-    const restriction = plan?.restriction;
-    const globalBlock = !purchasePlanApplies({grade:lead.grade,contactRestriction:lead.contactRestriction}, null) &&
-      !rating?.active?.restriction?.allowance;
-    const restricted = restriction === 'stop' || isContactRestricted(lead, rating) || !purchasePlanApplies(lead,null);
-    const closed = restriction === 'closed' || lead.wecom.removed || lead.queueOverride === 'closed' ||
-      lead.stage === '已结束' || ['won','lost'].includes(lead.crmV2?.terminalType) || ['won','lost'].includes(lead.crmV2?.stage);
-    const excluded = !inPool(lead);
-    totals.total++;
-    totals.first += Number(result.first);
-    totals.unknownFirst += Number(result.unknownFirst);
-    totals[state]++;
-    const marked = waived?.has(lead.id);
-    if (marked) disposition.waived++;
+  const evaluator = cohortEvaluator(db, tables, options, rows, window.start, signals.allowedPersonIds);
+  const totals = { ...counts(0), ...evaluator.disposition }, items=[];
+  for (const row of rows) {
+    const { lead } = row;
+    const judgment = evaluator.evaluate(row);
+    evaluator.add(totals, judgment);
+    const { reason, transferred } = judgment;
     if (transferred) totals.transferred++;
-    if (restricted) totals.restricted++;
-    if (closed) totals.closed++;
-    if (unassigned) totals.unassigned++;
-    if (excluded) totals.outOfPool++;
-    if (!editable || globalBlock || unassigned || lead.wecom.transferReview || closed || excluded) continue;
-    const reason=reviewReason(state,plan,rating,at,nowDay);
-    if (!reason) continue;
-    if (apply && marked) continue;
-    if (shadow && !marked) disposition.shadowActionable++;
-    totals.actionable++;
-    if (identity) items.push({customerId:lead.id,customerName:lead.name || lead.id,reason});
+    if (identity && reason) items.push({customerId:lead.id,customerName:lead.name || lead.id,reason});
   }
-  if (identity) return { ...personalResult(meta,'ok',totals,items), ...disposition };
-  return { ...meta, status:partial ? 'partial' : 'ok', ...totals, ...disposition };
+  if (identity) return { ...personalResult(meta,'ok',totals,items), ...evaluator.dispositionFields(totals) };
+  return { ...meta, status:partial ? 'partial' : 'ok', ...totals };
 }
 
 function snapshot(options, identity) {

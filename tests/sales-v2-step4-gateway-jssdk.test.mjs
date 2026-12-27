@@ -69,6 +69,22 @@ test('routeFor resolves mobile prefixes and preserves all registered legacy rout
   for (const path of ['/sales/mobile', '/sales/m-api-other', '/sales/teamwork']) assert.equal(routeFor(path), undefined);
 });
 
+test('team history gateway preserves query and private cache policy, rejects GET bodies and writes', async t => {
+  const path = api + '/team-cohort/history?date=2026-12-09&teamId=team-a';
+  const calls = [];
+  const send = await gateway(t, async url => {
+    calls.push(new URL(url).search);
+    return new Response('{}', {status:404});
+  });
+  for (const [method, body, status] of [['GET', undefined, 404], ['GET', 'x', 400], ['POST', '{}', 405]]) {
+    const res = await send(path, {method, body, headers:{authorization:bearer, 'content-length':body?.length ?? 0}});
+    res.resume();
+    assert.equal(res.statusCode, status);
+    assert.equal(res.headers['cache-control'], 'private, no-store');
+  }
+  assert.deepEqual(calls, ['?date=2026-12-09&teamId=team-a']);
+});
+
 test('gateway enforces the mobile method/path contracts, SPA CSP and bearer scope', async t => {
   const calls = [];
   const send = await gateway(t, async (url, init) => {
