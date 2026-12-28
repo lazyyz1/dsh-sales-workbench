@@ -10,6 +10,7 @@ import { customerMasterFields } from './customer-master.mjs';
 import { createDocxLedger, createRichMinutesLedger, sections, splitFollowupField } from './followup-docx-ledger.mjs';
 import { createFollowupBitable, followupLinkField, syncFollowupBitable } from './followup-bitable.mjs';
 import { reconcileFollowupAcl } from './followup-acl.mjs';
+import { PlaybookDocTreeError, verifyDocBlocks } from './modules/playbook/doc-tree.mjs';
 
 const enc = encodeURIComponent;
 const atom = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,150}$/.test(value);
@@ -293,6 +294,14 @@ export function createFollowupFeishuTransport(api, { accessTokenFor } = {}) {
     async move(space, node, parent) {
       return (await data(spacePath(space) + '/' + enc(node) + '/move', 'POST',
         { target_space_id: space, target_parent_token: parent })).node;
+    },
+    async readVerifiedDoc(id) {
+      const revision = await readRevision(id);
+      const rawBlocks = await pages(paths(id) + '/blocks', { page_size: '500', document_revision_id: String(revision) });
+      const verified = verifyDocBlocks(id, rawBlocks);
+      if (!verified.ok) throw new PlaybookDocTreeError(verified.code, verified.reason);
+      return { revision, rootChildren: verified.rootChildren, blocks: verified.orderedBlocks,
+        prunedBlocks: verified.prunedBlocks, byId: verified.byId, treeVerified: true };
     },
     async readDoc(id) {
       const revision = await readRevision(id);
