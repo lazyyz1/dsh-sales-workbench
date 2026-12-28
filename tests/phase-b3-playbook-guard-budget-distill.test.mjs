@@ -495,3 +495,47 @@ test('B16 / B50 提炼开关缺失及派发前关闭均拒绝，异步融合期�
   assert.equal(row(db).evidence_count,1);
   assert.equal(read(db,'template_sources').length,1);
 });
+
+test('B08 放行教培行业泛指角色与校区词，仍严格拦截真实姓氏、具体校区及组合标识',()=>{
+  const sensitiveNames = new Set(['启航英语','林校长']);
+  const allowedPhrases = [
+    '多校区费用顾虑的价值拆解引导',
+    '方便先看下哪位老师负责教研，再安排试听沟通',
+    '面向单校区与连锁机构，先核实教研老师和授课老师的排课节奏',
+    '先和机构校长确认启动档期，再了解合作学校的排课安排',
+    '可先派老师到场体验公开课大纲',
+  ];
+  for (const text of allowedPhrases) {
+    assert.equal(g.scanPrivacyLeaks(text,{sensitiveNames}),false,text);
+    const r = g.redactForLlmInput(text,{sensitiveNames});
+    assert.equal(r.ok,true,text);
+  }
+  const candidateWithRoles = {
+    ...candidate,
+    title:'多校区费用顾虑的价值拆解引导',
+    replySkeleton:'理解您多校区启动的节奏，方便先看下哪位老师负责教研，再安排体验课沟通',
+  };
+  assert.equal(g.validatePlaybookCandidate(candidateWithRoles,{...proof,sensitiveNames}).status,'active');
+
+  const blockedPhrases = [
+    '林校长',
+    '林·校长',
+    '跟王校长沟通档期',
+    '教研林老师上手快',
+    '派周老师去试听',
+    '张先生对课程有兴趣',
+    '王女士要求先看大纲',
+    '启航英语有限公司',
+    '样例学校口碑不错',
+    '东区校区排课安排',
+    '某某校长建议先了解需求',
+    '上海市12月5日多校区共32人',
+    '启航英语多校区上线计划',
+  ];
+  for (const text of blockedPhrases) {
+    assert.equal(g.scanPrivacyLeaks(text,{sensitiveNames}),true,text);
+    const check = g.validatePlaybookCandidate({...candidate,replySkeleton:'先跟进了解情况，'+text+'再确认档期'},{...proof,sensitiveNames});
+    assert.equal(check.quarantineReason,'PRIVACY_UNCERTAIN',text);
+    assert.equal(check.safe,false,text);
+  }
+});

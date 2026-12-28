@@ -54,7 +54,11 @@ export function validateFinalAnswerCompatibility(text, { officialAllowedPrices =
 const label = /(?:微信|电话)(?:[:：=]|号(?:码)?|id|为|是)|手机号|订单号|客户编号|员工编号|客户名|学员名|身份证|wxid|http|www|@|(?:p|wecom|deal|cus)[\p{Pd}−_][\w-]+/iu;
 const credential = /密钥|密码|口令|验证码|凭证|令牌|accessToken|appSecret|authorization|bearer|apiKey|privateKey|clientSecret|sessionToken|(?:token|secret|password|cookie)["']?[:=]|sk-[\w-]{8,}/i;
 const sourceIdentifier = /(?:customer|manual):|source(?:docHash|groupId|ref)|(?:document|customer|employee|order)id[:=]/i;
-const residual = /(?:客户|学员|员工|姓名|联系人|学校|机构|校区|地址|姓名别名)[:=]|[\p{Script=Han}]{1,8}(?:校长|先生|女士|老师|有限公司|学校|校区)|\d{8,}|[a-z0-9]{24,}/iu;
+const residualMeta = /(?:客户|学员|员工|姓名|联系人|学校|机构|校区|地址|姓名别名)[:=]|\d{8,}|[a-z0-9]{24,}/iu;
+const residualEntity = /[\p{Script=Han}]{1,8}(?:校长|先生|女士|老师|有限公司|学校|校区)/u;
+// 仅放行教培 B2B 沟通方法中的无指代泛称；真实姓名/机构名仍由 sensitiveNames 与 residualEntity 双重拦截。
+const genericRoleTerms = /(?:(?:多个?|几个?|各个?|每个?|不同|本地|连锁|直营|加盟|对方|合作|目标|试点|现有|原有|其余|其他|单|多|双|各|每|新|老|总|分|主|全)校区|(?:教研|授课|任课|主讲|助教|带教|负责|咨询|招生|课程|班主任|专职|全职|兼职|在职|专业|资深|一线|核心|哪位|几位|各位|每位|其他|对方|培训|赋能|派|带|请|让|跟|和|与|给|问|帮|找|看|选)老师|(?:机构|执行|教学|分校|总校|业务|运营|哪位|各位|对方|跟|和|与|给|问|找|约|请|帮)校长|(?:合作|周边|公办|民办|私立|公立|培训|目标|本地|同类|不同|各|每所|多所|在|到|去|回|进)学校)/gu;
+const hasResidual = value => residualMeta.test(value) || residualEntity.test(value.replace(genericRoleTerms, '｜'));
 
 function identifyingCombination(raw) {
   const region = /[\p{Script=Han}]{2,8}(?:省|市|县|区|镇|街道|路)|北京|上海|广州|深圳|成都|杭州|重庆|南京|武汉|西安/u.test(raw);
@@ -68,7 +72,7 @@ export function scanPrivacyLeaks(text, { sensitiveNames = new Set() } = {}) {
   const joined = compactText(raw);
   return containsContact(String(text)) || containsContact(raw) || containsContact(joined) ||
     label.test(raw) || label.test(joined) || credential.test(raw) || credential.test(joined) ||
-    residual.test(raw) || residual.test(joined) || sourceIdentifier.test(raw.replaceAll('_','')) || identifyingCombination(raw) ||
+    hasResidual(raw) || hasResidual(joined) || sourceIdentifier.test(raw.replaceAll('_','')) || identifyingCombination(raw) ||
     [...sensitiveNames].some(name => typeof name === 'string' && compactText(name) && joined.includes(compactText(name)));
 }
 
