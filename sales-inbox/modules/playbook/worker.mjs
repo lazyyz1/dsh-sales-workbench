@@ -86,18 +86,22 @@ async function pushTemplates({db,tenantKey,common,docs,validateEditedCard,now,li
 async function distill({db,tenantKey,api,config,now,env,live,lease,executionState,readFollowupTarget,
   distillModel,mergeModel,signal,accounts,syncBoundArchiveCursors=config.syncBoundArchiveCursors,
   readArchiveMaterials=config.readArchiveMaterials,readWorkbenchEvidence=config.readWorkbenchEvidence}) {
-  async function runDistillItem({documentId,documentRevision,sourceGroupId,text,proof,sourceStillValid,onCommitted}) {
+  async function runDistillItem({documentId,documentRevision,sourceGroupId,text,proof,sourceStillValid,onCommitted,taskSalt}) {
     const clean=redactForLlmInput(text,{sensitiveNames:proof.names});
     if (!clean.ok) return {status:'redaction_skipped'};
     const tasks=[];
     async function invoke(callKind,model,input) {
       requireLive(sourceStillValid() && !db.isTransaction);
-      const taskId=fingerprint([tenantKey,documentId,documentRevision,callKind]);
+      const taskId=fingerprint([tenantKey,documentId,documentRevision,callKind,...(taskSalt?[taskSalt]:[])]);
       const params={...lease,documentId,documentRevision,taskId,taskKind:callKind,callKind,env,executionState,
         maxRetries:budget.resolvePlaybookBudgetLimits(env).perTaskRetries,now:now()};
       budget.enqueuePlaybookTask(db,params);
       const claim=budget.claimPlaybookTask(db,params);
-      requireLive(claim.claimed);
+      if (!claim.claimed) {
+        const err=new Error('TASK_NOT_CLAIMABLE');
+        err.code='TASK_NOT_CLAIMABLE';
+        throw err;
+      }
       const task={...params,sourceStillValid,expectedTaskVersion:claim.taskVersion,expectedDocumentRevision:documentRevision};
       tasks.push(task);
       const call={...params,reservationId:randomUUID(),reservedInputTokens:Buffer.byteLength(JSON.stringify(input))+1024,
@@ -201,6 +205,7 @@ async function distill({db,tenantKey,api,config,now,env,live,lease,executionStat
         await runDistillItem({
           documentId:item.documentId,
           documentRevision:item.documentRevision,
+          taskSalt:item.materialHash,
           sourceGroupId:'customer:'+item.customerId,
           text:item.text,
           proof:item.proof,

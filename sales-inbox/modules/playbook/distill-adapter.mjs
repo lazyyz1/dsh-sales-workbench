@@ -474,7 +474,7 @@ export function createWorkbenchEvidenceReader({ storage, accounts }) {
         if (win.lines.length < 2 && win.text.length < 20) continue;
         const proof = resolvePlaybookSourceCandidates(db, tenantKey, win.sources);
         if (!proof.ok || proof.groupCount !== 1 || proof.groups[0].sourceGroupId !== 'customer:' + customerId) continue;
-        const materialHash = contextHash(proof.revisions.map(r => [r.sourceType, r.sourceRef, r.sourceVersion]));
+        const materialHash = contextHash(['wb-v2', ...proof.revisions.map(r => [r.sourceType, r.sourceRef, r.sourceVersion])]);
         const cursor = readWorkbenchCursor(db, tenantKey, customerId);
         if (cursor?.hash === materialHash && ['distilled', 'skipped'].includes(cursor.status)) continue;
         const documentRevision = (Number.isSafeInteger(cursor?.revision) && cursor.revision >= 0 ? cursor.revision : 0) + 1;
