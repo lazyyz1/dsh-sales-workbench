@@ -131,8 +131,13 @@ async function distill({db,tenantKey,api,config,now,env,live,lease,executionStat
         sensitiveNames:proof.names,sources:proof.revisions,task:tasks[0],sourceVerified:true,redactionVerified:true,
         governanceConfirmed:config.playbookGovernanceConfirmed===true,
         mergeModel:mergeModel && (input=>invoke('merge',mergeModel,input)),now:now(),clock:now});
+      if (!result.ok) {
+        const err=new Error(result.reason || 'CANDIDATE_REJECTED');
+        err.code='CANDIDATE_REJECTED';
+        throw err;
+      }
       immediate(db,()=>{
-        requireLive(result.ok && tasks.every(task=>budget.assertTaskWritebackValid(db,{...task,now:now()})));
+        requireLive(tasks.every(task=>budget.assertTaskWritebackValid(db,{...task,now:now()})));
         for (const task of tasks) db.prepare("UPDATE sales_playbook_tasks SET status='done',updated_at=? WHERE task_id=? AND task_version=?")
           .run(now(),task.taskId,task.expectedTaskVersion);
         onCommitted(candidate);

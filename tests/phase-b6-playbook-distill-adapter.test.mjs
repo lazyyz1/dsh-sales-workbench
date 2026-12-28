@@ -554,3 +554,40 @@ test('B7 工作台直提严格排除未确认/已撤销证据与离职负责人�
   assert.equal(one(f.db,'templates').remote_content_version,1);
   assert.equal(one(f.db,'budget').docs_used,1);
 });
+
+test('B7 单户候选硬安检拒收不阻断同轮后续客户提炼与飞书推送',async t=>{
+  const f=fixture(t);
+  f.db.prepare("DELETE FROM documents WHERE namespace='customer-followup-bindings'").run();
+  const owner='P-fixture-owner';
+  f.db.prepare("INSERT INTO customers VALUES('cust-2',?,?,1,?)").run(owner,JSON.stringify({id:'cust-2',
+    tenantKey,owner:{id:owner},name:'客户二',grade:'S',wecom:{corpId:'fixture-corp'}}),at);
+  f.db.prepare(`INSERT INTO confirmed_screenshot_batches(batch_id,tenant_id,corp_id,customer_id,evidence_ids_json,committed_at,person_id)
+    VALUES('batch-2',?,'fixture-corp','cust-2','["c2-m1","c2-m2"]',?,?)`).run(tenantKey,Date.parse(at),owner);
+  const ins=f.db.prepare(`INSERT INTO evidence_messages(id,tenant_key,corp_id,customer_id,direction,content,source,occurred_at,observed_at)
+    VALUES(?,?,'fixture-corp',?,?,?,'screenshot_vlm',?,?)`);
+  ins.run('c2-m1',tenantKey,'cust-2','incoming','对方想了解具体推进节奏',at,at);
+  ins.run('c2-m2',tenantKey,'cust-2','outgoing','先核对现状再匹配方案',at,at);
+  f.env.DSH_SALES_PLAYBOOK_AUTO_PUBLISH='1';
+  f.env.DSH_SALES_PLAYBOOK_SYNC='1';
+  const readWorkbenchEvidence=createWorkbenchEvidenceReader({storage:{read:fn=>fn(f.db)}});
+  let n=0;
+  const worker=createPlaybookWorker({
+    storage:{read:fn=>fn(f.db)},
+    readFollowupTarget:()=>target,
+    readKnowledgeTarget:()=>knowledge,
+    distillModel:async input=>{
+      f.calls.push(input);
+      n++;
+      // First customer returns an unsafe candidate (rejected); second customer returns a clean candidate.
+      return {candidate:n===1?{...candidate,thinkingLogic:'直接给客户报价5000元保底招生'}:candidate,usage:{inputTokens:100,outputTokens:30}};
+    },
+    sourceEnv:f.env,now:()=>Date.parse(at),transport:f.api,
+    config:{playbookGovernanceConfirmed:true,readWorkbenchEvidence},
+    logger:{warn:message=>f.warnings.push(message)},
+  });
+  await worker.tick();
+  assert.deepEqual(f.warnings,[]);
+  assert.equal(f.calls.length,2);
+  assert.equal(one(f.db,'templates').remote_content_version,1);
+  assert.equal(f.db.prepare("SELECT count(*) c FROM sales_playbook_tasks WHERE status='done'").get().c,1);
+});
