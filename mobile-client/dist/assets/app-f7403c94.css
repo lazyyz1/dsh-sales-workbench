@@ -91,6 +91,22 @@
 .fu-panel .fu-jump { display: block; width: 100%; text-align: left; height: 31px; font-size: 12px; color: var(--blue); background: var(--blue-soft); border-color: var(--blue-stroke); text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
 /* 手机客户列表三层：搜索与分组、列表、底部轻提示。提示贴在底栏上方，展开后自身滚动。 */
 main.sales-list-page { display: flex; flex-direction: column; }
+.sales-list-page .list-page-head:has(.directive-entry) { flex-wrap:wrap; }
+.sales-list-page .directive-entry,.directive-warning { color:var(--red); background:var(--red-soft);
+  border:1px solid var(--red-stroke); border-radius:10px; padding:10px 12px; font-weight:600; }
+.sales-list-page .directive-entry { display:flex; flex:0 0 100%; justify-content:space-between; align-items:center; min-height:44px; text-decoration:none; }
+.directive-toolbar { display:flex; gap:8px; flex-wrap:wrap; }
+.directive-toolbar .action { flex:1; min-height:44px; }
+.directive-toolbar [aria-pressed=true] { color:var(--red); background:var(--red-soft); border-color:var(--red-stroke); }
+.directive-task { padding:16px; border:1px solid var(--line); border-radius:14px; background:var(--card);
+  display:grid; grid-template-columns:minmax(0,1fr); gap:12px; margin:14px 0; overflow-wrap:anywhere; }
+.directive-task[data-focus=true] { border-color:var(--red); }
+.directive-task h2 { font-size:17px; margin:0; }
+.directive-task small { color:var(--muted); font-size:13px; }
+.directive-task textarea { font-size:16px; width:100%; box-sizing:border-box; }
+.directive-task .action { min-height:44px; }
+.directive-task .directive-text,.directive-receipt { white-space:pre-wrap; }
+.directive-receipt { color:var(--green); background:var(--green-soft); padding:12px; border-radius:10px; }
 main.sales-list-page > * { flex: none; }
 .sales-list-page .list-hints .shot-tray { margin: 0; box-shadow: none; }
 .sales-list-page .list-controls { display: grid; grid-template-columns: minmax(0,1fr); gap: 8px; }

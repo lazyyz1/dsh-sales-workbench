@@ -37,6 +37,12 @@ export function menuFor(identity, caps = identity?.caps) {
 
 // Recover the V1 hash and query variants, forwarding only scalar routing parameters.
 export function salesRoute(url, allowed = Object.keys(hashes)) {
+  const directives = url.searchParams.getAll('directive');
+  if (directives.length === 1 && /^DIR-[0-9a-f]{24}$/.test(directives[0])) {
+    const query = '&directive=' + directives[0] + '#sales-mine';
+    return { module:'customers', params:{}, master:false, bind:false, board:false,
+      next:'/?sales-entry=workbench' + query, frame:'/sales/team?desktop=1&standalone=1' + query };
+  }
   const [hash, raw] = url.hash.slice(1).split('?');
   const q = new URLSearchParams(raw);
   const get = k => q.get(k) || url.searchParams.get(k);

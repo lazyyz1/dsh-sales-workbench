@@ -1,3 +1,4 @@
+import { salesDirectivesRoot } from '../brain/contract.mjs';
 import { actionBucket, bucketOrder } from '../crm-v2/view.mjs';
 import { bossSalesPath } from '../../platform/boss-board.mjs';
 import { wecomEventPath } from '../../wecom-callback.mjs';
@@ -64,6 +65,16 @@ export const MOBILE_ERROR_CODES = Object.freeze({
   MOBILE_BOARD_FORBIDDEN: 'MOBILE_BOARD_FORBIDDEN',
   MOBILE_ACCESS_REVOKED: 'MOBILE_ACCESS_REVOKED',
   MOBILE_SCOPE_FORBIDDEN: 'MOBILE_SCOPE_FORBIDDEN',
+  DIRECTIVE_NOT_FOUND: 'DIRECTIVE_NOT_FOUND',
+  DIRECTIVE_VERSION_CONFLICT: 'DIRECTIVE_VERSION_CONFLICT',
+  DIRECTIVE_INVALID_STATE: 'DIRECTIVE_INVALID_STATE',
+  DIRECTIVE_DND_BLOCKS_FOLLOWUP: 'DIRECTIVE_DND_BLOCKS_FOLLOWUP',
+  DIRECTIVE_DND_ACK_REQUIRED: 'DIRECTIVE_DND_ACK_REQUIRED',
+  DIRECTIVE_CHANNEL_BLOCKED: 'DIRECTIVE_CHANNEL_BLOCKED',
+  DIRECTIVE_RECEIPT_REQUIRED: 'DIRECTIVE_RECEIPT_REQUIRED',
+  DIRECTIVE_ASSIGNEE_INVALID: 'DIRECTIVE_ASSIGNEE_INVALID',
+  DIRECTIVE_CONTEXT_INVALID: 'DIRECTIVE_CONTEXT_INVALID',
+  IDEMPOTENCY_CONFLICT: 'IDEMPOTENCY_CONFLICT',
   INVALID_ARGUMENT: 'INVALID_ARGUMENT',
   CURSOR_INVALID: 'CURSOR_INVALID',
   CUSTOMER_NOT_FOUND: 'CUSTOMER_NOT_FOUND',
@@ -168,6 +179,9 @@ export const API_CONTRACTS = Object.freeze([
   group('customers', 'B', route('GET', mobile('/customers'), 'mobile_bearer'),
     route('POST', mobile('/customers'), 'mobile_bearer'), route('DELETE', customer, 'mobile_bearer'),
     route('GET', COHORT_REVIEW_PATH, 'mobile_bearer'), route('GET', mobile('/view-audit'), 'settings:manage')),
+  group('directives', 'B', route('GET', salesDirectivesRoot, 'mobile_bearer'),
+    route('POST', salesDirectivesRoot + '/:id/accept', 'mobile_bearer'),
+    route('POST', salesDirectivesRoot + '/:id/complete', 'mobile_bearer')),
   group('teamCohort', 'B', route('GET', TEAM_COHORT_HISTORY_PATH, 'mobile_bearer')),
   group('readTools', 'B', ...READ_TOOL_ROUTE_SPECS.map(({ method, path }) =>
     route(method, path, 'mobile_bearer', { desktopParent: true }))),

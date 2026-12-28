@@ -1,6 +1,6 @@
-# 老板大脑与指令接口（M1-4 本地候选）
+# 老板大脑与指令接口（M2-4 本地候选）
 
-沿用[公司登录](office-feishu-identity.md)与[销售看板权限](sales-v4-accounts.md)。本契约独立于移动端 `API_CONTRACTS`。旧看板的 `board` 和 `departments` 维持只读。4C 由 Core 保存本人对话，按需调用模型和进程内只读工具。完整看板的电脑及手机浏览器可按授权显示「AI 公司大脑」，未接入指令下发。
+沿用[公司登录](office-feishu-identity.md)与[销售看板权限](sales-v4-accounts.md)。本契约独立于移动端 `API_CONTRACTS`。旧看板的 `board` 和 `departments` 维持只读。4C 由 Core 保存本人对话，按需调用模型和进程内工具。完整看板的电脑及手机浏览器可按授权显示「AI 公司大脑」和「我下发的交办」。老板可手工或通过问答起草，在确认卡编辑、下发、撤回，在问答中追查进度和回执。只有人工确认下发才会对销售可见并进入飞书个人卡投递流程。
 
 ## 认证与传输
 
@@ -13,20 +13,42 @@
 
 下表相对路径统一以 `/api/boss-board/v1` 为前缀。
 
-| 方法 | 路径 | 授权通过后的 M1-4 响应 |
+| 方法 | 路径 | 授权通过后的响应 |
 | --- | --- | --- |
 | GET | `/brain/meta` | 200，`schemaVersion=1`、`enabled=true`、登录上下文标记 `contextId`、`scopeLevel=ALL`、配置标记 `modelConfigured`、已挂载部门 `departments`、获准工具 `tools` 和 `quickPrompts`。配置标记不表示模型服务可调用 |
 | GET | `/brain/conversations` | 200，`schemaVersion=1` 和 `conversations`。本人最近更新的 20 条有效会话，各含 `id,title,updatedAt,turnCount` |
 | GET | `/brain/conversations/:id` | 200，`schemaVersion=1`、`conversation` 与按写入顺序排列的 `turns`。每条含 `id,requestId,role,content,createdAt,payload`，助手轮次保留原结构化响应，用户轮次的 payload 为 null |
 | DELETE | `/brain/conversations/:id` | 200，`{"ok":true,"deleted":true}`，仅删除本会话、轮次和请求 |
 | POST | `/brain/chat` | 200，返回本轮回答与服务端核验的数据，见下文 |
-| GET | `/directives` | 503 `UPSTREAM_UNAVAILABLE`，指令服务尚未接入 |
-| POST | `/directives/draft`、`/directives/:id/confirm`、`/directives/:id/cancel` | 同上 |
-| PATCH | `/directives/:id` | 同上 |
+| GET | `/directives` | 200，`{items}`。只列当前租户、本人当前任期发起的交办，按更新时间倒序。可选单值筛选 `id, status, department, assigneePersonId` |
+| POST | `/directives/draft` | 200，创建未确认草稿，版本 1，卡片版本 0 |
+| PATCH | `/directives/:id` | 200，局部编辑本人草稿 |
+| POST | `/directives/:id/confirm` | 200，仅从草稿下发，记录确认时间，卡片版本 1 |
+| POST | `/directives/:id/cancel` | 200，取消本人草稿、已下发或已接受的交办。取消草稿不写确认时间 |
 
-`:id` 为 1 至 128 个字母、数字、下划线或连字符。大脑根路径及未登记子路径返回 404。销售侧 `/sales/m-api/directives` 及子路径仅预留直连边界，未开放业务操作。
+大脑会话编号为 1 至 128 个字母、数字、下划线或连字符。交办编号为 `DIR-` 加 24 位小写十六进制。未登记的子路径返回 404。销售接收与回执见[销售交办接口](sales-v2-mobile-api.md#上级交办)。
 
 参数错误返回 400 `INVALID_ARGUMENT`，登录失效返回 401 `LOGIN_REQUIRED`，权限或来源不符返回 403 `FORBIDDEN_SCOPE`，方法错误返回 405 `METHOD_NOT_ALLOWED`，超限返回 413 `BODY_TOO_LARGE`，格式不支持返回 415 `UNSUPPORTED_MEDIA_TYPE`。
+
+## 交办写入与状态
+
+- `GET /brain/meta` 增加布尔字段 `directivesEnabled`，按当前老板及交办开关实时计算。仅为 true 时附带本公司当前可选执行人 `assignees: [{personId, name}]`。选人和写入共用销售资格规则，提交时重新核验。姓名均脱敏，缺失为 null。手工表单生成未绑定客户的草稿，关联客户的卡片可从原客户入口下钻。
+- 仅完整看板且该字段为 true 时挂载交办。交办请求同样回传 `X-Boss-Brain-Context` 并校验。换人、退出、401/403、纯汇总均清除交办状态。确认卡只使用当前本人列表的版本，全面勿扰须勾选且仅允许内部核查。
+- 老板及销售的交办投影增加 `issuerName` 和 `assigneeName`，按人员目录展示脱敏姓名，人员已删除或姓名缺失为 null。
+
+- 写请求均为 JSON 对象，禁止查询参数、未知字段和指定发起人。每次必传 1 至 128 字且无首尾空白的 `idempotencyKey`。除创建外必传正整数 `expectedVersion`。同一租户、部门、操作者、操作及键下，同参返回原成功响应，异参返回 409 `IDEMPOTENCY_CONFLICT`。提交前重新验权。每次变更版本加一，确认后的每次变更也递增卡片版本。
+- 创建必传 `assigneePersonId, actionType, title, instruction`，标题 1–120 字，内容 1–2000 字。可选 `department`（默认且仅支持 sales）、`priority`（normal 或 high）、`dueAt`（Unix 毫秒）、`conversationId`（本人有效对话的弱关联）、`contextKind, contextId, purchaseItemId, channel`。编辑可改除部门和对话外的业务字段，可空字段传 null 清除。
+- 不绑客户时省略上下文和购买事项。绑定时成对传 `contextKind=sales.customer` 和 `contextId`，两类交办都要求执行人是本公司跟进池内客户的当前主责。不得把联系要求写成内部核查。内部核查 `internal_check` 的渠道须为空。对客跟进 `customer_followup` 仅允许符合购买事项、渠道及联系限制的安排。渠道可为 wechat、phone 或 any，未指定按 any 校验，拒电时须明确选择 wechat。
+- 确认时在写事务内复验执行人任期、客户和限制。全面勿扰和旧 D 级禁止对客跟进，仅可内部核查，确认须额外传 `ackContactRestricted: true`。此确认不能解除禁联。取消只需公共写参数。删除关联对话不删除交办。
+- 成功写入返回 `{directive}`。列表项与写响应都含 `id, department, issuerPersonId, assigneePersonId, conversationId, title, instruction, priority, dueAt, actionType, channel, purchaseItemId, contextKind, contextId, contextLabel, restrictionSnapshot, status, cancelReason, receiptText, version, cardVersion, overdue, createdAt, confirmedAt, acceptedAt, completedAt, cancelledAt, updatedAt, actionLinks`。时间为 Unix 毫秒，未发生为 null。仅已下发或已接受且超过期限才标为逾期。客户标签脱敏，限制快照含 `fullDnd, contactRestricted, blockedChannels, warnings`。链接仅作导航，打开后须独立验权。
+- 不存在或无权操作返回 404 `DIRECTIVE_NOT_FOUND`。409 包括版本冲突 `DIRECTIVE_VERSION_CONFLICT`、非法迁移 `DIRECTIVE_INVALID_STATE`、无效执行人 `DIRECTIVE_ASSIGNEE_INVALID`、客户或事项无效 `DIRECTIVE_CONTEXT_INVALID`、禁联 `DIRECTIVE_DND_BLOCKS_FOLLOWUP`、未确认警示 `DIRECTIVE_DND_ACK_REQUIRED`、渠道或联系内容受限 `DIRECTIVE_CHANNEL_BLOCKED`。
+
+## 飞书个人交办卡
+
+- 确认时在同一事务入队。仅老板本人已确认的交办可返回 `deliveryStatus`，取值为 `pending`、`sending`、`sent`、`failed`、`unknown` 或 `unmapped`。历史交办无队列记录时省略。幂等重放返回原响应，最新状态以列表为准。销售端不返回投递状态，两端均不返回收件标识、消息编号、幂等发送码或错误详情。
+- 仅按本租户、执行人和实际通知应用查询个人映射。应用未配置或映射不符时显示“站内已达，飞书未绑定”，不向群聊或替代身份发送。应用配置沿用销售通知设置。启用 `DSH_BOSS_DIRECTIVES=1` 后重启 Core 才注册 15 秒轮询，关闭开关、只读和沙箱模式均阻断外发。
+- 首发前复验本人、任期、业务范围及收件映射。明确失败按退避重试，最多 3 次。超时、缺有效消息编号或首发租约过期标记为 `unknown` 并记录事件，须人工核对。已发卡按原消息编号更新，`sent` 表示已取得消息编号，卡片版本仍可能待同步。首发尝试与更新失败共用计数，计数达到 6 时停止自动更新。
+- 卡片仅展示脱敏摘要，要求最多 400 字，完成回执最多 300 字。取消后仅显示原因。直达按钮只使用已配置的 HTTPS 域名和交办编号，打开后按当前会话重新验权。
 
 ## 对话与幂等
 
@@ -36,13 +58,13 @@
 
 4C 接口不接受查询参数。`POST /brain/chat` 只接受 JSON 对象，必填非空字符串 `message`（1 至 1000 字）与 `idempotencyKey`（8 至 128 字）。续聊另传 `conversationId`，规则同路径编号。一次成功写入一对用户和助手轮次，时间字段 `createdAt,updatedAt` 使用 Unix 毫秒。没有已完成轮次的会话不出现在列表。
 
-返回字段为 `schemaVersion=1, conversationId, turnId, requestId, answer, degraded, dataAsOf, toolTraces, cards, drilldowns, draftDirectives`。其中 `turnId` 为助手轮次编号，`draftDirectives` 固定为空数组。
+返回字段为 `schemaVersion=1, conversationId, turnId, requestId, answer, degraded, dataAsOf, toolTraces, cards, drilldowns, draftDirectives`。其中 `turnId` 为助手轮次编号，`draftDirectives` 为本轮服务端实际创建的 0 至 2 个老板侧交办对象，结构同手工起草返回的 `directive`。忽略模型提供的对象及编号。助手轮次的 `brain_turns.payload_json` 和幂等响应保留生成时的快照。聊天返回时立即按编号合并到本人面板，历史气泡按编号引用当前列表，编辑、确认和撤回后两处使用同一版本。历史快照不赋予操作权限。
 
 - `answer` 仅作文本展示，不解释为 HTML 或可执行链接。经营数字以 `cards[].data` 为准。每张卡含工具编号、标题、状态、覆盖情况、观察时间和口径提示，未知保留 null。`toolTraces` 记录本轮成功取得数据的工具及指标版本。`dataAsOf` 为最后一项真数的 ISO 时间，无数据为 null。
-- 每个 `toolTraces[]` 项包含 `toolId, department, title, status, asOf, metricVersion, coverage`，部门与工具标题取自只读注册表。
+- 每个 `toolTraces[]` 项包含 `toolId, department, title, status, asOf, metricVersion, coverage`，部门与工具标题取自大脑工具注册表。
 - 正常与降级回答使用同一投影。`sales.customers.search.v1` 卡片的 `data` 含 `totalMatched, returnedCount, truncated, items`。每行仅含 `customerId, displayName, organization, grade, stage, ownerName, uploadStatus, overdue, contactRestricted, fullDnd`。文本沿用工具脱敏，含标记或可疑指令的姓名用星号遮蔽。未知上传状态保留 null，截断时显示总数和实际返回数。
 - `drilldowns` 仅含服务端校验并去重的 `target, webHref, harnessHash, label` 和客户目标的 `ref`。客户来自检索实际返回项，标签取「查看客户：」加脱敏显示名和已有评级，待评省略等级。汇总对应「查看团队日报」，同批对应「查看销售团队」。模型文案不参与生成。客户端只允许三种目标及与之匹配的同源路径和 Harness 哈希，下钻入口独立复验。
-- 模型故障且已有本轮真数时，复验通过才返回 200 和 `degraded=true`，显示“AI 总结暂时繁忙，已为你拉出本轮实时只读数据”。失权或跨北京时间 22 点一律中止，返回 403 `FORBIDDEN_SCOPE`，不返回数据卡。
+- 只读问答遇到模型故障且已有本轮真数时，复验通过才返回 200 和 `degraded=true`，显示“AI 总结暂时繁忙，已为你拉出本轮实时只读数据”。失权或跨北京时间 22 点一律中止，返回 403 `FORBIDDEN_SCOPE`，不返回数据卡。
 - 历史按租户、本人、销售任期与授权版本隔离。Core 另从服务配置文件核实显式老板角色，文件无法核实时拒绝。会话不存在、已过期、属于他人或授权版本不匹配返回 404 `NOT_FOUND`。停用、换租户、离职或删除人员时清除三表对应数据。最后成功对话后保留 30 天，启动及每小时分批清理。
 - 同一老板跨会话仅允许一条进行中请求，冲突返回 409 `BOSS_BRAIN_BUSY`。租约 45 秒，认领前及定时清理时回收，旧令牌无法写回。同一请求键更换消息或会话返回 409 `IDEMPOTENCY_CONFLICT`。同参成功响应仅在同一业务日、同一授权下重放，不重复计费。切日后旧键返回 403，需重新提问。
 
@@ -52,9 +74,29 @@
 
 每老板每上海业务日默认 120 次提问，使用 `DSH_BOSS_BRAIN_DAILY_LIMIT` 设置非负整数。删除历史不返还额度。每次模型往返独立计入 Core 全局用量和熔断，不扣手机销售额度。额度耗尽返回 429 `BOSS_BRAIN_RATE_LIMITED`。暂停、沙箱及熔断返回 503 `BOSS_BRAIN_PAUSED`。模型未配置或模型失败且无可用数据时返回 503 `BOSS_BRAIN_UNAVAILABLE`。
 
-## 进程内只读工具
+## 交办工具
 
-`/brain/meta` 不执行查询。当前挂载 `sales`，每项公开 `id`、`modelToolName`、`department`、`title`、`description`、`kind`、`permission`、`scopes`、`sensitivity`、`metricVersion`。六项均为 `read`、`sales:board:read`、`["ALL"]`。同批未获批时只列五项。
+仅当大脑和交办两个开关及对应名单都允许本人时，`/brain/meta` 和模型函数列表才包含以下两项，快捷问题追加「我安排的交办谁完成了？」。两者均属 `directives`，要求 `boss:board` 的 ALL 范围和原大脑完整授权。参数为封闭对象，拒绝额外字段、原型键和 `teamId`。交办授权纳入会话授权版本，失去权限后不再提供原会话、上下文和重放。模型没有编辑、确认、撤回、接收、完成或发送工具。
+
+### directives.draft.v1
+
+`directives_draft_v1` 的类型为 `draft`。老板明确要求交办时，模型先调用 `sales_roster_v1`，涉及客户再调用 `sales_customers_search_v1`。服务端校验本轮实际返回的员工编号、客户编号及主责对应关系，再复验身份，由交办总线独立事务核对当前资格、归属和联系限制。
+
+- 必填 `assigneePersonId`、`actionType`（internal_check 或 customer_followup）、`title`（1 至 120 字）、`instruction`（1 至 2000 字）。可选 `department` 固定 sales，默认 sales。可选 `priority` 为 normal 或 high，默认 normal。可选 `dueAt` 为正整数 Unix 毫秒，最大 8640000000000000。
+- `channel` 可选 wechat、phone、any，内部核查必须省略。关联客户时成对提供 `contextKind=sales.customer` 与 `contextId`。检索出该执行人名下全面勿扰客户时不得丢弃关联。对勿扰客户尝试跟进返回工具错误 `DIRECTIVE_DND_BLOCKS_FOLLOWUP`，仅可保留原客户改拟内部核查，老板确认仍须 `ackContactRestricted=true`。
+- 单次问答最多尝试两次，失败也占次数。第三次返回模型内部错误 `DRAFT_LIMIT_REACHED`。服务端绑定本次会话和保留的幂等键 `brain-draft:<requestId>:<序号>`。草稿为 `status=draft`、`confirmedAt=null`，模型只收到拟定结果和勿扰标记。成功提示由服务端生成，最后一轮成功拟定也可直接展示确认卡。
+- 草稿创建后发生撤权、切日、请求中止、模型故障或保存失败时，清理本轮仍为未确认草稿的记录、关联事件和幂等键。进程中断后通过过期租约及保留键回收。已确认或已取消的交办保留。删除已完成的问答不删除交办。
+
+### directives.status.v1
+
+`directives_status_v1` 的类型为 `read`。在公共只读快照中按当前租户、发起人本人、当前销售任期隔离。可选 `assigneePersonId` 和 `department=sales` 限定统计范围。可选 `status` 为 all（默认）、open、draft、dispatched、accepted、completed、cancelled 或 overdue。可选 `limit` 为 1 至 20 的整数，默认 10。
+
+- 结构化卡片的 `data.counts` 含 `total, draft, dispatched, accepted, completed, cancelled, overdue`，不受状态筛选或列表截断影响。进行中为 dispatched 加 accepted，逾期为进行中且截止时间早于快照时间的子集。覆盖本任期全部日期，不能从更新时间推断今天下发的数量。
+- `totalMatched` 为状态筛选后的总数，`returnedCount` 为实际返回数，`truncated` 表示未列全。`items` 按更新时间倒序，每项仅含 `id, department, title, assigneePersonId, assigneeName, actionType, contextLabel, status, overdue, dueAt, receiptText, cancelReason, feishuDeliveryStatus, updatedAt`。没有投递记录时投递状态为 null。姓名、标题、客户标签与回执遮蔽联系方式及可疑指令，不返回要求正文、飞书身份或消息编号。超出模型消息预算时缩短发给模型的列表并重标截断，保留卡片及权威计数。
+
+## 销售只读工具
+
+`/brain/meta` 不执行大脑工具查询。当前挂载 `sales`，每项公开 `id`、`modelToolName`、`department`、`title`、`description`、`kind`、`permission`、`scopes`、`sensitivity`、`metricVersion`。六项均为 `read`、`sales:board:read`、`["ALL"]`。同批未获批时只列五项。
 
 | 内部 ID | 模型函数名 | 查询边界 |
 | --- | --- | --- |

@@ -52,14 +52,19 @@
       const current = session.current;
       const live = () => current && current === session.current && !current.controller.signal.aborted;
       const interactive = () => live() && probeRequest.current && !current.locked;
-      async function request(path, method = 'GET', body) {
+      async function request(path, method = 'GET', body, root = brainPath) {
+        if (!live()) throw Error();
         const headers = {};
         if (current.contextId) headers['x-boss-brain-context'] = current.contextId;
         if (body) headers['content-type'] = 'application/json';
         try {
-          return await fetchBoardJson(brainPath + path, current.controller.signal,
+          return await fetchBoardJson(root + path, current.controller.signal,
             { method, headers, body:JSON.stringify(body), redirect:'error' });
         } catch (error) {
+          if (live() && root === directiveRoot && error.status === 404) {
+            setMeta(old => old && { ...old, directivesEnabled:false, assignees:undefined });
+            throw error;
+          }
           if (live() && [401,403,404].includes(error.status)) {
             const recheck = error.status === 404 && probeRequest.current && !document.hidden;
             reset();
@@ -130,6 +135,8 @@
           if (!live()) return;
           const id = payload.conversationId;
           if (!validConversation(id) || (chat.id && chat.id !== id)) throw Error();
+          if (Array.isArray(payload.draftDirectives) && payload.draftDirectives.length)
+            current.syncDrafts?.(payload.draftDirectives);
           update({ id, draft:text === chat.draft ? '' : chat.draft,
             turns:[...chat.turns, { id:idempotencyKey, role:'user', content:message },
               { id:payload.turnId, role:'assistant', content:payload.answer, payload }] });
@@ -137,6 +144,12 @@
         }, message);
       }
       return { meta, chat, reset, suspend, probe, start, open, remove, send,
+        attachDraftSync(syncDrafts) {
+          if (!live()) return;
+          current.syncDrafts = syncDrafts;
+          return () => { if (current.syncDrafts === syncDrafts) delete current.syncDrafts; };
+        },
+        requestDirective:(path, method, body) => request(path, method, body, directiveRoot),
         edit:draft => { if (interactive()) update({ draft }); },
         toggle:() => { if (interactive()) update({ expanded:!chat.expanded }); } };
     }
@@ -168,6 +181,11 @@
     function brainMetrics(toolId, data) {
       const { flow, companyCohort:c } = data;
       switch (toolId) {
+        case 'directives.status.v1': {
+          const c = data.counts || {};
+          const open = Number.isFinite(c.dispatched) && Number.isFinite(c.accepted) ? c.dispatched + c.accepted : null;
+          return [['进行中', open], ['已完成', c.completed], ['已逾期', c.overdue], ['草稿', c.draft]];
+        }
         case 'sales.summary.v1': return [['新客', flow?.newCustomers], ['有效沟通', flow?.effectiveComm],
           ['电话', flow?.phoneCalls], ['确认成交', flow?.dealsConfirmed]];
         case 'sales.focusCustomers.v1': return [['S/A 在跟', data.totalPipeline], ['S 级', data.byGrade?.S],
@@ -184,7 +202,7 @@
       }
     }
 
-    const brainDepartment = id => id === 'sales' ? '销售' : id;
+    const brainDepartment = id => id === 'sales' ? '销售' : id === 'directives' ? '交办' : id;
     const brainCount = n => Number.isFinite(n) ? n : '—';
     function customerTable({ totalMatched, returnedCount, truncated, items = [] }) {
       const uploads = { uploaded:'已上传', unuploaded:'未上传', waived:'已豁免', timePending:'时间待核' };
@@ -206,13 +224,27 @@
               row.fullDnd ? h('strong', null, '勿扰') : row.contactRestricted && h('strong', null, '联系受限'))))))));
     }
 
+    function directiveTable({ totalMatched, returnedCount, truncated, items = [] }) {
+      return h(Fragment, null,
+        h('p', { className:'bb-brain-note' }, '匹配 ' + brainCount(totalMatched) + ' 项 · 返回 ' + brainCount(returnedCount) + ' 项',
+          truncated && ' · 仅展示最近更新的部分交办'),
+        items.length > 0 && h('table', { className:'bb-brain-table' },
+          h('thead', null, h('tr', null, ...['交办','执行人','进度','回执'].map(label => h('th', { key:label, scope:'col' }, label)))),
+          h('tbody', null, ...items.map(row => h('tr', { key:row.id },
+            h('td', null, row.title, row.contextLabel && h('small', null, row.contextLabel)),
+            h('td', null, row.assigneeName || '—'),
+            h('td', null, directiveStates[row.status] || '—', row.overdue && h('strong', null, ' · 已逾期')),
+            h('td', null, row.receiptText || '—'))))));
+    }
+
     function brainCard({ toolId, data, title, status }, key) {
       const period = data.companyCohort?.date || (data.from && (data.from === data.to ? data.from : data.from + ' 至 ' + data.to));
       return h('section', { className:'bb-brain-card', key },
         h('h4', null, title, period && ' · ' + period, status === 'partial' && ' · 部分数据可用'),
         toolId === 'sales.customers.search.v1' ? customerTable(data)
           : h('dl', null, ...brainMetrics(toolId, data).map(([label, value]) =>
-            h('div', { key:label }, h('dt', null, label), h('dd', { className:'bb-num' }, brainCount(value))))));
+            h('div', { key:label }, h('dt', null, label), h('dd', { className:'bb-num' }, brainCount(value))))),
+        toolId === 'directives.status.v1' && directiveTable(data));
     }
 
     // Only accept the exact paired routes produced by resolveDrilldown.
@@ -233,7 +265,7 @@
       const caveats = [...new Set(cards.flatMap(card => card.caveats || []))];
       return h('article', { className:'bb-brain-answer', key:turn.id },
         h('div', { className:'bb-brain-row bb-brain-trace' },
-          h(Icon, { name:'plug', size:14 }), toolTraces.length ? '只读工具' : '未调用工具',
+          h(Icon, { name:'plug', size:14 }), draftDirectives.length ? '本轮工具' : toolTraces.length ? '只读工具' : '未调用工具',
           ...toolTraces.map((trace, i) => h('span', { key:i, title:trace.metricVersion },
             trace.department && brainDepartment(trace.department) + ' · ', trace.title)),
           dataAsOf && h('time', { dateTime:dataAsOf }, '数据截至 ' + new Date(dataAsOf).toLocaleString('zh-CN',
@@ -248,8 +280,9 @@
         renderDirective && draftDirectives.map(renderDirective));
     }
 
-    function BrainView({ brain, onNavigate, renderDirective }) {
+    function BrainView({ brain, onNavigate, board }) {
       const { chat, meta, start, open, remove, edit, toggle, send } = brain;
+      const { panel, renderDirective } = useDirectives(brain, meta?.directivesEnabled === true && !board?.boardSummaryOnly, onNavigate);
       const { list, id, turns, draft, busy, pending, error, expanded } = chat;
       const log = useRef(null);
       useEffect(() => {
@@ -259,7 +292,7 @@
       }, [turns, pending]);
       const locked = !!busy;
       const newButton = h('button', { type:'button', className:'bb-btn bb-brain-new', disabled:locked, onClick:start }, '＋ 新建问答');
-      return h('div', { className:'bb-brain' },
+      return h('div', { className:'bb-brain' + (panel ? ' bb-with-directives' : '') },
         h('div', { className:'bb-brain-mobile' },
           h('button', { type:'button', className:'bb-btn', 'aria-expanded':expanded, onClick:toggle },
             expanded ? '收起问答' : '最近问答', h(Icon, { name:'chevronRight', size:14 })), newButton),
@@ -278,9 +311,10 @@
           h('div', { className:'bb-brain-sockets' },
             h('strong', null, h(Icon, { name:'plug', size:14 }), '已挂载大脑插座'),
             h('div', null, (meta.departments || []).map(brainDepartment).join('、') || '暂无部门',
-              h('span', null, (meta.tools || []).length, ' 个只读工具')))),
+              h('span', null, (meta.tools || []).length, panel ? ' 个工具' : ' 个只读工具')))),
         h('section', { className:'bb-brain-main', 'aria-label':'AI 公司大脑' },
-          h('header', null, h('strong', null, 'AI 公司大脑'), h('span', { className:'bb-brain-note' }, '经营问答 · 只读查询')),
+          h('header', null, h('strong', null, 'AI 公司大脑'), h('span', { className:'bb-brain-note' },
+            panel ? '经营问答 · 交办需确认下发' : '经营问答 · 只读查询')),
           h('div', { className:'bb-brain-prompts' },
             ...(meta.quickPrompts || []).map(prompt => h('button', { key:prompt, type:'button', disabled:locked,
               className:'bb-btn', onClick:() => send(prompt) }, prompt))),
@@ -304,5 +338,5 @@
                 send(draft);
               } }),
             h('button', { type:'submit', className:'bb-btn', disabled:locked || !draft.trim() },
-              pending ? '发送中…' : '发送'))));
+              pending ? '发送中…' : '发送'))), panel);
     }

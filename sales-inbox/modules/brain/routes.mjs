@@ -1,10 +1,13 @@
 import { reply } from '../../core/http.mjs';
 import { RequestError } from '../../core/request-error.mjs';
-import { invalid, jsonBody, wrongMethod } from '../mobile-api/shared.mjs';
+import { invalid, jsonBody, parameters, wrongMethod } from '../mobile-api/shared.mjs';
 import { resolveBossBrainActor } from './auth.mjs';
+import { bossDirectivesEnabled } from './policy.mjs';
+import { label } from './tools/sales-roster.mjs';
+import { eligibleAssignees } from '../directives/adapters/sales.mjs';
 import { bossCohortEnabled } from '../merge/auto-filing-policy.mjs';
 import { createBrainOrchestrator } from './orchestrator.mjs';
-import { BOSS_BRAIN_BODY_LIMIT, bossMethods, brainRoot, isBossDirectivesPath, isJson } from './contract.mjs';
+import { BOSS_BRAIN_BODY_LIMIT, bossMethods, brainRoot, directivesRoot, isBossDirectivesPath, isJson } from './contract.mjs';
 
 export { BOSS_BRAIN_BODY_LIMIT, isBossBrainPath, isBossDirectivesPath, isBossBusinessApiPath } from './contract.mjs';
 
@@ -56,9 +59,12 @@ function chatInput(body) {
 }
 
 export function createBossBusinessApi(deps, env) {
-  // A conversation can contain 4A figures. Losing that grant must also
-  // invalidate saved answers, model context and idempotent replays.
-  const authDeps = { ...deps, historyScope:id => bossCohortEnabled(env, id) };
+  // Saved replies may contain cohort figures, drafts and receipts. Scope
+  // their history and idempotent replays to the same grants as the tools.
+  const authDeps = { ...deps, historyScope:id => {
+    const cohort = bossCohortEnabled(env, id);
+    return bossDirectivesEnabled(env, id) ? { cohort, directives:true } : cohort;
+  } };
   const chat = createBrainOrchestrator(deps);
   const list = brainRoot + '/conversations';
   return async request => {
@@ -71,14 +77,32 @@ export function createBossBusinessApi(deps, env) {
       const directives = isBossDirectivesPath(path);
       const actor = await resolveBossBrainActor({ request, deps:authDeps, env, requireSwitch:directives ? 'directives' : 'brain' });
       const body = await validateBody(request);
-      if (!directives && url.search) throw invalid();
+      if (url.search && path !== directivesRoot) throw invalid();
       const modelConfigured = path === brainRoot + '/meta' && deps.hasModel();
       const current = await actor.reverify();
-      if (directives) return respond(503, { code:'UPSTREAM_UNAVAILABLE', error:'指令服务正在接入中' });
-      if (path === brainRoot + '/meta') return respond(200, {
-        schemaVersion:1, enabled:true, contextId:current.contextId, scopeLevel:actor.scopeLevel, modelConfigured,
-        ...deps.brainTools.listPublicMeta(current), quickPrompts:['今天的销售情况如何？', '哪些新客需要核实跟进情况？'],
-      });
+      if (directives) {
+        const bus = deps.directiveBus;
+        const [id, action] = path.slice(directivesRoot.length + 1).split('/');
+        const result = path === directivesRoot
+          ? bus.listForBoss(current, parameters(url.searchParams, ['status','id','department','assigneePersonId']))
+          : id === 'draft' ? bus.createDraft(current, body)
+          : action === 'confirm' ? bus.confirmDraft(current, id, body)
+          : action === 'cancel' ? bus.cancelByBoss(current, id, body)
+          : bus.editDraft(current, id, body);
+        await current.reverify();
+        return respond(200, result);
+      }
+      if (path === brainRoot + '/meta') {
+        const directivesEnabled = bossDirectivesEnabled(env, current.personId);
+        const assignees = directivesEnabled ? eligibleAssignees(deps.accounts, current.tenantKey)
+          .map(p => ({ personId:p.id, name:label(p.name) || null })) : undefined;
+        return respond(200, {
+          schemaVersion:1, enabled:true, contextId:current.contextId, scopeLevel:actor.scopeLevel, modelConfigured,
+          directivesEnabled, assignees,
+          ...deps.brainTools.listPublicMeta(current), quickPrompts:['今天的销售情况如何？', '哪些新客需要核实跟进情况？',
+            ...(directivesEnabled ? ['我安排的交办谁完成了？'] : [])],
+        });
+      }
       if (path === brainRoot + '/chat') return respond(200, await chat(current, chatInput(body), request));
       const id = path.slice(list.length + 1);
       if (request.method === 'DELETE') {

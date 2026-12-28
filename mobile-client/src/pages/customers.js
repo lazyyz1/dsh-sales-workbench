@@ -3,6 +3,7 @@ import { customerPlanLabels, bucketLabels, bucketReasons, createCustomerList, ex
 import { avatarInitial, avatarTone, compactDate, gradeBadge, statusBadge } from '../customer-presentation.js';
 import { actionButton, actionLink, bossBottomDock, choiceSelect, element, emptyState, iconSvg, readOnlyBanner, toast } from '../ui.js';
 import { customerEditor } from './customer-forms.js';
+import { directiveEntry } from './directives.js';
 import { followupKinds } from '../followups.js';
 import { followupQueue } from './followup-queue.js';
 import { authStart, homePath, returnPath } from '../router.js';
@@ -368,6 +369,7 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
     if (heading) headBar.append(heading);
     headBar.append(coachEntry);
     main.prepend(headBar);
+    if (!bossViewer && active) directiveEntry({ headBar, active, currentToken, request, signal });
     if (active?.sessionKind === 'sales_feishu') main.append(receptionPrompt({ active, request, currentToken, signal }));
     searchRow.append(panel);
     const controls = element('section', undefined, 'list-controls');

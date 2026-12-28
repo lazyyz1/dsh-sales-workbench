@@ -69,6 +69,24 @@
 
 `url` 必须位于工作台公开 origin 的 `/sales/m` 或其子路径。保留原始查询串的顺序和转义。签名返回的 `timestamp` 以秒为单位，两种签名共用 `timestamp` 和 `nonceStr`。服务端从会话的已核验绑定确定企业、从工作台配置确定应用，获取票据前和返回结果前复核授权。调用者不传 `corpId` 或 `agentId`。无效地址返回 `INVALID_ARGUMENT`，会话错误沿用手机会话码，验权期间撤权返回 `FORBIDDEN`，企微失败返回 `WECOM_UPSTREAM_ERROR`，公开地址缺失返回 `WECOM_UNCONFIGURED`。
 
+## 上级交办
+
+M2-2 本地候选在电脑端和手机客户首页静默查询本人交办。404 隐藏入口。投影增加脱敏的下发人 `issuerName`、执行人 `assigneeName`，缺失或已删除返回 null。电脑请求通过 `X-Sales-Employee-ID` 额外核对当前员工。内部核查或全面勿扰只允许内部办理。只有待处理的客户跟进且有匹配的 `actionLinks.customer` 才可打开原客户详情。
+
+电脑使用 `/?directive=<id>` 或 `/sales/team?directive=<id>`，经登录和外壳转到销售工作区。H5 使用 `/sales/m/#directives` 或 `/sales/m/#directives/<id>`。直达仅接受单个符合 `^DIR-[0-9a-f]{24}$` 的编号，不附带客户资料或票据。打开后按当前会话重新获取本人列表，只定位其中的匹配项。接收或完成后重新拉取，办理回执不写浏览器存储。
+
+M2-1 本地候选，默认关闭。销售侧仅检查[交办总开关](boss-brain-api.md#认证与传输)，老板名单仅限制发起端。三条接口均须同租户、在职、当前任期的一线销售会话。办公入口使用唯一父 Cookie 和匹配的电脑 Bearer（sales_pc 或电脑派生的 sales_wecom），手机 H5 用 sales_wecom 或合格的 sales_feishu Bearer。拒绝 boss_feishu。办公入口直连 Core，不使用 Harness 宽限缓存。写入核验原始 Origin，JSON 上限 16 KiB。响应使用 `private, no-store` 和 `nosniff`。
+
+| 接口 | 输入 | 成功响应 |
+| --- | --- | --- |
+| `GET /sales/m-api/directives` | 可选单值 `id`、`status`，无正文 | 200，`{items}`，仅本人已确认交办，按更新时间倒序 |
+| `POST /sales/m-api/directives/:id/accept` | `{expectedVersion, idempotencyKey}` | 200，`{directive}`，dispatched → accepted |
+| `POST /sales/m-api/directives/:id/complete` | `{expectedVersion, idempotencyKey, receiptText}` | 200，`{directive}`，dispatched 或 accepted → completed，允许直接完成 |
+
+- 交办编号为 `DIR-` 加 24 位小写十六进制。字段和幂等规则见[交办写入与状态](boss-brain-api.md#交办写入与状态)，销售不返回老板对话编号。领取和完成不接受查询参数。回执去除首尾空白后须为 5–500 字，否则返回 400 `DIRECTIVE_RECEIPT_REQUIRED`。
+- 销售只能看到本人 `confirmed_at IS NOT NULL` 的 dispatched、accepted、completed、cancelled 记录。未确认草稿即使已取消也不可见。客户删除、转交、退出跟进池和执行人离职或撤权会取消未完成交办，全面勿扰会取消对客跟进。不得自动改派。关联客户已不可办理时不返回其敏感内容。内部核查不提供对客链接，不增加有效沟通或电话统计。
+- 找不到或不属于本人返回 404 `DIRECTIVE_NOT_FOUND`。版本过期、状态不允许、同键异参分别返回 409 `DIRECTIVE_VERSION_CONFLICT`、`DIRECTIVE_INVALID_STATE`、`IDEMPOTENCY_CONFLICT`。执行人或客户失效、禁联和渠道不符分别为 `DIRECTIVE_ASSIGNEE_INVALID`、`DIRECTIVE_CONTEXT_INVALID`、`DIRECTIVE_DND_BLOCKS_FOLLOWUP` 和 `DIRECTIVE_CHANNEL_BLOCKED`。刷新时重新取数，勿沿用旧名单。
+
 ## 企微工作号限加登记（V4 第二阶段）
 
 `GET /sales/m-api/wecom-accounts` 的在用已核验账号返回 `canEditRestriction`。通讯录已返回有效名称时可附 `previousNames`（曾用名数组）和 `lastSyncedAt`（最近一次姓名同步时间）。有登记时附带 `restriction`，包含版本、状态、期限、更新时间、展示文案、限加期间是否观察到新增好友和当前有效提醒。无登记时初始版本为 0。提醒仅在工作台内展示，键由企业、工作号、期限版本、提醒类型组成。

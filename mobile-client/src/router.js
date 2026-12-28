@@ -2,7 +2,11 @@ export const homePath = '/sales/m/';
 const routerBase = 'https://mobile.invalid';
 
 export function parseRoute(path) {
-  const { pathname } = new URL(path, routerBase);
+  const { pathname, hash } = new URL(path, routerBase);
+  if (hash.startsWith('#directives')) {
+    return /^(?:\/sales\/m\/?(?:\?[^#]*)?)?#directives(?:\/DIR-[0-9a-f]{24})?$/.test(path)
+      ? 'directives' : 'missing';
+  }
   if (/^\/sales\/m\/c\/[A-Za-z0-9_.-]{1,128}$/.test(pathname)) return 'customer';
   if (/^\/sales\/m\/c\/[A-Za-z0-9_.-]{1,128}\/handoff$/.test(pathname)) return 'handoff';
   if (/^\/sales\/m\/c\/[A-Za-z0-9_.-]{1,128}\/coach$/.test(pathname)) return 'coach';
@@ -23,6 +27,7 @@ export function parseRoute(path) {
 export function returnPath(value) {
   if (typeof value !== 'string' || /[\\\u0000-\u001f]/.test(value) || !/^\/sales\/m(?:\/|[?#]|$)/.test(value)) return homePath;
   const url = new URL(value, routerBase);
+  if (url.hash.startsWith('#directives')) return parseRoute(value) === 'directives' ? homePath + url.hash : homePath;
   if (url.pathname === '/sales/m') url.pathname = homePath;
   if (!url.pathname.startsWith(homePath) || ['login', 'bind'].includes(parseRoute(url.pathname))) return homePath;
   // 一次性凭据只用于本次认证，不带入下一轮登录地址。

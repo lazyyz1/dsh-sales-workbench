@@ -12,7 +12,14 @@ const recordingRoutes = new Map([
 ]);
 
 
+export function directiveParam(params) {
+  const values = params.getAll('directive');
+  return values.length === 1 && /^DIR-[0-9a-f]{24}$/.test(values[0]) ? values[0] : null;
+}
+
 export function salesWorkbenchPath(searchParams) {
+  const directive = directiveParam(searchParams);
+  if (directive) return '/?sales-entry=workbench&directive=' + directive;
   const setup = searchParams.get('setup') === '1' || searchParams.get('sales-entry') === 'setup';
   const params = new URLSearchParams({ 'sales-entry': setup ? 'setup' : 'workbench' });
   for (const key of ['customer', 'quality', 'bind']) {

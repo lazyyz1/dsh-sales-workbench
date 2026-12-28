@@ -1,3 +1,4 @@
+import { ensureDirectiveSchema } from '../modules/directives/schema.mjs';
 import { ensureBrainSchema } from '../modules/brain/schema.mjs';
 import { ensureDispositionSchema } from '../modules/disposition/schema.mjs';
 import { ensureTacticSchema } from '../modules/tactics/schema.mjs';
@@ -47,6 +48,7 @@ export function ensureSchema(db) {
   CREATE INDEX IF NOT EXISTS view_audit_time ON customer_view_audit(at);`);
   ensurePeopleSchema(db);
   ensureBrainSchema(db);
+  ensureDirectiveSchema(db);
   ensureDispositionSchema(db);
   ensurePrivateReviewSchema(db);
   ensureTacticSchema(db);

@@ -2,10 +2,7 @@ import { createHash } from 'node:crypto';
 import { resolveDrilldown } from '../../../../boss-board/drilldowns.mjs';
 import { crmBusinessDate, dateInTimezone } from '../../../business-clock.mjs';
 import { isManualCustomer } from '../../../customer-keys.mjs';
-import { contactType } from '../../../customer-fact-materials.mjs';
-import { contactPolicy } from '../../../customer-ai-context.mjs';
 import { followupPool } from '../../../followup-pool.mjs';
-import { planPermission } from '../../../plan-contact.mjs';
 import { purchaseProjection } from '../../../purchase-grading.mjs';
 import { crmStages, sabcGrades, sabcGradeView } from '../../crm-v2/legacy-mapping.mjs';
 import { actionBucket } from '../../crm-v2/view.mjs';
@@ -16,6 +13,7 @@ import { organization } from '../../mobile-api/followup-plan-profile.mjs';
 import { correctedOrganizations } from '../../mobile-api/plan-profile-edit.mjs';
 import { forbidden } from '../../read-tools/scope.mjs';
 import { companyCohortStates } from '../../read-tools/tools/cohort.mjs';
+import { contactRestrictions } from '../../shared/contact-restrictions.mjs';
 import { label, queryRule } from './sales-roster.mjs';
 
 export const salesCustomersSearch = {
@@ -69,14 +67,7 @@ function restrictionsFor(db, leads, today) {
   for (const row of rows) byId.set(row.key, { automatic:{ grade:row.grade }, purchases:{ items:JSON.parse(row.items) } });
   return lead => {
     const rating = purchaseProjection(lead, byId.get(lead.id), { today });
-    const policy = contactPolicy(lead.contactRestriction);
-    const formal = contactType(lead.contactRestriction);
-    const blocked = plan => planPermission(lead, rating, { ...plan, day:today }).code;
-    const fullDnd = lead.contactRestricted === true || policy.stopped || formal === 'stop' ||
-      blocked({ kind:'check', actionType:'internal_verify' }) === 'CONTACT_RESTRICTED';
-    const contactRestricted = fullDnd || policy.calls || formal === 'textOnly' || Boolean(blocked({ kind:'call', channel:'phone' }) ||
-      blocked({ kind:'message', channel:'wecom_text' }));
-    return { contactRestricted, fullDnd };
+    return contactRestrictions(lead, rating, today);
   };
 }
 

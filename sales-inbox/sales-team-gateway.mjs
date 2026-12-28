@@ -7,7 +7,7 @@ import { gzipSync } from 'node:zlib';
 import { Readable, Transform } from 'node:stream';
 import { finished, pipeline } from 'node:stream/promises';
 import { clientSignal, uploadStream } from './node-http.mjs';
-import { BOSS_BRAIN_AUTH_HEADER, BOSS_BRAIN_BODY_LIMIT, BRAIN_CONTEXT_HEADER, bossMethods, isDirectCorePath, isJson } from './modules/brain/contract.mjs';
+import { BOSS_BRAIN_AUTH_HEADER, BOSS_BRAIN_BODY_LIMIT, BRAIN_CONTEXT_HEADER, bossMethods, isBossBusinessApiPath, isSalesDirectivesPath, isDirectCorePath, isJson } from './modules/brain/contract.mjs';
 import { employeeCookie } from './modules/brain/auth.mjs';
 import { recordingPath, recordingUploadPath, recordingMediaPath, maxRecordingBytes } from './recording-media.mjs';
 import { asrSourcePath } from './doubao-asr.mjs';
@@ -426,7 +426,7 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       if (isWecomReturn && callbackOrigin && url.origin !== callbackOrigin) return reply(res, 404, '找不到此地址');
       const ip = clientIp(req, config);
       if (config.reverseProxy && !ip) return reply(res, 403, '反向代理身份或客户端地址无效');
-      if (isDirectCorePath(url.pathname))
+      if (isBossBusinessApiPath(url.pathname))
         return await forwardBossBusiness(req, res, { origin:config.origin.origin, upstream, fetchImpl, peer:ip });
       if (req.method !== 'GET' && ['/api/boss-board/v1/board','/api/boss-board/v1/departments'].includes(url.pathname))
         return reply(res, 405, '看板只支持读取', 'METHOD_NOT_ALLOWED');
@@ -474,6 +474,14 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
         (typeof allowFeishuCallback === 'function' ? allowFeishuCallback() : allowFeishuCallback);
       const spa = mobilePage(url.pathname) && ['GET', 'HEAD'].includes(req.method);
       const teamHistory = url.pathname === TEAM_COHORT_HISTORY_PATH;
+      const directives = isSalesDirectivesPath(url.pathname);
+      if (directives && ((req.method !== 'GET' && req.headersDistinct.origin?.length !== 1) ||
+          req.headers['sec-fetch-site']?.split(',').some(s => s.trim().toLowerCase() === 'cross-site')))
+        return reply(res,403,'请在当前工作台内操作','FORBIDDEN_SCOPE');
+      if (directives && req.method === 'GET' && (Number(req.headers['content-length']) || req.headers['transfer-encoding']))
+        return reply(res,400,'此查询不接收请求体','INVALID_ARGUMENT');
+      if (directives && req.method === 'POST' && !isJson(req.headers['content-type']))
+        return reply(res,415,'提交格式有误','UNSUPPORTED_MEDIA_TYPE');
       const readTools = isReadToolsPath(url.pathname);
       if (readTools) {
         const invalid = readToolRequestError(req, url);
@@ -524,7 +532,7 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
         if (req.headers['if-none-match']) requestHeaders.set('if-none-match', req.headers['if-none-match']);
       }
       const browserCookies = (req.headers.cookie || '').split(';').map(value => value.trim());
-      if (readTools && browserCookies.filter(value => value.startsWith('sales_workbench=')).length > 1)
+      if ((readTools || directives) && browserCookies.filter(value => /^sales_workbench\s*(?:=|$)/.test(value)).length > 1)
         return reply(res,403,'请使用唯一的电脑登录会话','FORBIDDEN_SCOPE');
       const sessions = browserCookies.filter(value => /^(sales_workbench|sales_feishu_flow)=[A-Za-z0-9_-]{32}$/.test(value) ||
           oauthProvider && /^sales_mobile_oauth=[A-Za-z0-9_-]{1,256}$/.test(value) ||
@@ -577,7 +585,7 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
         requestHeaders.set('content-type', url.pathname === '/sales/team-api/pc-mobile-session'
           ? req.headers['content-type'] : 'application/json');
         requestHeaders.set('origin', upstream);
-        const limit = readTools ? READ_TOOL_BODY_LIMIT
+        const limit = directives ? BOSS_BRAIN_BODY_LIMIT : readTools ? READ_TOOL_BODY_LIMIT
           : coach ? DEFAULT_LIMITS.coachJsonMaxBytes
           : mobileRoute?.path === accountsPath ? wecomAccountsRouteSpec.bodyLimit
           : mobileRoute?.path === MOBILE_API_PREFIX + '/customers/:id/speaker-review' ? DEFAULT_LIMITS.speakerReviewMaxBytes

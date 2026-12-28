@@ -1,5 +1,6 @@
 import { bossBoardPath, bossSalesPath } from '../platform/boss-board.mjs';
 import { disabledCollectorPaths } from './disabled-collector.mjs';
+import { salesDirectivesSpec } from '../modules/directives/sales-routes.mjs';
 import { mobileAuthRouteSpecs } from '../modules/auth/mobile-auth-routes.mjs';
 import { mobileBoard, mobileRadar } from '../modules/mobile-api/boss-radar.mjs';
 import { mobileCustomersRouteSpec, mobileRecordingUploadSpec } from '../modules/mobile-api/customers-routes.mjs';
@@ -45,6 +46,7 @@ export const routeSpecs = [
   local('/api/lead', 'worker'),
   local('/team', 'team'),
   ...mobileAuthRouteSpecs,
+  salesDirectivesSpec,
   mobileBoard, mobileRadar,
   ...wecomRouteSpecs,
   ...evidenceRouteSpecs,

@@ -9,7 +9,10 @@ const under = (path, root) => path === root || path?.startsWith(root + '/') === 
 export const isBossBrainPath = path => under(path, brainRoot);
 export const isBossDirectivesPath = path => under(path, directivesRoot);
 export const isBossBusinessApiPath = path => isBossBrainPath(path) || isBossDirectivesPath(path);
-export const isDirectCorePath = path => isBossBusinessApiPath(path) || under(path, '/sales/m-api/directives');
+export const salesDirectivesRoot = '/sales/m-api/directives';
+export const isSalesDirectivesPath = path => under(path, salesDirectivesRoot);
+// Both bypass Harness. Only the boss namespace uses the dedicated Cookie proxy.
+export const isDirectCorePath = path => isBossBusinessApiPath(path) || isSalesDirectivesPath(path);
 
 export function conflictsWithProxyToken(token, env, ...otherTokens) {
   return Boolean(token && [...otherTokens, env.DSH_SALES_CORE_PROXY_TOKEN, env.DSH_SALES_ASR_BRIDGE_TOKEN,

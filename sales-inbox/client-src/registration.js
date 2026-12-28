@@ -11,6 +11,8 @@
         const hashQuery = qIndex >= 0 ? new URLSearchParams(raw.slice(qIndex + 1)) : new URLSearchParams();
         const searchQuery = new URLSearchParams(window.location.search);
         const params = new URLSearchParams({ desktop: '1' });
+        const directive = salesDirectiveParam(searchQuery);
+        if (directive) return '/sales/team?desktop=1&directive=' + directive;
         if (searchQuery.get('sales-entry') === 'setup') params.set('setup', '1');
         for (const key of ['customer', 'quality', 'bind', 'setup']) {
           const value = hashQuery.get(key) || searchQuery.get(key);
@@ -283,7 +285,7 @@
           }
           if (baseHash === '#sales-mine' || baseHash === '#sales-workspace' ||
               reportHashes.includes(baseHash) && baseHash !== '#sales-boss-board' ||
-              params.has('sales-entry') || params.has('quality') || params.has('customer')) navigate(mine);
+              salesDirectiveParam(params) || params.has('sales-entry') || params.has('quality') || params.has('customer')) navigate(mine);
         };
 
         ctx.slots.inject('main', () => {
