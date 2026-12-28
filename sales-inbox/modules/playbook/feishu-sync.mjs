@@ -230,13 +230,19 @@ function parseCard(doc, entry, t) {
     pitfall_codes_json: JSON.stringify(codes) };
 }
 
-// Ignore Feishu's empty style defaults. Retain non-default styling and run
-// boundaries so a style-only edit is still a competing human edit.
+// Ignore Feishu's empty style defaults (`align: 1` is default left alignment).
+// Retain non-default styling and run boundaries so a style-only edit is still
+// a competing human edit.
 function styleOf(block) {
   const text = block.text;
-  const styles = style => Object.entries(style ?? {}).filter(([, v]) => !!v).sort(([a], [b]) => a.localeCompare(b));
-  const runs = text?.elements?.map(el => [el.text_run?.content, styles(el.text_run?.text_element_style)]) ?? [];
-  return [styles(text?.style), runs.some(([, style]) => style.length) ? runs : []];
+  const blockStyles = style => Object.entries(style ?? {})
+    .filter(([k, v]) => !!v && !(k === 'align' && v === 1))
+    .sort(([a], [b]) => a.localeCompare(b));
+  const runStyles = style => Object.entries(style ?? {})
+    .filter(([, v]) => !!v)
+    .sort(([a], [b]) => a.localeCompare(b));
+  const runs = text?.elements?.map(el => [el.text_run?.content, runStyles(el.text_run?.text_element_style)]) ?? [];
+  return [blockStyles(text?.style), runs.some(([, style]) => style.length) ? runs : []];
 }
 const textHash = lines => hash(lines.map(s => [s, [[], []]]));
 const targetHash = (doc, ids) => hash(ids.map(id => {

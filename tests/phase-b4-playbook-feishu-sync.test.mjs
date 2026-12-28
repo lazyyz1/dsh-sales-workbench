@@ -42,6 +42,12 @@ test('B44 原始分页先拒缺根、重号、引用缺失/重复、孤块、父
   ]) await assert.rejects(reader(blocks).readVerifiedDoc('doc'), e =>
     e instanceof PlaybookDocTreeError && e.syncStatus === 'format_review_needed' && !!e.code && !!e.reason);
   assert.equal(verifyDocBlocks('doc', deep(32)).maxDepthReached, 32);
+  // Real Feishu brand-new empty docx omits `children` on the page root block.
+  const emptyFeishuPage = [{ block_id: 'doc', block_type: 1, page: { elements: [{ text_run: { content: '00_总览' } }], style: { align: 1 } }, parent_id: '' }];
+  const emptyVerified = verifyDocBlocks('doc', emptyFeishuPage);
+  assert.equal(emptyVerified.ok, true);
+  assert.deepEqual(emptyVerified.rootChildren, []);
+  assert.equal(verifyDocBlocks('doc', [...emptyFeishuPage, text('a')]).ok, false);
   const long = deep(12000);
   long.at(-1).children.push('0');
   assert.equal(verifyDocBlocks('doc', long, { maxDepth: 15000, maxBlocks: 15000 }).ok, false);
@@ -382,17 +388,25 @@ function localEdit(f) {
 }
 
 test('B46 本地待推仅在远端正文与样式未动时推进，B/C 并存立即冻结', async t => {
-  for (const mode of ['clean','edited','style']) {
+  for (const mode of ['clean','default-align','edited','align-change','style']) {
     const f = await published(t);
     localEdit(f);
+    if (mode === 'default-align') {
+      f.remote().blocks[3].text.style = { align: 1, folded: false };
+      f.remote().blocks[3].text.elements[0].text_run.text_element_style = { bold: false, italic: false };
+    }
     if (mode === 'edited') f.edit('人工新版');
+    if (mode === 'align-change') {
+      f.remote().blocks[3].text.style = { align: 2, folded: false };
+      f.remote().revision++;
+    }
     if (mode === 'style') {
       f.remote().blocks[3].text.style = { bold: true };
       f.remote().revision++;
     }
     const result = await f.pull();
     assert.equal(f.template().title, '本地新版');
-    if (mode === 'clean') {
+    if (mode === 'clean' || mode === 'default-align') {
       assert.equal(result.ok, true);
       assert.equal((await f.push()).ok, true);
       assert.equal(f.template().remote_content_version, 2);

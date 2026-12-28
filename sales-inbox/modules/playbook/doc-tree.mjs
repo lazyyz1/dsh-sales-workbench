@@ -38,7 +38,11 @@ export function verifyDocBlocks(documentId, blocks, { maxDepth = 32, maxBlocks =
     byId.set(id, block);
   }
   const root = byId.get(documentId);
-  if (!root || !Array.isArray(root.children) || (root.parent_id != null && root.parent_id !== ''))
+  // Real Feishu docx omits `children` on a newly created empty page root block.
+  const emptyPageRoot = blocks.length === 1 && root?.block_type === 1 &&
+    root.page != null && typeof root.page === 'object' && root.children === undefined;
+  const rootChildren = emptyPageRoot ? [] : root?.children;
+  if (!root || !Array.isArray(rootChildren) || (root.parent_id != null && root.parent_id !== ''))
     return fail('INVALID_ROOT', '根块或根级顺序无效');
 
   // Check every edge, including disconnected components and excluded containers.
@@ -77,6 +81,6 @@ export function verifyDocBlocks(documentId, blocks, { maxDepth = 32, maxBlocks =
     orderedBlocks.push(block);
     if (!skip) prunedBlocks.push(block);
   }
-  return { ok: true, treeVerified: true, rootChildren: root.children, byId, allBlocksById: byId,
+  return { ok: true, treeVerified: true, rootChildren, byId, allBlocksById: byId,
     orderedBlocks, prunedBlocks, maxDepthReached };
 }
