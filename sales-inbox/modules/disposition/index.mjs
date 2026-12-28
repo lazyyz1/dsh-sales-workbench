@@ -51,10 +51,12 @@ function projection(row) {
     markedAt: row.marked_at, markedBy: row.marked_by, version: row.version };
 }
 
+const hasDispositionTable = db => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='sales_customer_dispositions'").get());
+
 // 列表只对已获准且有处置记录的客户批量核实周期，不逐户查询进线表。
 export function waivedDispositions(db, tenant, leads) {
   const result = new Map();
-  if (!leads.length) return result;
+  if (!leads.length || !hasDispositionTable(db)) return result;
   const rows = db.prepare(`SELECT * FROM sales_customer_dispositions WHERE tenant_key=? AND status='waived'
     AND (corp_id,customer_id) IN (SELECT value->>0,value->>1 FROM json_each(?))`).all(tenant, pairs(leads));
   if (!rows.length) return result;
@@ -71,6 +73,7 @@ export function waivedDispositions(db, tenant, leads) {
 }
 
 function currentRow(db, key) {
+  if (!hasDispositionTable(db)) return null;
   return db.prepare(`SELECT * FROM sales_customer_dispositions WHERE tenant_key=? AND corp_id=? AND customer_id=?
     AND acquisition_ref=? AND owner_relation_version=?`).get(...key);
 }
