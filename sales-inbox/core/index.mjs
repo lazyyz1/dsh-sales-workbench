@@ -18,6 +18,7 @@ import { createFeishuCardEvents } from '../store/feishu-card-events.mjs';
 import { initializeWorkbench, WorkbenchStorageError } from '../store/index.mjs';
 import { createCrmV2WriteHook } from '../modules/crm-v2/sync.mjs';
 import { applyAutoStage, deriveAutoStage, stageEvidenceSignature } from '../modules/crm-v2/auto-stage.mjs';
+import { extractStageSignals } from '../modules/crm-v2/stage-signals.mjs';
 import { appointmentStatus } from '../appointment-review.mjs';
 import { currentGradeAnchor } from '../modules/mobile-api/grade-evidence.mjs';
 import { createCrmV2Migration } from '../modules/crm-v2/migrate.mjs';
@@ -461,6 +462,14 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     return stageEvidenceSignature(lead, analysisMessages(lead), readMaterials(lead));
   }
   function confirmedAppointment(lead) {
+    const planAppointment = Boolean(lead?.wecom?.corpId && storage.read(db =>
+      extractStageSignals(db, {
+        tenantKey: lead.tenantKey ?? companyIdentity()?.tenantKey,
+        corpId: lead.wecom.corpId,
+        lead,
+        now: now(),
+      }).hasConfirmedAppointment));
+    if (planAppointment) return true;
     const saved = appointmentReviews.load();
     const keys = Object.keys(saved).filter(key => key.endsWith('|' + lead.id));
     if (!keys.length) return false;
