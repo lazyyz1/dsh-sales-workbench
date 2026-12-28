@@ -84,6 +84,19 @@ export function hasGradeEvidence(db, scope) {
   return Boolean(screenshot(db, scope) || recording(db, scope));
 }
 
+// 重读人工定级时只认审计里原来的消息或转写段及版本，不能用同户另一条发言补位。
+export function currentGradeAnchor(db, scope, saved) {
+  if (!saved?.evidenceId || !scope.tenantId || !scope.corpId) return false;
+  const input = { source:saved.source, evidenceId:saved.evidenceId, transcriptVersion:saved.version };
+  try {
+    const live = saved.source === 'screenshot' ? screenshot(db, scope, input) : recording(db, scope, input);
+    return Boolean(live && live.version === saved.version && live.length >= saved.start + saved.length);
+  } catch (error) {
+    if (error instanceof RequestError) return false;
+    throw error;
+  }
+}
+
 // 在验权和版本检查之后、同一写事务里执行。显式引用错误时绝不回退到其他证据。
 export function gradeAnchor(db, scope, grade, input) {
   if (input !== undefined) {

@@ -37,7 +37,7 @@ export function createAnalysisProjections({ folder, customerFacts, readMessages,
   return { dossiers, gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews };
 }
 
-export function createAnalysisServices({ folder, storage, logger = console, readMessages, readRecordings, chatWorkspace, getLead, dossierQueue,
+export function createAnalysisServices({ folder, storage, logger = console, readMessages, readRecordings, chatWorkspace, getLead, dossierQueue, reconcileAutoStage,
   fieldVersion, hasModel, profileModel, generateCustomerAnalysis,
   dossiers, originalCustomers, customerMaster, ai, now = Date.now, portraitAcceptance = false, enablePurchases = false,
   readProfile, quality, chatGrading, dateFor = businessDate, autoPublish = () => true }) {
@@ -47,6 +47,8 @@ export function createAnalysisServices({ folder, storage, logger = console, read
     commitFiles: dossierQueue.commitCustomerAnalysis, dateFor, fieldVersion, readProfile, quality, chatGrading,
     onPortraitCommitted(analysis) {
       if (analysis.kind !== 'portrait' || !analysis.unified) return;
+      // 合并分析在采纳评级之后才写入预约事实，提交后按最终事实再核对一次。
+      reconcileAutoStage?.(analysis.leadId, { triggerGrade:false });
       try {
         storeLead(storage, analysis.leadId, lead => {
           // 其他进程可能已提交新画像或换了负责人；只处理当前客户的最新画像。
@@ -69,6 +71,9 @@ export function createAnalysisServices({ folder, storage, logger = console, read
   });
   const tick = createCustomerAnalysisQueue({
     dossierQueue, loadLead: getLead, analysis: customerAnalysis, hasModel,
+    onAnalyzed(id) {
+      if (chatGrading?.records?.get(id)?.gradeQueued) reconcileAutoStage?.(id);
+    },
     retainEvidence: dossiers.retainEvidence,
     uploadCustomer: id => autoPublish() && originalCustomers() && isWeComCustomerId(id) ? customerMaster.upload(id) : undefined,
     coverage: dossiers.coverage, customerFacts: dossiers.customerFacts,

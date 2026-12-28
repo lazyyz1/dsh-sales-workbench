@@ -90,12 +90,13 @@ function compareKeys(a, b) {
 }
 
 export function createMobileCustomersRoutes({ sourceEnv, enqueuePrivateReview, cohortReview, gradeView, ratingFor, queueMaterial, storage, mobileAuth, customerFactsCompact, readProfile, regrade, dossiers, queueDossier, planModel, lastScreenshotAt = () => null, deals, checkPromises, now = Date.now,
+  currentEvidenceSignature, recomputeAutoStage, reconcileAutoStage,
   customerAccess = createCustomerAccess({ storage, now }), activeSalesMembers, recordingLinks, screenshotLinks, recordings, archiveState, archivedCustomers = () => new Set() }) {
   const handoffs = createHandoffs({ storage, deals, checkPromises, now });
   const cursors = createCursors(storage);
   const followups = createFollowupPlans({ storage, now, cursors, dossiers, planModel, queueDossier, ratingFor });
   const transcript = createFollowupTranscript({ storage, now, recordings });
-  const command = createCrmCommand({ storage, deals, now });
+  const command = createCrmCommand({ storage, deals, now, currentEvidenceSignature, recomputeAutoStage });
   // Project unconverted records for reads only. Authorization always uses the stored row.
   function forDisplay(lead, at) {
     if (lead.crmV2) return lead;
@@ -307,7 +308,7 @@ export function createMobileCustomersRoutes({ sourceEnv, enqueuePrivateReview, c
         if (projection.restriction === 'stop' || projection.restriction === 'wait')
           throw new RequestError(409,'请先核实客户联系许可',{code:'CONTACT_RESTRICTED'});
       }
-      if (mutation === '/quick-note') return recordQuickNote({ sourceEnv, enqueuePrivateReview, storage, queueDossier:queueMaterial ?? queueDossier, id, identity, body, now: now(), version: row.version, checkSchedule,
+      if (mutation === '/quick-note') return recordQuickNote({ sourceEnv, enqueuePrivateReview, storage, reconcileAutoStage, queueDossier:queueMaterial ?? queueDossier, id, identity, body, now: now(), version: row.version, checkSchedule,
         detail: updated => detailBody(updated, customerAccess.snapshot(identity).access(updated.body), identity) });
       if (suggestion && body.decision === 'accept' && body.signature && !row.body.crmV2?.aiPendingSuggestion &&
           row.body.crmV2?.audit?.some(entry => entry.source === 'command' && entry.decision === 'accept' &&
@@ -319,7 +320,10 @@ export function createMobileCustomersRoutes({ sourceEnv, enqueuePrivateReview, c
         const { decision, signature, wakeAt } = body;
         command.resolveSuggestion({ ...input, decision, signature, wakeAt });
       } else {
-        const { patch, tagGroups } = crmTagPatch(body, readProfile, row.body.crmV2?.tags ?? []);
+        const direct = Object.hasOwn(body,'stageMode') || Object.hasOwn(body,'gradeMode') || Object.hasOwn(body,'stage');
+        if (direct && Object.hasOwn(body,'patch')) throw invalid();
+        const { version, ...fields } = body;
+        const { patch, tagGroups } = crmTagPatch(direct ? {patch:fields} : body, readProfile, row.body.crmV2?.tags ?? []);
         if (typeof patch.dealId === 'string' && !patch.dealId.trim()) patch.dealId = null;
         const { gradeEvidence, ...changes } = patch;
         // The older CRM editor can also schedule outreach. Check it after ownership
@@ -331,6 +335,12 @@ export function createMobileCustomersRoutes({ sourceEnv, enqueuePrivateReview, c
           tenantId: actor.tenantId, corpId: row.body.wecom.corpId, customerId: id,
         }, changes.sabcGrade, gradeEvidence));
         command.apply({ ...input, patch: changes, tagGroups, gradeEvidence: evidence });
+        if (changes.gradeMode === 'auto' && row.body.crmV2.gradeSource === 'manual') {
+          const lead = storage.getCustomer(id).body;
+          regrade?.(lead, true);
+          reconcileAutoStage?.(id, { triggerGrade:false, inspect:true });
+          storage.afterCommit(() => reconcileAutoStage?.(id));
+        }
       }
       return storage.getCustomer(id);
     });

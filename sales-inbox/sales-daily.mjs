@@ -189,7 +189,7 @@ export function makeDailyReport(leads, people, at = new Date().toISOString(), re
 
 export function createSalesDaily({ storage, loadLeads, updateLead, transaction = work => work(), peopleFor: listPeople, dailyPeople = () => ({ accounts: new Map() }), gradeSuggestions, communicationReviews, readRecordings,
   projectCustomer = (lead, actor) => salesCustomerCard(lead, null, actor),
-  appointmentReviews, diagnosisReviews, customerMaster, dailyUpload, dossiers, queueDossier = () => {},
+  appointmentReviews, reconcileAutoStage, diagnosisReviews, customerMaster, dailyUpload, dossiers, queueDossier = () => {},
   includeLead = () => true, leadBusy = () => false, readDailyConfig = () => ({}),
   uploadConfigured = Boolean(dailyUpload), now = Date.now, reportUploadError, ai, funnelLedger, deals,
   readProfile, dateFor = value => dateInTimezone(value, readProfile?.().timezone), uploadTargetVersion, notifyDaily, gradeOf, gradeView,
@@ -1132,6 +1132,7 @@ export function createSalesDaily({ storage, loadLeads, updateLead, transaction =
           checkLead(loadLeads().find(item => item.id === lead.id), actor);
         } else {
           confirmReview(appointmentReviews, lead.id, actor, date, body);
+          reconcileAutoStage?.(lead.id, { triggerGrade:false });
         }
         return Response.json({ ok: true }, { headers: noCache });
       }
@@ -1158,6 +1159,8 @@ export function createSalesDaily({ storage, loadLeads, updateLead, transaction =
         if (!mayEditCustomer(checkLead(current, actor), actor)) throw new DailyError(403, '客户归属已更新');
         return mutate(current, body, owner, people, at);
       });
+      if (['follow','backfill','revoke-backfill'].includes(body.action))
+        reconcileAutoStage?.(saved.id, { triggerGrade:false, evidenceChanged:body.action !== 'revoke-backfill' });
       if (['follow','backfill'].includes(body.action) && dossiers?.customerFacts?.configured) dossiers.customerFacts.trigger(saved.id);
       else queueDossier(saved.id);
       return Response.json({ ok: true, lead: projectCustomer(saved, actor) }, { headers: noCache });

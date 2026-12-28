@@ -1,5 +1,6 @@
 import { crmBusinessDate, dateInTimezone } from '../../business-clock.mjs';
 import { isTopProspect } from './grade-review.mjs';
+import { stageDefaults, removedBasis } from './auto-stage.mjs';
 import { sabcGradeView, terminalTypes } from './legacy-mapping.mjs';
 
 export const bucketOrder = Object.freeze(['P0_URGENT', 'P1_OVERDUE', 'P1_DUE', 'P2_WAITING', 'P3_CLOSED']);
@@ -76,6 +77,10 @@ export function crmCardView(lead, facts, { now, lastScreenshotAt } = {}) {
   const bucket = actionBucket(crm, facts, { now, grade });
   return {
     id: lead.id, name: lead.name, ownerId: lead.owner?.id ?? null, stage: crm.stage,
+    stageSource: crm.stageSource || (crm.stage === 'won' ? 'deal' : crm.stage === 'lost' && lead.wecom?.removed ? 'system' :
+      ['sleeping','lost'].includes(crm.stage) ? 'manual' : 'auto'),
+    stageBasis: crm.stageBasis || (crm.stage === 'lost' && lead.wecom?.removed ? removedBasis : stageDefaults[crm.stage] || ''),
+    stageAutoUpdatedAt: crm.stageAutoUpdatedAt ?? null,
     terminalType: crm.terminalType ?? null, terminalReason: crm.terminalReason ?? '',
     wakeAt: crmBusinessDate(crm.wakeAt), nextFollowAt: crmBusinessDate(crm.nextFollowAt), nextStep: crm.nextStep ?? '',
     grade, ...(crm.gradeSuggestion && { gradeSuggestion: crm.gradeSuggestion }), tags: crm.tags ?? [],

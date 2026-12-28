@@ -20,7 +20,7 @@ import { handoffCustomer, transferCustomerBatch } from './customer-handoff.mjs';
 import { INTERNAL_TRANSFER_ADD_WAYS } from '../modules/intake-master/acquisition.mjs';
 import { createCustomerAccess } from '../modules/mobile-api/customer-access.mjs';
 
-export function createLeadServices({ storage, dossierConfig, dossierQueue, accounts, wecomLoginConfig, chatGrading,
+export function createLeadServices({ storage, dossierConfig, dossierQueue, accounts, wecomLoginConfig, chatGrading, reconcileAutoStage,
   chatWorkspace, lastScreenshotAt = () => null, autoGradeEnabled, gradeSuggestions, masterConfigured, originalCustomers, dossiers, customerMaster,
   callFeishu, wecomReportTable, readSyncConfig, readOnlyResponse, onIntake, companyIdentity,
   aiTableOnly = () => false, ensureAiRow, uploadNewCustomer = id => customerMaster.upload(id),
@@ -515,6 +515,7 @@ export function createLeadServices({ storage, dossierConfig, dossierQueue, accou
               return next;
             });
             if (body.action === 'follow') {
+              reconcileAutoStage?.(lead.id, { triggerGrade:false, evidenceChanged:true });
               if (dossiers?.customerFacts?.configured) dossiers.customerFacts.trigger(lead.id);
               else dossierQueue.queueDossier(lead.id);
             }

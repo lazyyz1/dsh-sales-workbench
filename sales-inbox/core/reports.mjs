@@ -183,7 +183,7 @@ export function createDailyGroupNotice({ storage, paused = () => false, readSync
 }
 
 export function createDailyService({ paused, tenantForDaily, load, updateLead, storage, peopleFor, dailyPeople, includeDailyLead, projectCustomer, readRecordings,
-  gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews, customerMaster, dailyUpload, dossiers,
+  gradeSuggestions, communicationReviews, appointmentReviews, reconcileAutoStage, diagnosisReviews, customerMaster, dailyUpload, dossiers,
   dossierQueue, leadBusy, readSyncConfig, uploadConfigured, ai, logger = console, now = Date.now,
   portraitAcceptance = false, readProfile, dateFor = businessDate, uploadTargetVersion, deals, notifyDaily, gradeOf, gradeView }) {
   const runState = storage.doc('daily-team-runs');
@@ -202,7 +202,7 @@ export function createDailyService({ paused, tenantForDaily, load, updateLead, s
     loadLeads: load, updateLead, transaction: storage.transaction, peopleFor, dailyPeople, includeLead: includeDailyLead,
     readRecordings,
     projectCustomer,
-    gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews,
+    gradeSuggestions, communicationReviews, appointmentReviews, reconcileAutoStage, diagnosisReviews,
     funnelLedger: createFunnelLedger({ storage, dateFor, ErrorType: DailyError }),
     customerMaster, dailyUpload, dossiers, queueDossier: portraitAcceptance ? undefined : dossierQueue.queueDossier,
     leadBusy,

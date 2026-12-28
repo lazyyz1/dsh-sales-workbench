@@ -6,6 +6,7 @@ import { dateInTimezone } from '../../business-clock.mjs';
 import { customerLifecycle, queueLabels } from '../../customer-lifecycle.mjs';
 import { activeStages, crmStages, legacyFieldsFor, legacyGradeEvent, lostReasons } from './legacy-mapping.mjs';
 import { appendAudit, latestDealState } from './sync.mjs';
+import { applyAutoStage, deriveAutoStage, stageDefaults, stageEvidenceSignature, stageNames } from './auto-stage.mjs';
 
 export class CrmCommandError extends Error {
   constructor(status, message, code) {
@@ -16,7 +17,7 @@ export class CrmCommandError extends Error {
 }
 
 const validDay = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value));
-const patchKeys = new Set(['stage', 'terminalReason', 'wakeAt', 'nextFollowAt', 'nextStep', 'sabcGrade', 'gradeReason', 'tags', 'dealId']);
+const patchKeys = new Set(['stage', 'stageMode', 'gradeMode', 'terminalReason', 'wakeAt', 'nextFollowAt', 'nextStep', 'sabcGrade', 'gradeReason', 'tags', 'dealId']);
 const manualLostReasons = Object.keys(lostReasons).filter(key => !['legacy_closed', 'pc_closed'].includes(key));
 const fail = (status, message, code) => { throw new CrmCommandError(status, message, code); };
 
@@ -49,6 +50,12 @@ export function nextCrmState(crm, patch, { today, at }) {
   for (const key of Object.keys(patch)) if (!patchKeys.has(key)) fail(400, '不支持修改的字段：' + key);
   const next = { ...crm };
   const has = key => Object.hasOwn(patch, key);
+  if (has('stageMode') && (patch.stageMode !== 'auto' || has('stage'))) fail(400, '自动阶段和手动阶段不能同时提交');
+  if (has('gradeMode') && (patch.gradeMode !== 'auto' || has('sabcGrade') || has('gradeReason'))) fail(400, '自动评级和手动评级不能同时提交');
+  if ((has('stageMode') || has('gradeMode')) && (crm.terminalType || !activeStages.includes(crm.stage) ||
+      has('stage') && !activeStages.includes(patch.stage))) fail(409, '请先重新激活客户');
+  if (has('gradeMode') && crm.gradeSource === 'manual') Object.assign(next, { gradeSource:null, sabcGrade:'pending', gradeReviewAt:null,
+    gradeSuggestion:null, gradeReturnReason:'', gradeDowngradeReason:'', autoDowngraded:false, gradeAutoResetAt:at });
 
   if (has('stage')) {
     if (!crmStages.includes(patch.stage)) fail(400, '阶段无效');
@@ -125,7 +132,8 @@ function applyLegacyFields(lead, next, changes, patch, actor, at) {
  * @param {object} deps.deals 同一工作台的成交服务（get / latestConfirmed）
  * @param {() => number} [deps.now]
  */
-export function createCrmCommand({ storage, deals, now = Date.now }) {
+export function createCrmCommand({ storage, deals, now = Date.now, currentEvidenceSignature = stageEvidenceSignature,
+  recomputeAutoStage = lead => deriveAutoStage({ lead, hasUploadedEvidence:Boolean(currentEvidenceSignature(lead)) }) }) {
   function write({ id, expectedVersion, actor, authorize, gradeEvidence }, prepare) {
     if (typeof id !== 'string' || !id) fail(400, '缺少客户');
     if (!Number.isSafeInteger(expectedVersion)) fail(400, '缺少客户版本，请刷新后重试');
@@ -141,6 +149,18 @@ export function createCrmCommand({ storage, deals, now = Date.now }) {
       if (patch?.stage === 'won') {
         const deal = typeof patch.dealId === 'string' && patch.dealId.trim() && deals.get(patch.dealId);
         if (!deal || deal.customerId !== id || deal.status !== 'confirmed') fail(409, '请提供该客户已确认的成交记录', 'DEAL_REQUIRED');
+        Object.assign(next, { stageSource:'deal', stageBasis:stageDefaults.won, stageManualSignature:null, stageAutoUpdatedAt:at });
+      } else if (patch?.stage) {
+        if (crm.stage === 'won' || crm.terminalType === 'won' || deals?.latestConfirmed?.(id)) fail(409, '请先在成交管理撤销成交');
+        if (lead.wecom?.removed && patch.stage !== 'lost') fail(409, '客户已删除企微好友');
+        Object.assign(next, { stageSource:'manual', stageBasis:'人工调整为' + stageNames[next.stage],
+          stageManualSignature:currentEvidenceSignature(lead) || '' });
+      } else if (patch?.stageMode === 'auto') {
+        if (lead.wecom?.removed || deals?.latestConfirmed?.(id)) fail(409, '客户已结案');
+        const derived = recomputeAutoStage({ ...lead, crmV2:next }, undefined, gradeEvidence);
+        if (!activeStages.includes(derived.stage)) fail(409, '客户已结案');
+        Object.assign(next, { stage:derived.stage, stageSource:derived.source, stageBasis:derived.basis,
+          stageManualSignature:null, stageAutoUpdatedAt:at });
       }
       if (patch && next.terminalAt === undefined) next.terminalAt = at;
       if (next.terminalType && !crm.terminalType && !patch?.sabcGrade) {
@@ -150,6 +170,13 @@ export function createCrmCommand({ storage, deals, now = Date.now }) {
             gradeDowngradeReason: settled.event.text, autoDowngraded: true, gradeSuggestion: null });
           events.push(settled.event);
         }
+      }
+      // 定级依据与阶段写在同一版本，人工操作保留在审计最前面。
+      if (patch?.sabcGrade && gradeEvidence && !patch.stage && !patch.stageMode && !next.terminalType) {
+        const candidate = { ...lead, crmV2:next };
+        const derived = recomputeAutoStage(candidate, undefined, gradeEvidence);
+        const staged = applyAutoStage(candidate, derived, { now:at });
+        if (staged) Object.assign(next, staged.crmV2);
       }
       const changes = changed(previous, next);
       if (!Object.keys(changes).length && !events.length && !gradeEvidence) return lead;

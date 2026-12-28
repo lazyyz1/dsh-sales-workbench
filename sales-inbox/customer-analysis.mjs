@@ -617,7 +617,7 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
   return { analyze, latest, isRunning: id => running.has(id), signature: lead => input(lead).signature, status: ledger.status, rating };
 }
 
-export function createCustomerAnalysisQueue({ dossierQueue, loadLead, analysis, hasModel, retainEvidence, uploadCustomer, organize, coverage, customerFacts }) {
+export function createCustomerAnalysisQueue({ dossierQueue, loadLead, analysis, hasModel, retainEvidence, uploadCustomer, organize, coverage, customerFacts, onAnalyzed }) {
   let busy = false;
   return async function tick(stopped = () => false) {
     if (busy || stopped()) return;
@@ -662,6 +662,7 @@ export function createCustomerAnalysisQueue({ dossierQueue, loadLead, analysis, 
             await uploadCustomer?.(lead.id);
           }
           dossierQueue.finishDossier(job);
+          if (lead) onAnalyzed?.(lead.id);
         } catch (error) {
           dossierQueue.finishDossier(job, error);
         }

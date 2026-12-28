@@ -11,7 +11,7 @@ import { fields, invalid } from './shared.mjs';
 const allowedTags = new Set(['已核规模', '挖出痛点', '已约时间', '未接通', '已接通', '嫌贵', '需商量']);
 
 // 调用方已在客户写事务内验权。重试先查回执，避免首次写入后版本或业务日期变化。
-export function recordQuickNote({ sourceEnv, enqueuePrivateReview, storage, queueDossier, id, identity, body, now, version, detail, checkSchedule }) {
+export function recordQuickNote({ sourceEnv, enqueuePrivateReview, storage, reconcileAutoStage, queueDossier, id, identity, body, now, version, detail, checkSchedule }) {
   fields(body, ['version', 'text', 'quickTags', 'source', 'nextFollowAt', 'action', 'idempotencyKey']);
   const { source = 'note', quickTags = [], nextFollowAt, idempotencyKey } = body;
   if (typeof body.text !== 'string' || !['note', 'paste'].includes(source) ||
@@ -82,7 +82,11 @@ export function recordQuickNote({ sourceEnv, enqueuePrivateReview, storage, queu
   if (source === 'paste' && action !== 'attempt' && text)
     storage.read(db => autoResumeDisposition(db, { sourceEnv, tenantKey:identity.actor.tenantId, corpId:row.body.wecom?.corpId,
       customerId:id, actorId:employeeId, reason:'new_paste', at:now }));
-  const result = detail(row);
+  if (action !== 'attempt' && reconcileAutoStage) {
+    reconcileAutoStage(id, { triggerGrade:false, evidenceChanged:true, inTransaction:true });
+    if (source === 'paste' && text) storage.afterCommit(() => reconcileAutoStage(id));
+  }
+  const result = detail(storage.getCustomer(id));
   if (receipts) {
     if ((receipts.get('cleanupAt') ?? 0) <= now) {
       storage.read(db => db.prepare("DELETE FROM documents WHERE namespace='quick-note-receipts' AND body->>'$.expiresAt'<=?").run(now));

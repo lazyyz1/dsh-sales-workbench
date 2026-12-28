@@ -140,6 +140,8 @@ A 版顶部横卡只用于电脑客户档案，保留原到期提醒和“我的
 
 ## 客户卡与详情
 
+列表与详情的 `Card` 增加三个只读字段（本地候选）。`stageSource` 取 `auto`（自动）、`manual`（人工）、`deal`（成交单）或 `system`（企微关系）。`stageBasis` 为简短中文依据，不包含客户原话、金额或内部签名。`stageAutoUpdatedAt` 为最近自动更新时间的 ISO 字符串，无记录为 `null`。历史卡按阶段补显示值，不因读取而写回。
+
 V4 第三阶段在已授权的客户详情中增加可选字段 `customer.transfer` 和 `customer.archive`。转接标识为 review（接待关系待核）、waiting（等待企微）、assigned（工作台已交接）或 inherited（已确认接替）。档案返回状态及可选检查项 directory、document、moved、incoming、former，分别表示接手目录、原件、位置、接手人和旧人访问核验。没有字段表示暂无结果。客户端不根据回执推断权限，仍使用每次请求返回的 `canEdit` 和 `access.actions`。
 
 `Card` 沿用 `crmCardView`，字段包括 `id, name, ownerId, stage, terminalType, terminalReason, wakeAt, nextFollowAt, nextStep, grade, tags, contactRestricted, aiPendingSuggestion, actionBucket`。`grade` 包含展示等级、降级原因、待复核和回流等标记。`actionBucket` 含 `bucket, reason, dueDate, touchedToday, evidenceCoverage`，限制联系时另有 `contactRestricted: true`。完整 reason 和优先级以 `sales-inbox/modules/crm-v2/view.mjs` 为准。列表卡片另带 `version, canEdit, readOnly, access, ownerName, wecomAccountName`。
@@ -159,6 +161,9 @@ V4 第三阶段在已授权的客户详情中增加可选字段 `customer.transf
 - 列表另带 `dispositionCounts: {waived, pendingUnuploaded}`。普通与计划列表均按原上传计数的跨页范围统计，`waived` 只计未上传中的有效标记，`pendingUnuploaded = uploadCounts.unuploaded - waived`。原上传数、筛选、排序和游标不变。未开放时省略上述新增字段。
 
 ## 写入与错误处理
+
+- `POST /sales/m-api/customers/:id/crm` 沿用版本校验和本人写权限。传 `{"version":12,"patch":{"stageMode":"auto"}}` 立即恢复自动推演，与 `patch.stage` 互斥。也可将 `stage`、`stageMode` 或 `gradeMode` 直接与 `version` 同层提交，不可混用两种格式。手动调整阶段仅锁定当前材料，新增有效材料后重新判断。成交、结束和休眠不能借此重开。
+- `patch.gradeMode` 仅接受 `"auto"`，解除手动评级并按现有证据重新检查，与 `sabcGrade`、`gradeReason`、`gradeEvidence` 互斥。两种自动模式独立，不改变阶段枚举。
 
 - 写入使用 `Content-Type: application/json`。请求体上限为 16 KiB（16,384 字节）。`version` 使用详情或最近成功写入返回的整数版本。
 - `patch` 支持 `stage, terminalReason, wakeAt, nextFollowAt, nextStep, tags, sabcGrade, gradeReason, gradeEvidence, dealId`。省略字段保留原值，切换阶段时遵循 CRM 联动规则。传 `null` 可清空计划日期、唤醒日、下一步、结束原因或标签，仍须满足当前阶段约束。日期使用上海业务日 `YYYY-MM-DD`。设为 `won` 时，`dealId` 必须属于当前客户且状态为 `confirmed`。编号缺失、不存在、属于其他客户或已失效均返回 409 `DEAL_REQUIRED`，客户版本和建议保留。

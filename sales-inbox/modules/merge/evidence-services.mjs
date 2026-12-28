@@ -19,7 +19,7 @@ export function evidenceActor({ actor, person, session, ownerTenantFor, customer
 }
 
 export function createMobileEvidence({ enqueuePrivateReview, storage, folder, tenantKey, env, screenshotVlm, uploadFeedback, mobileAi, modelOptions, ai, sandbox, fetchImpl, now,
-  queueDossier, onRedlineAlert, onRedlineResolve, reviewOwnerForCard, resolveSalesTask }) {
+  queueDossier, reconcileAutoStage, onRedlineAlert, onRedlineResolve, reviewOwnerForCard, resolveSalesTask }) {
   const { requireVlm, parse } = createScreenshotVlm({ screenshotVlm, mobileAi, modelOptions, fetchImpl, ai, sandbox });
   let pool;
   const byConnection = new WeakMap();
@@ -38,13 +38,17 @@ export function createMobileEvidence({ enqueuePrivateReview, storage, folder, te
   function onConnection(db) {
     if (storage.readOnly) throw storage.unavailable();
     if (byConnection.has(db)) return byConnection.get(db);
-    const evidence = createEvidenceStore(db, { now });
+    const evidence = createEvidenceStore(db, { now, onBatchRevoked(id) {
+      storage.runOn(db, () => storage.afterCommit(() => reconcileAutoStage?.(id)));
+    } });
     setupCallPositions(db);
     setupSpeakerStore(db);
     const redline = createRedlineService(db, { evidenceStore: evidence, now, reviewOwnerForCard, onAlert: onRedlineAlert,
       onResolve: onRedlineResolve, afterCommit: storage.afterCommit });
     const screenshots = createScreenshotService({ sourceEnv: env, enqueuePrivateReview, db, evidenceStore: evidence, redlineService: redline, assertCanWrite, now,
       requireAutomaticGuard: true,
+      // 回执版本包含规则评级和阶段变更。独立截图写事务结束后再唤醒模型队列。
+      onFiled: id => reconcileAutoStage?.(id),
       queueDossier(id, connection, event) {
         if (event) storage.runOn(connection, () => recordArchiveChange(storage, id, 'screenshot', event.sourceId, event.at));
         queueDossier?.(id, connection);
@@ -55,7 +59,10 @@ export function createMobileEvidence({ enqueuePrivateReview, storage, folder, te
           actor, workspaceTenant: tenantKey, ownerTenantFor: actor.ownerTenantFor, session: { sessionKind: actor.sessionKind },
         }).access(lead));
       }),
-      recordTouch: (id, event) => storage.runOn(db, () => recordMediaTouch(storage, id, event)),
+      recordTouch: (id, event) => storage.runOn(db, () => {
+        recordMediaTouch(storage, id, event);
+        reconcileAutoStage?.(id, { triggerGrade:false, inspect:true, evidenceChanged:true });
+      }),
       recordPainPoint: (id, event) => storage.runOn(db, () => {
         const follow = { ...event, id: randomUUID(), type: 'follow', occurredAt: event.at, recordedAt: event.at,
           channel: '截图', text: '截图确认：挖出痛点', quickTags: ['挖出痛点'], nextAt: '' };
@@ -115,7 +122,11 @@ export function createMobileEvidence({ enqueuePrivateReview, storage, folder, te
         (storage.readOnly && !storage.sqlite)) return fallback;
     return storage.read(db => read(db, tenant, lead.wecom.corpId, lead.id));
   }
-  return { queueDossier, screenshotMessages: lead => forLead(lead, (db,...args) =>
+  function queueMaterial(id, db) {
+    queueDossier?.(id, db);
+    storage.afterCommit(() => reconcileAutoStage?.(id, { evidenceChanged:true }));
+  }
+  return { queueDossier:queueMaterial, screenshotMessages: lead => forLead(lead, (db,...args) =>
     decorateCalls(db,...args,readChatMessages(db,...args)), []),
     submittedMessages: (lead,since) => forLead(lead, (db,...args) =>
       decorateCalls(db,...args,readChatMessages(db,...args,since)), []),

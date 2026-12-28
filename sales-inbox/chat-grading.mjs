@@ -4,6 +4,7 @@ import { callSequence } from './call-context.mjs';
 import { transcriptSources } from './customer-evidence.mjs';
 import { gradeReview, returnSignal, reviewDueText, settleGradeReview } from './modules/crm-v2/grade-review.mjs';
 import { mergeSuggestion } from './modules/crm-v2/suggestion.mjs';
+import { stageEvidenceSignature } from './modules/crm-v2/auto-stage.mjs';
 export const chatGradeRules = Object.freeze({ version: 'chat-sabc-v3' });
 export const chatGrades = ['S', 'A', 'B', 'C'];
 /** 给人看的等级文字：S/A/B/C 加「级」，待回复、待评估原样 */
@@ -47,14 +48,20 @@ function signatureOf(messages, calls, history = messages) {
 }
 // MD is eligible only after a human reviewed this exact primary-customer segment.
 function gradingSources(recordings) {
-  const docs=new Map(recordings.filter(r=>r.kind==='markdown').map(r=>[r.id,r]));
+  const files=new Map(recordings.map(r=>[r.id,r]));
   return transcriptSources(recordings).filter(r=>!r.document || r.primaryVerified).map(r=>{
-    if (!r.document) return r;
-    const prior=docs.get(r.recordingId)?.transcript?.segments?.[r.turnIndex-1];
+    const segments = files.get(r.recordingId)?.transcript?.segments;
+    if (!r.document) {
+      const part = segments?.[Number(r.evidenceId.split(':').at(-1))];
+      if (part?.excluded || part?.scene && part.scene !== '客户沟通') return null;
+      if (r.from === '客户' && (part?.primary === false || part?.side && part.side !== '客户方')) return {...r, from:'未知'};
+      return r;
+    }
+    const prior=segments?.[r.turnIndex-1];
     const question=prior?.side==='我方' && !prior.excluded && (!prior.scene || prior.scene==='客户沟通')
       ? redactConversationText(prior.text).slice(0,400) : '';
     return {...r,from:'客户',...(question && {salesContext:question})};
-  });
+  }).filter(Boolean);
 }
 export const chatSignature = (messages = [], recordings = []) => signatureOf(messages, gradingSources(recordings));
 
@@ -143,6 +150,7 @@ export function manualChatGrade(lead) {
 const shortDate = value => { const at = ms(value); if (!at) return ''; const d = new Date(at + 8 * 3600000); return (d.getUTCMonth() + 1) + '月' + d.getUTCDate() + '日'; };
 
 export function createChatGrading({ storage, customerFacts, load, getLead = id => load().find(row => row.id === id), readMessages, readRecordings = () => [], generate,
+  onGradeSettled, prioritizeShared,
   deferStandalone = () => false, hasModel = () => true, now = Date.now,
   scanEvery = 5 * 60000, perTick = 2 }) {
   const records = storage.doc('chat-grades');
@@ -150,7 +158,6 @@ export function createChatGrading({ storage, customerFacts, load, getLead = id =
   let queue = [];
   let running = false;
   const gradingCalls = new Map();
-  const callKey = (lead, meta) => JSON.stringify([lead.id, meta.ownerId, meta.signature]);
 
   // 事务内读取当前 CRM 卡，避免请求级展示缓存覆盖同时发生的人工操作。
   function currentLead(id) {
@@ -166,10 +173,10 @@ export function createChatGrading({ storage, customerFacts, load, getLead = id =
       const terminalType = lead.stage === '已成交' ? 'won' : lead.stage === '已结束' || lead.queueOverride === 'closed' || lead.wecom?.removed ? 'lost' : null;
       crm = { ...crm, terminalType };
     }
-    if (manual && crm.manualAt !== manual.at) return { ...crm, sabcGrade: manual.grade,
+    if (manual && crm.manualAt !== manual.at && (!crm.gradeAutoResetAt || ms(manual.at) > ms(crm.gradeAutoResetAt))) return { ...crm, sabcGrade: manual.grade,
       gradeSource: 'manual', gradeReviewAt: manual.at, manualAt: manual.at };
     if (row?.review && !lead.crmV2) return crm;
-    if (crm.sabcGrade && (row?.evidenceKeys || !row?.grade)) return crm;
+    if (crm.sabcGrade && (crm.gradeAutoResetAt || row?.evidenceKeys || !row?.grade)) return crm;
     return { ...crm, sabcGrade: row?.grade || 'pending', gradeSource: crm.gradeSource || (row?.source === '规则' ? 'rule' : row?.grade ? 'ai' : null),
       gradeReviewAt: crm.gradeReviewAt || crm.gradeLastCustomerAt || row?.gradedAt || null };
   }
@@ -180,8 +187,8 @@ export function createChatGrading({ storage, customerFacts, load, getLead = id =
     const result = gradeReview(state, now());
     const manual = state.gradeSource === 'manual';
     const pending = result.grade === 'pending';
-    const basis = manual ? manualChatGrade(lead)?.reason || '人工调整' : row?.reason || '';
-    const quotes = manual ? [] : (row?.evidence || []).map(item => (item.ref?.startsWith('D') ? '来自 MD「' : item.ref?.startsWith('R') ? '电话转写「' : '客户说「') +
+    const basis = pending ? '' : manual ? manualChatGrade(lead)?.reason || '人工调整' : row?.reason || '';
+    const quotes = manual || pending ? [] : (row?.evidence || []).map(item => (item.ref?.startsWith('D') ? '来自 MD「' : item.ref?.startsWith('R') ? '电话转写「' : '客户说「') +
       item.quote + '」' + (shortDate(item.at) ? '（' + shortDate(item.at) + '）' : ''));
     const reviewHint=customerFacts?.hint(lead,state);
     return { ...result, ...(reviewHint && {reviewHint}), grade: pending ? '待评估' : result.grade, identity: state.identity || 'unknown',
@@ -197,8 +204,8 @@ export function createChatGrading({ storage, customerFacts, load, getLead = id =
     return last ? last.from + ' → ' + last.to + '（' + shortDate(last.at) + (last.reason ? '，' + last.reason.slice(0, 40) : '') + '）' : '';
   }
 
-  function save(lead, patch, expected) {
-    return storage.transaction(() => {
+  function save(lead, patch, expected, inTransaction = false) {
+    function write() {
       if (expected) {
         const current = currentLead(lead.id);
         if (!current || (current.owner?.id || null) !== expected.ownerId || snapshot(current).meta.signature !== expected.signature) return null;
@@ -212,13 +219,12 @@ export function createChatGrading({ storage, customerFacts, load, getLead = id =
       }
       records.set(lead.id, next);
       return next;
-    });
+    }
+    return inTransaction ? write() : storage.transaction(write);
   }
 
-  function snapshot(lead) {
-    const history = readMessages(lead) || [];
+  function snapshot(lead, history = readMessages(lead) || [], recordings = readRecordings(lead) || []) {
     const messages = history.filter(chatMessage);
-    const recordings = readRecordings(lead) || [];
     const calls = gradingSources(recordings);
     const said = customerMessages(messages);
     const latest = dates => dates.reduce((last, at) => ms(at) > (ms(last) ?? -Infinity) && ms(at) !== null ? at : last, null);
@@ -248,6 +254,33 @@ export function createChatGrading({ storage, customerFacts, load, getLead = id =
         trivial:!calls.some(eligible) && onlySmallTalk(messages)};
     }
     return { meta, turns, updates, conversation, trivial: !calls.length && onlySmallTalk(messages) };
+  }
+
+  function stageInput(lead) {
+    const history = readMessages(lead) || [];
+    const files = readRecordings(lead) || [];
+    const evidenceSignature = stageEvidenceSignature(lead, history, files);
+    const signals = { evidenceSignature, hasUploadedEvidence:Boolean(evidenceSignature), grade:null };
+    const record = records.get(lead.id);
+    const state = gradeState(lead, record);
+    const grade = gradeReview(state, now());
+    if (state.gradeSource === 'manual' || !record || record.ownerId !== (lead.owner?.id || null)) return signals;
+    if (['A','S','B'].includes(grade.grade)) {
+      // 增量入档可沿用仍在的原话。撤销、说话人纠正和换人后不能借旧等级推进。
+      const {conversation} = snapshot(lead, history, files);
+      const supported = record.evidence?.some(item => item.quote && !smallTalk.test(item.quote) &&
+        conversation.some(row => row.from === '客户' && row.at === item.at && row.text.includes(item.quote)));
+      if (!supported) return signals;
+    }
+    return { ...signals, grade };
+  }
+
+  function settledStage(id) {
+    if (!onGradeSettled) return;
+    try {
+      const current = currentLead(id);
+      if (current) onGradeSettled(id, stageInput(current))?.catch?.(() => {});
+    } catch { /* 阶段投影异常不能回滚评级。 */ }
   }
 
   function changes(lead, old, evidence, receivedAt) {
@@ -297,18 +330,20 @@ export function createChatGrading({ storage, customerFacts, load, getLead = id =
         state = { ...state, gradeReviewAt: new Date(anchor).toISOString() };
       }
       const queued = delta.requested && meta.hasCustomerEvidence;
-      if (!meta.hasCustomerEvidence && state.gradeSource !== 'manual' && (delta.removed || state.gradeSource === 'rule')) {
+      if (state.gradeSource !== 'manual' && (delta.removed || !meta.hasCustomerEvidence && state.gradeSource === 'rule')) {
         state = { ...state, sabcGrade: 'pending', gradeSuggestion: null, gradeReturnReason: '' };
       }
       const changedInput = old?.signature !== meta.signature;
       const patch = { ...meta, ...(changedInput && clearRetry), gradeQueued: queued,
+        ...(delta.removed && { evidence:[], reason:'', grade:null, gradedSignature:null }),
         returnSignal: signal || (old?.gradeQueued && !delta.removed ? old.returnSignal : null) || null };
       if (!lead.crmV2) patch.review = state;
       if (changedInput || !old?.evidenceKeys || delta.fresh.length || old.evidenceKeys.length !== meta.evidenceKeys.length || old.gradeQueued !== queued || settled.event ||
           !lead.crmV2 && JSON.stringify(old.review) !== JSON.stringify(state)) {
-        save(lead, { ...patch, scannedAt: at });
+        save(lead, { ...patch, scannedAt: at }, undefined, true);
       }
       persistState(lead, state, settled.event);
+      if (settled.event || delta.removed || !meta.hasCustomerEvidence && old?.hasCustomerEvidence) settledStage(lead.id);
       if (!queued || old?.failedSignature === meta.signature && old.failureReason ||
           old?.retrySignature === meta.signature && old.retryAt > now()) return;
       if (trivial) {
@@ -354,8 +389,9 @@ export function createChatGrading({ storage, customerFacts, load, getLead = id =
       }
       const saved = save(current, { ...meta, ...result, ...clearRetry, source, gradedAt: at, gradeQueued: false, regradeRequested: false, returnSignal: null,
         gradedSignature: meta.signature, scannedAt: at, model: model || '', rulesVersion: chatGradeRules.version,
-        ...(!current.crmV2 && { review: next }) });
+        ...(!current.crmV2 && { review: next }) }, undefined, true);
       persistState(current, next);
+      settledStage(current.id);
       return saved;
     });
   }
@@ -376,12 +412,35 @@ export function createChatGrading({ storage, customerFacts, load, getLead = id =
     for (const _ of scanBatches()) { /* Complete an explicitly requested synchronous scan. */ }
   }
 
-  function gradeOne(lead) {
+  function gradeOne(lead, immediate = false) {
     const evidence = snapshot(lead);
-    if (!inspect(lead, evidence) || !hasModel()) return;
-    const key = callKey(lead, evidence.meta);
-    if (!gradingCalls.has(key)) gradingCalls.set(key, requestGrade(lead, evidence).finally(() => gradingCalls.delete(key)));
-    return gradingCalls.get(key);
+    if (!inspect(lead, evidence, immediate ? now() : undefined) || !hasModel()) return;
+    const active = gradingCalls.get(lead.id);
+    if (active) {
+      if (active.signature !== evidence.meta.signature || active.ownerId !== evidence.meta.ownerId) active.refresh = true;
+      return active.promise;
+    }
+    // 合并画像不能采纳 MD 评级，已有此类原话的对话沿用原独立评级队列。
+    if (immediate && !records.get(lead.id)?.regradeRequested && !evidence.conversation.some(r => r.ref.startsWith('D')) && deferStandalone(lead)) {
+      prioritizeShared?.(lead.id);
+      return;
+    }
+    const call = { signature:evidence.meta.signature, ownerId:evidence.meta.ownerId };
+    gradingCalls.set(lead.id, call);
+    call.promise = requestGrade(lead, evidence).finally(() => {
+      gradingCalls.delete(lead.id);
+      if (call.refresh) return triggerNow(lead.id);
+    });
+    return call.promise;
+  }
+
+  // 在入档事务提交后调用。单户直接检查，扫描队列仍作为失败恢复路径。
+  async function triggerNow(id) {
+    if (!id || storage.readOnly) return;
+    const lead = currentLead(id);
+    if (!lead) return;
+    queue = [id, ...queue.filter(other => other !== id)];
+    return gradeOne(lead, true);
   }
 
   async function requestGrade(lead, evidence) {
@@ -442,7 +501,7 @@ export function createChatGrading({ storage, customerFacts, load, getLead = id =
       old?.retrySignature === evidence.meta.signature && old.retryAt > now();
     return { ...evidence, requested: !waiting && hasModel() && lead.crmV2?.stage !== 'won' && lead.crmV2?.terminalType !== 'won' &&
       evidence.meta.hasCustomerEvidence && !evidence.trivial && changes(lead, old, evidence).requested &&
-      !gradingCalls.has(callKey(lead, evidence.meta)) };
+      !gradingCalls.has(lead.id) };
   }
 
   // 画像与独立队列共享同一份依据签名和持久化结果。
@@ -462,5 +521,5 @@ export function createChatGrading({ storage, customerFacts, load, getLead = id =
     if (!queue.includes(lead.id)) queue.push(lead.id);
     return 'queued';
   }
-  return { view, tick, scan, inspect, gradeOne, records, analysisInput, adoptExternal, enqueueRegrade };
+  return { view, tick, scan, inspect, gradeOne, records, analysisInput, adoptExternal, enqueueRegrade, triggerNow, stageInput };
 }

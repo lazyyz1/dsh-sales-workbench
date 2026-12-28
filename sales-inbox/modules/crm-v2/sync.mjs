@@ -6,6 +6,7 @@ import { contactStopPattern } from '../../purchase-grading.mjs';
 import { legacyToCrmV2 } from './legacy-mapping.mjs';
 import { manualGradeFields, settleGradeReview } from './grade-review.mjs';
 import { appendAudit } from './audit.mjs';
+import { stageDefaults, removedBasis } from './auto-stage.mjs';
 
 export { appendAudit, auditLimit } from './audit.mjs';
 
@@ -28,11 +29,15 @@ function contactedAfter(lead) {
 
 function closeAs(crm, reason, at) {
   return { ...crm, stage: 'lost', terminalType: 'lost', terminalReason: reason, terminalAt: at,
+    stageSource: reason === 'customer_deleted' ? 'system' : 'manual', stageManualSignature:null,
+    stageBasis: reason === 'customer_deleted' ? removedBasis : stageDefaults.lost, stageAutoUpdatedAt:at,
     wakeAt: null, nextFollowAt: null, nextStep: '', aiPendingSuggestion: null, gradeSuggestion: null };
 }
 
 function reopen(crm, lead, at) {
-  return { ...crm, gradeReviewAt: at, gradeReturnReason: '', stage: contactedAfter(lead) ? 'contacting' : 'new', terminalType: null, terminalReason: '', terminalAt: null,
+  const stage = contactedAfter(lead) ? 'contacting' : 'new';
+  return { ...crm, gradeReviewAt: at, gradeReturnReason: '', stage, terminalType: null, terminalReason: '', terminalAt: null,
+    stageSource:'auto', stageBasis:stageDefaults[stage], stageAutoUpdatedAt:at, stageManualSignature:null,
     wakeAt: null, nextFollowAt: validDay(lead.nextAt), nextStep: String(lead.nextStep || '').slice(0, 200), aiPendingSuggestion: null, gradeSuggestion: null };
 }
 
@@ -61,7 +66,9 @@ function syncChanges(before, after, crm0, at, today) {
     }
   }
 
-  if (before.stage !== after.stage && after.stage === '已跟进' && crm.stage === 'new') crm.stage = 'contacting';
+  if (before.stage !== after.stage && after.stage === '已跟进' && crm.stage === 'new' && crm.stageSource !== 'manual') {
+    Object.assign(crm, { stage:'contacting', stageSource:'auto', stageBasis:stageDefaults.contacting, stageAutoUpdatedAt:at });
+  }
 
   if (before.grade !== after.grade) {
     if (after.grade === 'D') {
@@ -145,6 +152,7 @@ export function applyDealState(lead, confirmedDeal, { now }) {
     const frozen = crm.terminalType === 'won' ? { crm } : settleGradeReview(crm, terminalAt);
     event = frozen.event;
     next = { ...frozen.crm, gradeReturnReason: '', stage: 'won', terminalType: 'won', terminalAt,
+      stageSource:'deal', stageBasis:stageDefaults.won, stageAutoUpdatedAt:terminalAt, stageManualSignature:null,
       terminalReason: '已成交' + (Number.isFinite(amount) && amount > 0 ? ' ¥' + amount : '') +
         (confirmedDeal.product ? '（' + String(confirmedDeal.product).slice(0, 30) + '）' : ''),
       wakeAt: null, nextFollowAt: null, nextStep: '', aiPendingSuggestion: null, gradeSuggestion: null };

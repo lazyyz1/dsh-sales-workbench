@@ -88,5 +88,12 @@ export function createDossierQueue(folder, { storage, now = Date.now } = {}) {
     });
   }
 
-  return { queueDossier, dossierJobs, dossierJob, projectionPending, finishProjection, finishDossier, commitCustomerAnalysis };
+  // 只提前已有合并任务，不新建任务、不改变失败退避或代次。
+  function prioritize(id) {
+    storage.transaction(() => storage.read(db => {
+      if (hasTable(db, 'customer_dossier_jobs')) db.prepare(
+        "UPDATE customer_dossier_jobs SET due=? WHERE lead=? AND attempts=0 AND issue='' AND due>?").run(now(), id, now());
+    }));
+  }
+  return { queueDossier, prioritize, dossierJobs, dossierJob, projectionPending, finishProjection, finishDossier, commitCustomerAnalysis };
 }

@@ -17,6 +17,9 @@ import { createDossierQueue } from '../modules/dossier-queue.mjs';
 import { createFeishuCardEvents } from '../store/feishu-card-events.mjs';
 import { initializeWorkbench, WorkbenchStorageError } from '../store/index.mjs';
 import { createCrmV2WriteHook } from '../modules/crm-v2/sync.mjs';
+import { applyAutoStage, deriveAutoStage, stageEvidenceSignature } from '../modules/crm-v2/auto-stage.mjs';
+import { appointmentStatus } from '../appointment-review.mjs';
+import { currentGradeAnchor } from '../modules/mobile-api/grade-evidence.mjs';
 import { createCrmV2Migration } from '../modules/crm-v2/migrate.mjs';
 import { projectionValue, withReadProjection, withReadProjectionSync } from '../store/projection.mjs';
 import { createFeishuReplyKnowledge } from '../feishu-reply-knowledge.mjs';
@@ -33,7 +36,7 @@ import { createExternalDelivery } from './external-outbox.mjs';
 import { createOfficeApi } from './office-api.mjs';
 import { receptionIntakeStorage } from './reception-intake.mjs';
 import { createLeadServices, createLeadCallback } from './leads.mjs';
-import { isTopProspect } from '../modules/crm-v2/grade-review.mjs';
+import { isTopProspect, gradeReview } from '../modules/crm-v2/grade-review.mjs';
 import { createChatGrading } from '../chat-grading.mjs';
 import { createAnalysisProjections, createAnalysisServices, analyzeLeads } from './analysis.mjs';
 import { createDailyGroupNotice, createDailyService, createReportServices } from './reports.mjs';
@@ -349,7 +352,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     if (calls.length) storage.read(db=>{
       const editor=db.prepare("SELECT body->>'$.editor' AS editor FROM audio_transcript_versions WHERE recording_id=? AND version=?");
       for (const row of calls) {
-        const by=editor.get(row.id,row.transcriptVersion)?.editor;
+        const by=editor.get(row.id ?? null,row.transcriptVersion ?? null)?.editor;
         if (!by || by==='system') row.speakerReviewPending=true;
         // This flag participates in material versions. Leave out-of-scope turns byte-for-byte unchanged.
         if (by==='system' && autoCallFactsAllowed({ config:config.customerFacts, env:sourceEnv, recording:row })) {
@@ -368,7 +371,10 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const hasModel = () => Boolean(apiKey());
   const modelOptions = () => ({ apiKey: apiKey(), fetchImpl, model: profileModel(env) });
   const chatGrading = createChatGrading({ storage, customerFacts, load: activeLeads, getLead,
-    readMessages: analysisMessages, readRecordings:readMaterials, hasModel: () => !pauseAi && hasModel(), now,
+    readMessages: analysisMessages, readRecordings:factMaterials,
+    hasModel: () => !pauseAi && !portraitAcceptance && !sandbox.settings().enabled && hasModel(), now,
+    onGradeSettled: (id, signals) => reconcileAutoStage(id, { triggerGrade:false, signals }),
+    prioritizeShared: id => dossierQueue.prioritize(id),
     deferStandalone: lead => {
       const job = dossierQueue.dossierJob(lead.id);
       return customerAnalysis.isRunning(lead.id) || Boolean(job && (!job.issue || job.issue==='客户材料正在分段整理') && /^(WECOM-|local-wecom-)/.test(lead.id));
@@ -451,17 +457,75 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     return noContactPermission(readWeComSyncState(), at).filter(row => !excluded.has(row.memberId));
   }
   const speakerModelFetch = ai.wrapModel(sandbox.guard(rawFetch), { attempts: 1, timeoutMs: 45000 });
+  function currentEvidenceSignature(lead) {
+    return stageEvidenceSignature(lead, analysisMessages(lead), readMaterials(lead));
+  }
+  function confirmedAppointment(lead) {
+    const saved = appointmentReviews.load();
+    const keys = Object.keys(saved).filter(key => key.endsWith('|' + lead.id));
+    if (!keys.length) return false;
+    const days = communicationSourcesByDate(lead, dateFor, analysisMessages, factMaterials);
+    return keys.some(key => {
+      const state = appointmentStatus(lead, key.slice(0,10), days, saved);
+      const item = state?.confirmation;
+      if (state?.stale || !item?.scheduledAt || item.decision === 'none') return false;
+      if (item.by !== 'system') return true;
+      return item.evidence?.some(ref => ref.evidenceId && days.get(key.slice(0,10))?.some(row =>
+        row.from === '客户' && row.evidenceId === ref.evidenceId && row.evidenceVersion === ref.evidenceVersion));
+    });
+  }
+  function recomputeAutoStage(lead, signals = chatGrading.stageInput(lead), verifiedAnchor) {
+    let grade = signals.grade;
+    const crm = lead.crmV2;
+    if (crm.gradeSource === 'manual') {
+      const anchor = crm.audit?.find(entry => entry.gradeEvidence || entry.changes?.sabcGrade)?.gradeEvidence;
+      if (verifiedAnchor || anchor && storage.read(db => currentGradeAnchor(db, {
+        tenantId:lead.tenantKey ?? companyIdentity()?.tenantKey, corpId:lead.wecom?.corpId, customerId:lead.id,
+      }, anchor))) grade = gradeReview(crm, now());
+    }
+    let hasClearProposalSignal = false;
+    if (signals.hasUploadedEvidence && !crm.nonTarget && !crm.contactRestricted && !crm.terminalType &&
+        crm.sabcGrade !== 'C' && crm.aiPendingSuggestion?.type !== 'lost' && customerFacts.enabled(lead)) {
+      // 只读当前事实投影。候选、销售转述、已撤销的引文和人工覆盖的自由文本都不作依据。
+      const fields = dossiers.view(lead).fields;
+      const verified = key => fields[key]?.items?.some(item => item.eligible && item.state === 'confirmed');
+      hasClearProposalSignal = verified('inquiry') && (verified('needs') || verified('focus'));
+    }
+    return deriveAutoStage({ lead, grade, hasUploadedEvidence:signals.hasUploadedEvidence, hasClearProposalSignal,
+      confirmedDeal: Boolean(deals.latestConfirmed(lead.id)), hasConfirmedAppointment:confirmedAppointment(lead) });
+  }
+  function reconcileAutoStage(id, { triggerGrade = true, signals, evidenceChanged = false, inspect = false, inTransaction = false } = {}) {
+    if (portraitAcceptance || storage.readOnly) return;
+    const warn = error => logger.warn?.('[sales-inbox] 客户阶段或评级刷新失败', error?.name);
+    try {
+      const reconcile = () => {
+        if (inspect) {
+          const current = storage.getCustomer(id)?.body;
+          if (current && followupPool(storage)(current) && !current.wecom?.removed && !['won','lost'].includes(current.crmV2?.stage))
+            chatGrading.inspect(current, undefined, now());
+        }
+        const row = storage.getCustomer(id);
+        const lead = row?.body;
+        if (!lead?.crmV2 || !followupPool(storage)(lead)) return;
+        const input = signals ?? chatGrading.stageInput(lead);
+        const next = applyAutoStage(lead, recomputeAutoStage(lead, input),
+          { now:now(), evidenceSignature:input.evidenceSignature, evidenceChanged });
+        if (next) storage.updateCustomer(id, () => next, { expectedVersion:row.version, crmV2Written:true });
+      };
+      if (inTransaction || signals) reconcile();
+      else storage.transaction(reconcile);
+    } catch (error) { warn(error); }
+    if (triggerGrade) {
+      try {
+        const lead = storage.getCustomer(id)?.body;
+        if (lead && followupPool(storage)(lead) && !lead.wecom?.removed && !['won','lost'].includes(lead.crmV2?.stage))
+          void chatGrading.triggerNow(id).catch(warn);
+      } catch (error) { warn(error); }
+    }
+  }
   function queueGradeEvidence(id, db) {
     dossierQueue.queueDossier(id, db);
     customerFacts.request(id,db);
-    refreshGradeEvidence(id, db);
-  }
-  function refreshGradeEvidence(id, db) {
-    if (portraitAcceptance) return;
-    storage.runOn(db, () => {
-      const lead = getLead(id);
-      if (lead) chatGrading.inspect(lead, undefined, now());
-    });
   }
   const enqueuePrivateReview = (db, trigger) => privateReviews.enqueuePrivateReview(db,trigger);
   const recordings = createRecordings({ sourceEnv, enqueuePrivateReview, storage, folder, getLead, now, logger,
@@ -478,8 +542,14 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       return labelRecordingSpeakers({ ...transcript, duration: row.duration, salesName,
         customerName: lead.name }, { apiKey: key, model: profileModel(env), fetchImpl: speakerModelFetch, signal });
     },
-    onUploaded: (row, db) => refreshGradeEvidence(row.customerId, db),
-    onEvidence: (row, db) => queueGradeEvidence(row.customerId, db),
+    onUploaded(row) {
+      reconcileAutoStage(row.customerId, { triggerGrade:false, inspect:true, evidenceChanged:true });
+      storage.afterCommit(() => reconcileAutoStage(row.customerId));
+    },
+    onEvidence(row, db) {
+      queueGradeEvidence(row.customerId, db);
+      storage.afterCommit(() => reconcileAutoStage(row.customerId, { evidenceChanged:!row.revokedAt }));
+    },
   });
   const loadFeishuReplyKnowledge = createFeishuReplyKnowledge(callFeishuCli, env, readProfile, now, feishuTargets);
   const coachKnowledge = createCoachKnowledge({ storage, now, config:()=>settings.get('feishuTargets'),
@@ -525,7 +595,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     resolveSalesTask: (person, grant) => ({ ...mobileLogin.authorizeSalesTask(person, grant), customerAccess,
       ownerTenantFor: id => accounts.directory.get(id)?.feishu_tenant }),
     mobileAi: config.mobileAi, modelOptions, fetchImpl: rawFetch, ai, sandbox,
-    queueDossier: queueGradeEvidence, onRedlineAlert,
+    queueDossier: queueGradeEvidence, reconcileAutoStage, onRedlineAlert,
     reviewOwnerForCard: configuredDelivery && redlineCustomerOwner,
     onRedlineResolve: config.redlineOnResolve ?? configuredDelivery?.onResolve });
   const chatWorkspace = createChatWorkspace({
@@ -550,7 +620,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   // 成交记录：由销售登记和逐笔撤销；算进日报、客户状态、飞书总表
   const deals = createCustomerDeals({ storage, now, dateFor, ErrorType: DailyError });
   const { customerAnalysis, tick: analysisTick } = createAnalysisServices({
-    storage, logger,
+    storage, logger, reconcileAutoStage,
     folder, readMessages: analysisMessages, readRecordings:readMaterials, chatWorkspace, getLead, dossierQueue, fieldVersion, hasModel, profileModel: () => profileModel(env), generateCustomerAnalysis: input => generateCustomerAnalysis(input, modelOptions()),
     dossiers, originalCustomers, customerMaster, now, ai, chatGrading: portraitAcceptance ? undefined : chatGrading, portraitAcceptance, enablePurchases, readProfile, quality, dateFor, autoPublish,
   });
@@ -676,6 +746,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     includes: lead => Boolean(companyIdentity()?.tenantKey) && (!lead.tenantKey || lead.tenantKey === companyIdentity().tenantKey) } :
     storage.read(db => dailyAccountDirectory(db, companyIdentity()?.tenantKey, readSyncConfig().corpId));
   const daily = createDailyService({ paused: () => pauseDaily, tenantForDaily: () => companyIdentity()?.tenantKey,
+    reconcileAutoStage,
     deals, notifyDaily, load, updateLead, storage, peopleFor, dailyPeople, includeDailyLead, projectCustomer, readRecordings,
     gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews, customerMaster, dailyUpload, dossiers,
     dossierQueue, leadBusy: id => leadServices.busy(id), readSyncConfig, uploadConfigured: () => reportServices().dailyConfigured,
@@ -862,7 +933,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       noContactPermission: contactPermissionWarnings(now()),
       feishu: await checkFeishu() }),
   });
-  const leadServices = createLeadServices({ storage, lastScreenshotAt: mobileEvidence.lastScreenshotAt, dossierConfig, dossierQueue, accounts, wecomLoginConfig, chatGrading,
+  const leadServices = createLeadServices({ storage, reconcileAutoStage, lastScreenshotAt: mobileEvidence.lastScreenshotAt, dossierConfig, dossierQueue, accounts, wecomLoginConfig, chatGrading,
     chatWorkspace, autoGradeEnabled, gradeSuggestions, masterConfigured, originalCustomers, dossiers, customerMaster,
     callFeishu, wecomReportTable, readSyncConfig, readOnlyResponse, companyIdentity,
     retired: table => feishuTargets.retired(feishuTargets.table('wecom')?.base || feishuConfig.base, table).status === 'retired',
@@ -901,7 +972,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       checkpoint:cohortSync.checkpoint() };
   }
   const mobileCustomers = createMobileCustomersRoutes({
-    sourceEnv, enqueuePrivateReview,
+    sourceEnv, enqueuePrivateReview, currentEvidenceSignature, recomputeAutoStage, reconcileAutoStage,
     cohortReview(identity, request) {
       if (!matchesDesktopLogin(request.headers.get('cookie'), identity.session))
         throw new RequestError(403, '请使用当前电脑登录会话', {code:'MOBILE_ACCESS_REVOKED'});
@@ -1498,5 +1569,6 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     office, externalDelivery, journal, workPulseBridge, mobileLogin, mobileAuth: mobileLogin.mobileAuth,
     harnessAdminRejection, isWorker: request => hostArchiveCollection && wecomWorker(request),
     gatewayConfig, wecomLoginConfig, allowFeishuCallback: () => Boolean(oauth && feishuLogin.callback),
-    signedCallback, handleIntakeDirectoryEvent, capabilities, followup, recordings, platform, bossBoardHost, crmV2Migration };
+    signedCallback, handleIntakeDirectoryEvent, capabilities, followup, recordings, platform, bossBoardHost, crmV2Migration,
+    reconcileAutoStage };
 }

@@ -396,7 +396,7 @@ export function restoreScreenshotDraft(row, { includeCut = false } = {}) {
 }
 
 export function createScreenshotService({ sourceEnv, enqueuePrivateReview, db, evidenceStore, parseWithVlm, assertCanWrite, canRead, storageDir, requireAutomaticGuard = false, limits = DEFAULT_LIMITS,
-  rateLimits = defaultRates, onCommitted, redlineService, onCommitInTx, recordTouch, recordPainPoint, customerVersion, queueDossier, now = Date.now }) {
+  rateLimits = defaultRates, onCommitted, onFiled, redlineService, onCommitInTx, recordTouch, recordPainPoint, customerVersion, queueDossier, now = Date.now }) {
   limits = { ...DEFAULT_LIMITS, ...limits };
   const forbidden = () => new RequestError(403, '无权写入该客户截图', { code: 'FORBIDDEN' });
   if (typeof assertCanWrite !== 'function') throw forbidden();
@@ -787,6 +787,9 @@ export function createScreenshotService({ sourceEnv, enqueuePrivateReview, db, e
         customerId, ownerId:personId, bindingId });
       return { result, rows, receipt };
     });
+    if (result?.inserted) {
+      try { onFiled?.(customerId); } catch { /* 研判失败不影响已提交的入档 */ }
+    }
     if (result) notify({ ...context, personId, bindingId }, result, rows);
     return receipt;
   }

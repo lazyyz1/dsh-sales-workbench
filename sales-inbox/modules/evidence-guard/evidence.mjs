@@ -304,7 +304,7 @@ function screenshotMatches(rows, history, sameImage) {
   return matches;
 }
 
-export function createEvidenceStore(db, { now = Date.now } = {}) {
+export function createEvidenceStore(db, { now = Date.now, onBatchRevoked } = {}) {
   ensureEvidenceSchema(db);
   const sql = statement => db.prepare(statement);
   const native = sql(`SELECT tenant_key, customer_id, version FROM evidence_messages
@@ -436,6 +436,7 @@ export function createEvidenceStore(db, { now = Date.now } = {}) {
     checkRevocation(tenantKey, corpId, batchId);
     if (customerId !== null) checkEvidenceScope(tenantKey, corpId, customerId);
     const iso = timestamp(at);
+    let affected;
     const revoke = () => {
       // Give pre-receipt batches a tombstone too, even when later batches share their evidence.
       sql(`INSERT INTO confirmed_screenshot_batches(batch_id,tenant_id,corp_id,customer_id,evidence_ids_json,committed_at)
@@ -447,6 +448,7 @@ export function createEvidenceStore(db, { now = Date.now } = {}) {
         WHERE tenant_id=? AND corp_id=? AND batch_id=? AND (? IS NULL OR customer_id=?)
         RETURNING customer_id,evidence_ids_json`).get(Date.parse(iso), tenantKey, corpId, batchId, customerId, customerId);
       if (!batch) return 0;
+      affected = batch.customer_id;
       return sql(`UPDATE evidence_messages AS e SET revoked_at=? WHERE ${active}
         AND source<>'legacy_collector' AND id IN (SELECT value FROM json_each(?))
         AND EXISTS (SELECT 1 FROM confirmed_screenshot_batches owner WHERE owner.batch_id=e.batch_id AND owner.revoked_at IS NOT NULL)
@@ -455,7 +457,11 @@ export function createEvidenceStore(db, { now = Date.now } = {}) {
           AND b.revoked_at IS NULL AND ref.value=e.id)`)
         .run(iso, tenantKey, corpId, batch.customer_id, batch.evidence_ids_json).changes;
     };
-    return db.isTransaction ? revoke() : immediate(db, revoke);
+    const count = db.isTransaction ? revoke() : immediate(db, revoke);
+    if (count) {
+      try { onBatchRevoked?.(affected); } catch { /* 撤销结果优先 */ }
+    }
+    return count;
   }
   return {
     getActiveEvidenceById, insertMessage, upsertNativeMessage: insertMessage,
