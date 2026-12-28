@@ -11,6 +11,7 @@ import { createHttpDepartmentProvider } from './http-provider.mjs';
 import { canActor, createBossBoardRegistry } from './registry.mjs';
 
 const HERE = fileURLToPath(new URL('./', import.meta.url));
+export const desktopOriginHeader = 'x-dsh-boss-desktop-origin';
 
 function jsonResponse(status, body) {
   return new Response(JSON.stringify(body), {
@@ -132,7 +133,7 @@ export function createBossBoardPluginService({ getHost = () => null, httpProvide
     return board(request, actor).catch(apiError);
   }
 
-  async function handleWeb(request, { isHarnessManager = false } = {}) {
+  async function handleWeb(request, { isHarnessManager = false, desktopOriginVerified = false } = {}) {
     const url = new URL(request.url);
     if (staticFiles.has(url.pathname)) {
       if (!['GET', 'HEAD'].includes(request.method)) return jsonResponse(405, { error: '操作方式不支持' });
@@ -143,8 +144,15 @@ export function createBossBoardPluginService({ getHost = () => null, httpProvide
     const host = getHost();
     if (!host || (isHarnessManager && !host.resolveTeamActor)) return jsonResponse(503, { status: 'unconfigured', error: '老板看板服务尚未连接' });
     // All transports, including Harness, must resolve the current employee before accessing the board.
+    // Only the authenticated adapter can supply the option. Never forward a browser assertion.
+    const headers = new Headers();
+    for (const key of ['cookie', 'authorization']) {
+      if (request.headers.has(key)) headers.set(key, request.headers.get(key));
+    }
+    desktopOriginVerified = desktopOriginVerified === true && Boolean(headers.get('cookie')) && !headers.has('authorization');
+    request = new Request(request.url, { method: request.method, headers, signal: request.signal });
     let actor;
-    try { actor = await host.resolveTeamActor?.(request); }
+    try { actor = await host.resolveTeamActor?.(request, { desktopOriginVerified }); }
     catch (error) { return apiError(error); }
     if (actor instanceof Response) return actor;
     if (!actor) return handleApi(request, null);

@@ -1,5 +1,5 @@
 import { bossBoardApiPath, bossBoardApiPaths, bossBoardSalesApiPath } from './board.mjs';
-import { createBossBoardPluginService, loadConfiguredHttpDepartments, jsonResponse } from './service.mjs';
+import { createBossBoardPluginService, desktopOriginHeader, loadConfiguredHttpDepartments, jsonResponse } from './service.mjs';
 
 export { createBossBoardPluginService } from './service.mjs';
 export const inject = ['webServer'];
@@ -25,6 +25,9 @@ async function writeResponse(res, webResponse, method = 'GET') {
   res.end(buf);
 }
 
+// Check the browser credentials before the proxy replaces Authorization with its service token.
+const desktopCookieOnly = request => Boolean(request.headers.get('cookie')) && !request.headers.has('authorization');
+
 function harnessProxy(request, { isHarnessManager = true } = {}, env = process.env) {
   const base = URL.parse(env.DSH_SALES_CORE_URL || '');
   const token = env.DSH_SALES_CORE_PROXY_TOKEN;
@@ -38,7 +41,9 @@ function harnessProxy(request, { isHarnessManager = true } = {}, env = process.e
   base.pathname = incoming.pathname === '/boss-board' ? '/internal/boss-board/harness' : isHarnessManager ? '/internal/boss-board/harness' + incoming.pathname.slice('/api/boss-board'.length) : incoming.pathname;
   base.search = incoming.search;
   // 代理凭据仅用于服务间通信，看板权限由独立服务按飞书会话核验。
-  const headers = { cookie: request.headers.get('cookie') || '', ...(isHarnessManager && { authorization: 'Bearer ' + token }) };
+  const desktopOriginVerified = isHarnessManager && desktopCookieOnly(request);
+  const headers = { cookie: request.headers.get('cookie') || '', ...(isHarnessManager && { authorization: 'Bearer ' + token }),
+    ...(desktopOriginVerified && { [desktopOriginHeader]: '1' }) };
   if (!isHarnessManager && incoming.pathname === bossBoardSalesApiPath && request.headers.has('authorization')) {
     // The sales host validates this credential. Never replace it with the browser's PC session.
     headers.authorization = request.headers.get('authorization');
@@ -54,7 +59,7 @@ export function apply(ctx) {
   const getHost = () => globalThis[HOST_BRIDGE];
   const service = createBossBoardPluginService({ getHost, httpProviders, logger: console });
   const managerFetch = request => !getHost() && process.env.DSH_SALES_CORE_URL
-    ? harnessProxy(request) : service.handleWeb(request, { isHarnessManager: true });
+    ? harnessProxy(request) : service.handleWeb(request, { isHarnessManager: true, desktopOriginVerified: desktopCookieOnly(request) });
   globalThis[PLUGIN_HANDLE] = service;
 
   let bossConnection;

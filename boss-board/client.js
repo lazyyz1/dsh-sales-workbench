@@ -7,6 +7,18 @@ const bundle = {
     const panelId = 'boss-board';
 
     const boardStyles = `
+      .bb-cohort { margin:0; padding:16px 22px; background:var(--bb-surface); border-bottom:1px solid var(--bb-line);
+        color:var(--bb-muted); font-size:12px; line-height:1.6; overflow-wrap:anywhere; }
+      .bb-cohort-head,.bb-cohort-notes { display:flex; align-items:center; flex-wrap:wrap; gap:4px 16px; }
+      .bb-cohort h2 { margin:0; font-size:15px; color:var(--bb-heading); font-weight:600; }
+      .bb-cohort dl { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:10px; margin:12px 0; }
+      .bb-cohort dd { color:var(--bb-heading); font-size:20px; margin:0; font-weight:600; }
+      .bb-cohort dl div:last-child { padding-left:16px; border-left:1px solid var(--bb-line); }
+      .bb-cohort dl div:last-child dd { color:var(--bb-blue); }
+      @media(max-width:660px) {
+        .bb-cohort dl { grid-template-columns:repeat(2,minmax(0,1fr)); }
+        .bb-cohort dl div:last-child { grid-column:1/-1; padding:0; border:0; }
+      }
       .bb-acq { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); margin:12px 0; padding:16px 0 0;
         background:var(--bb-surface); border:1px solid var(--bb-line); border-radius:13px; }
       .bb-acq div { padding:0 18px; border-left:1px solid var(--bb-line); }
@@ -1474,7 +1486,58 @@ const bundle = {
             h('button', { type: 'button', className: 'bb-btn bb-btn-primary', autoFocus: true, onClick: onConfirm }, '确认'))));
     }
 
-    function SalesExecutiveView({ dept, period, timezone, onNavigate }) {
+    const cohortBuckets = [
+      ['followed', '有跟进依据'], ['timePending', '时间待核'],
+      ['attemptOnly', '仅尝试联系'], ['noEvidence', '暂无跟进依据'],
+    ];
+    const cohortDetails = [
+      ['first', '首次新客'], ['unknownFirst', '首获待核'], ['transferred', '已转交'],
+      ['restricted', '勿扰'], ['closed', '已结案'], ['outOfPool', '已移出跟进池'], ['unassigned', '待分配'],
+    ];
+
+    // The legacy bundle runs without module imports. Keep this boundary in sync with cohortSummary.
+    function validCohort(c, asOf) {
+      if (c?.schemaVersion !== 1 || !['ok', 'partial'].includes(c.status) ||
+          typeof c.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(c.date)) return false;
+      const [start, end, at] = [c.window?.start, c.window?.end, c.asOf].map(value =>
+        typeof value === 'string' ? Date.parse(value) : NaN);
+      if (end - start !== 86400000 || new Date(end).toISOString() !== c.date + 'T14:00:00.000Z' ||
+          !(at >= end && at - end < 86400000) || new Date(at).toISOString() !== asOf) return false;
+      const count = (n, max) => Number.isSafeInteger(n) && n >= 0 && n <= max;
+      if (!count(c.total, Number.MAX_SAFE_INTEGER) || !count(c.actionable, c.total) ||
+          [...cohortBuckets, ...cohortDetails].some(([key]) => !count(c[key], c.total)) ||
+          c.followed + c.attemptOnly + c.noEvidence + c.timePending !== c.total ||
+          c.first + c.unknownFirst > c.total || c.actionable > c.noEvidence + c.attemptOnly) return false;
+      const version = Object.hasOwn(c, 'actionableRuleVersion');
+      if (version && !['legacy-v1', 'disposition-v1'].includes(c.actionableRuleVersion)) return false;
+      if (Object.hasOwn(c, 'waived') && (!version || !count(c.waived, c.total))) return false;
+      return !Object.hasOwn(c, 'shadowActionable') ||
+        (version && c.actionableRuleVersion === 'legacy-v1' && count(c.shadowActionable, c.actionable));
+    }
+
+    function cohortCard(c, range, asOf) {
+      if (range !== 'today' || c === undefined) return null;
+      if (!validCohort(c, asOf)) return h('p', { className: 'bb-cohort', role: 'status' },
+        '上个业务日进线跟踪暂不可用，请稍后刷新。');
+      const clock = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai',
+        month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+      const time = value => clock.format(Date.parse(value));
+      const details = cohortDetails.filter(([key]) => c[key] > 0);
+      if (Object.hasOwn(c, 'waived')) details.push(['waived', '本次无需上传']);
+      if (Object.hasOwn(c, 'shadowActionable')) details.push(['shadowActionable', '影子口径可复核']);
+      return h('section', { className: 'bb-cohort', 'aria-label': '上个业务日进线' },
+        h('div', { className: 'bb-cohort-head' },
+          h('h2', null, '上个业务日进线 · ', c.total, ' 位'),
+          c.status === 'partial' && h('span', { className: 'bb-pill', 'data-tone': 'orange' }, '数据不全，仅供参考'),
+          h('span', null, time(c.window.start), ' 至 ', time(c.window.end), ' · 跟进截至 ', time(asOf), '（北京时间）')),
+        h('dl', null, ...[...cohortBuckets, ['actionable', '可复核']].map(([key, label]) =>
+          h('div', { key }, h('dt', null, label), h('dd', { className: 'bb-num' }, c[key], ' 位')))),
+        h('div', { className: 'bb-cohort-notes' },
+          ...details.map(([key, label]) => h('span', { key }, label, ' ', c[key], ' 位')),
+          h('span', null, '可复核人数已包含在仅尝试和暂无依据中。补充状态可重叠，暂无依据不代表未联系。')));
+    }
+
+    function SalesExecutiveView({ dept, period, range, asOf, timezone, onNavigate }) {
       const [alertFilter, setAlertFilter] = useState('all');
       const [focusGrade, setFocusGrade] = useState('all');
       const [matrixQuery, setMatrixQuery] = useState('');
@@ -1729,6 +1792,7 @@ const bundle = {
           metricCell('待决雷达', teamAlerts.length, '条', '客户 ' + teamAlerts.filter(a => a.category === 'customer').length + ' 条 · 仅统计待处理提醒',
             null, teamAlerts.length ? 'red' : '', () => { clearScope(); setRailTab('radar'); setAlertFilter('all'); })),
 
+        !dept.boardSummaryOnly && cohortCard(dept.cohort, range, asOf),
         h('div', { className: 'bb-grid-row bb-row-analytics' },
           h('section', { className: 'bb-pane', 'aria-label': '本期业务量' },
             h('div', { className: 'bb-pane-head' }, h('div', { className: 'bb-pane-title' }, h('h2', null, '本期业务量')),
@@ -2320,6 +2384,24 @@ const bundle = {
       return data;
     }
 
+    function withoutSalesCohort(board) {
+      return { ...board, departments: board.departments.map(dept => {
+        if (dept.department !== 'sales') return dept;
+        const { cohort, ...rest } = dept;
+        return rest;
+      }) };
+    }
+
+    // Beijing 22:00 is 14:00 UTC. A sleeping tab may receive yesterday's response after the cutoff.
+    function cohortCutoff(board) {
+      if (board.range !== 'today' || !board.departments.some(d => d.department === 'sales' && d.cohort !== undefined))
+        return null;
+      const at = Date.parse(board.asOf);
+      if (!Number.isFinite(at)) return null;
+      const end = new Date(at).setUTCHours(14, 0, 0, 0);
+      return at < end ? end : end + 86400000;
+    }
+
     function BossBoardApp({ onNavigate, onSessionExpired }) {
       const [range, setRange] = useState('today');
       const [selectedTab, setSelectedTab] = useState('');
@@ -2332,6 +2414,8 @@ const bundle = {
       const [healthOpen, setHealthOpen] = useState(false);
       const [receivedAt,setReceivedAt] = useState('');
       const [healthError,setHealthError] = useState('');
+      const boardRequest = useRef(null);
+      const healthRequest = useRef(null);
       const [viewTick, setViewTick] = useState(0);
       const [fallbackDepts, setFallbackDepts] = useState(() => new Set());
       const [theme, setTheme] = useState(() => {
@@ -2354,25 +2438,66 @@ const bundle = {
 
       useEffect(() => viewRegistry.subscribe(() => setViewTick(v => v + 1)), []);
 
+      function clearSnapshot() {
+        boardRequest.current?.abort();
+        healthRequest.current?.abort();
+        bbMobileToken = null;
+        setBoard(null);
+        setHealthList([]);
+        setHealthOpen(false);
+        setReceivedAt('');
+        setHealthError('');
+      }
+
+      function refreshBoard() {
+        clearSnapshot();
+        setLoading(true);
+        setTick(v => v + 1);
+      }
+
       useEffect(() => {
+        // The office cookie may change in another tab or while this page is in the back/forward cache.
+        const visibility = () => { if (document.hidden) clearSnapshot(); else refreshBoard(); };
+        const restore = event => { if (event.persisted) refreshBoard(); };
+        document.addEventListener('visibilitychange', visibility);
+        window.addEventListener('pageshow', restore);
+        return () => {
+          document.removeEventListener('visibilitychange', visibility);
+          window.removeEventListener('pageshow', restore);
+        };
+      }, []);
+
+      useEffect(() => {
+        clearSnapshot();
         const controller = new AbortController();
+        boardRequest.current = controller;
+        let cutoffTimer;
         setLoading(true);
         setError('');
-        Promise.all([
-          fetchBoardJson('/api/boss-board/v1/board?range=' + range, controller.signal).then(data=>{
-            if (!Array.isArray(data?.departments) || !data?.period) throw new Error('看板数据不完整，请重试。');
-            return data;
-          }),
-          fetchBoardJson('/api/boss-board/v1/departments',controller.signal).catch(error=>{
+        fetchBoardJson('/api/boss-board/v1/board?range=' + range, controller.signal).then(async boardData => {
+          if (controller.signal.aborted) return;
+          if (!Array.isArray(boardData?.departments) || !boardData.period || boardData.range !== range)
+            throw new Error('看板数据不完整，请重试。');
+          const summary = boardData.boardSummaryOnly === true;
+          if (summary) boardData = withoutSalesCohort(boardData);
+          const healthData = summary ? null : await fetchBoardJson('/api/boss-board/v1/departments', controller.signal).catch(error => {
             if ([401,403].includes(error.status)) throw error;
             return null;
-          }),
-        ]).then(([boardData, healthData]) => {
+          });
           if (controller.signal.aborted) return;
           setAccessDenied(null);
-          setBoard(boardData);
+          const expire = () => {
+            if (controller.signal.aborted) return;
+            setBoard({ ...withoutSalesCohort(boardData), cohortExpired: true });
+          };
+          const cutoff = cohortCutoff(boardData);
+          if (cutoff !== null && cutoff <= Date.now()) expire();
+          else {
+            setBoard(boardData);
+            if (cutoff !== null) cutoffTimer = setTimeout(expire, cutoff - Date.now());
+          }
           setHealthList(Array.isArray(healthData?.departments) ? healthData.departments : []);
-          setHealthError(Array.isArray(healthData?.departments) ? '' : '部门连接状态未更新，请刷新核对。');
+          setHealthError(summary || Array.isArray(healthData?.departments) ? '' : '部门连接状态未更新，请刷新核对。');
           setReceivedAt(new Date().toLocaleTimeString('zh-CN',{hour12:false}));
           setSelectedTab(current => {
             const visible = (boardData.departments || []).filter(d => d.status !== 'forbidden');
@@ -2384,14 +2509,11 @@ const bundle = {
             return visible[0]?.department || 'overview';
           });
           setLoading(false);
-        }, failure => {
+        }).catch(failure => {
           if (controller.signal.aborted) return;
+          clearSnapshot();
           setLoading(false);
           if (failure.status === 401 || failure.status === 403) {
-            bbMobileToken = null;
-            setBoard(null);
-            setHealthList([]);
-            setHealthOpen(false); setReceivedAt(''); setHealthError('');
             setAccessDenied({
               status: failure.status,
               code: failure.payload?.code || (failure.status === 401 ? 'LOGIN_REQUIRED' : 'BOSS_BOARD_FORBIDDEN'),
@@ -2410,25 +2532,37 @@ const bundle = {
           setAccessDenied(null);
           setError(/[一-鿿]/.test(failure.message) ? failure.message : '看板连接中断，请重试。');
         });
-        return () => controller.abort();
+        return () => {
+          controller.abort();
+          healthRequest.current?.abort();
+          clearTimeout(cutoffTimer);
+        };
       }, [range, tick]);
 
+      const canReadHealth = board && !board.boardSummaryOnly && !loading;
+      const snapshotRequest = boardRequest.current;
       const refreshHealthOnly = () => {
-        fetchBoardJson('/api/boss-board/v1/departments').then(res => {
+        if (!canReadHealth || snapshotRequest?.signal.aborted) return;
+        healthRequest.current?.abort();
+        const controller = new AbortController();
+        healthRequest.current = controller;
+        fetchBoardJson('/api/boss-board/v1/departments', controller.signal).then(res => {
+          if (controller.signal.aborted) return;
           if (!Array.isArray(res?.departments)) throw new Error('状态读取失败');
           setHealthError('');
           setHealthList(res.departments);
         }).catch(error => {
-          setHealthError('部门状态未更新，请刷新核对。');
-          if ([401,403].includes(error.status)) {
-            setHealthOpen(false);setBoard(null);setHealthList([]);setTick(v=>v+1);
-          }
+          if (controller.signal.aborted) return;
+          clearSnapshot();
+          if ([401,403].includes(error.status)) setTick(v => v + 1);
+          else setError('部门状态未更新，请刷新核对。');
         });
       };
 
       const visibleDepts = useMemo(() => {
         const fromBoard = (board?.departments || []).filter(d => d.status !== 'forbidden');
         const map = new Map(fromBoard.map(d => [d.department, d]));
+        if (board?.boardSummaryOnly) return fromBoard;
         for (const custom of viewRegistry.listDepartmentViews()) {
           if (custom.requiresSnapshot && !map.has(custom.id)) continue;
           if (!map.has(custom.id)) {
@@ -2442,7 +2576,7 @@ const bundle = {
       const totalCount = Math.max(visibleDepts.length, healthList.filter(d => d.status !== 'forbidden').length);
       const timezone = board?.timezone || 'Asia/Shanghai';
       const activeDept = visibleDepts.find(d => d.department === selectedTab);
-      const customDescriptor = selectedTab && selectedTab !== 'overview' && !fallbackDepts.has(selectedTab)
+      const customDescriptor = !board?.boardSummaryOnly && selectedTab && selectedTab !== 'overview' && !fallbackDepts.has(selectedTab)
         ? viewRegistry.getDepartmentView(selectedTab)
         : null;
       const salesWorkbenchLink = visibleDepts.find(d => d.department === 'sales')?.workbenchLink || null;
@@ -2530,9 +2664,9 @@ const bundle = {
                     type: 'button',
                     'aria-pressed': range === val,
                     disabled:loading,
-                    onClick: () => {if (range!==val) {setBoard(null);setReceivedAt('');setLoading(true);setRange(val);}},
+                    onClick: () => { if (range !== val) { clearSnapshot(); setLoading(true); setRange(val); } },
                   }, label))),
-              h('button', {
+              canReadHealth && h('button', {
                 type: 'button',
                 className: 'bb-btn bb-num',
                 onClick: () => { setHealthOpen(true); refreshHealthOnly(); },
@@ -2549,7 +2683,7 @@ const bundle = {
                 type: 'button',
                 className: 'bb-btn bb-btn-icon',
                 disabled: loading,
-                onClick: () => setTick(v => v + 1),
+                onClick: refreshBoard,
                 'aria-label': '刷新看板数据',
                 title: '刷新数据',
               }, h(Icon, { name: 'refresh', size: 13, className: loading ? 'bb-spin' : '' })),
@@ -2562,6 +2696,7 @@ const bundle = {
           h('div', { className: 'bb-progress', 'data-loading': loading ? 'true' : 'false' }),
 
           healthError && board && !loading && h('div',{className:'bb-container-pad bb-meta-line',role:'status'},healthError),
+          board?.cohortExpired && h('p', { className: 'bb-cohort', role: 'status' }, '北京时间已过 22 点，请刷新看板查看新批次。'),
           error && h('div', { className: 'bb-container-pad' },
             h('section', { className: 'bb-card', role: 'alert' },
               h('div', { className: 'bb-card-head' },
@@ -2594,12 +2729,14 @@ const bundle = {
                   data: activeDept,
                   board,
                   loading,
-                  refresh: () => setTick(v => v + 1),
+                  refresh: refreshBoard,
                   onNavigate: handleNavigate,
                 }))
                 : selectedTab === 'sales' && activeDept && !['unconfigured', 'forbidden'].includes(activeDept.status)
                   ? h(SalesExecutiveView, {
                     dept: activeDept,
+                    range,
+                    asOf: board?.asOf,
                     period: board.period,
                     timezone,
                     onNavigate: handleNavigate,
@@ -2611,7 +2748,7 @@ const bundle = {
                     onNavigate: handleNavigate,
                   }))),
 
-        healthOpen && h(DepartmentHealthModal, {
+        canReadHealth && healthOpen && h(DepartmentHealthModal, {
           departments: healthList.length ? healthList : visibleDepts.map(d => ({
             id: d.department, label: d.label, status: d.status, watermark: d.watermark,
           })),

@@ -45,7 +45,7 @@ function timing(board) {
 
 // This allowlist is applied both inside Core and again at the office gateway.
 // Invalid counts, a stale batch or an invalid interval must never become zero.
-function cohortSummary(value, asOf) {
+export function cohortSummary(value, asOf) {
   const missing = { schemaVersion:1, status:'unavailable' };
   if (value?.schemaVersion !== 1 || !['ok','partial'].includes(value.status)) return missing;
   const date = day(value.date), start = iso(value.window?.start), end = iso(value.window?.end);

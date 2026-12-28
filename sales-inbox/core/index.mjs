@@ -133,7 +133,7 @@ import { DailyError } from '../sales-daily.mjs';
 import { createIntakeHostSync, intakeEventsFetcher } from '../modules/intake-master/host-sync.mjs';
 import { collectSalesBoardV2Signals } from '../platform/boss-board-v2-signals.mjs';
 import { boardWindow, bossBoardPath, bossSalesPath, createBossBoard, salesBoardProjection } from '../platform/boss-board.mjs';
-import { bossBoardSummaryPath } from '../platform/board-summary.mjs';
+import { bossBoardSummaryPath, cohortSummary } from '../platform/board-summary.mjs';
 import { MOBILE_BEARER_PATTERN } from '../modules/shared/contracts.mjs';
 import { createMobileBossRoutes } from '../modules/mobile-api/boss-radar.mjs';
 import { createMobileSpaHandler } from '../modules/mobile-web/spa-handler.mjs';
@@ -1459,19 +1459,22 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       if (!can(actor, 'boss:board') || !can(actor, 'sales:board:read')) throw new RequestError(403, '没有销售看板权限');
       return withReadProjection(() => {
         const board = salesBoardProvider.read(query, null, null, actor);
-        if (!actor.includeSalesCohort || query.range !== 'today' || query.scope !== 'ALL' ||
+        if (actor.includeSalesCohort !== true || actor.transport !== 'desktop_cookie' ||
+            (actor.includeSalesOperations !== true && sourceEnv.DSH_SALES_LEGACY_BOARD_COHORT !== '1') ||
+            query.range !== 'today' || query.scope !== 'ALL' ||
             actor.boardSummaryOnly || board.status !== 'ok') return board;
         actor.assertCurrent();
         const person = accounts.directory.get(actor.realActorId);
         if (!explicitBoss(actor.realActorId) || !person || !accounts.officeRolesFor(person).sales ||
             !bossCohortEnabled(sourceEnv, actor.realActorId)) return board;
         // Period flow and current stock are separate from the prior intake batch.
-        board.operations = {
+        if (actor.includeSalesOperations === true) board.operations = {
           firstContacted:board.v2Funnel?.flow.find(item => item.key === 'firstContacted')?.count,
           saOverdue:board.v2Summary?.saOverdue,
         };
         try {
-          board.cohort = collectSalesCohort({ ...cohortOptions(Date.parse(query.asOf)), actor, explicitBoss });
+          const raw = collectSalesCohort({ ...cohortOptions(Date.parse(query.asOf)), actor, explicitBoss });
+          board.cohort = cohortSummary(raw, query.asOf);
         } catch (error) {
           if (error?.status === 401 || error?.status === 403) throw error;
           logger.warn?.('[sales-cohort] 无法核对进线批次，原看板指标保留');
@@ -1485,9 +1488,12 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     people: () => accounts.members()
       .filter(row => row.status === 'active' && row.feishu_tenant === companyIdentity()?.tenantKey)
       .map(row => ({ personId: row.id, name: row.name, department: accounts.rolesFor(row).includes('sales_rep') ? 'sales' : null })),
-    async resolveTeamActor(request) {
+    async resolveTeamActor(request, { desktopOriginVerified = false } = {}) {
+      const url = new URL(request.url);
+      const isSummaryPath = url.pathname === bossBoardSummaryPath;
+      const legacy = url.pathname === bossBoardPath + '/board' || url.pathname === bossSalesPath;
       const authorization = request.headers.get('authorization');
-      if (new URL(request.url).pathname === bossSalesPath && authorization !== null) {
+      if (url.pathname === bossSalesPath && authorization !== null) {
         if (!MOBILE_BEARER_PATTERN.test(authorization)) return reply(401, { code: 'INVALID_BEARER', error: '移动端登录凭证无效' });
         const unauthorized = () => reply(401, { error: '移动会话无效或已过期', code: 'UNAUTHORIZED' });
         const tenantKey = companyIdentity()?.tenantKey;
@@ -1509,21 +1515,53 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
         }
       }
       const appId = await feishuLogin?.teamAppId?.();
-      const signedIn = accounts.teamSession(request.headers.get('cookie'), appId, companyIdentity?.()?.tenantKey);
+      const cookie = request.headers.get('cookie');
+      const tenantKey = companyIdentity()?.tenantKey;
+      const signedIn = accounts.teamSession(cookie, appId, tenantKey);
       if (!signedIn) return reply(401, { error: '请用公司的飞书账号扫码登录' });
       const actor = accounts.boardActorFor(signedIn);
-      if (new URL(request.url).pathname === bossBoardSummaryPath &&
+      if (isSummaryPath &&
           (!actor || signedIn.configuredBoardRole !== 'boss' || !explicitBoss(signedIn.person.id))) {
         return reply(403, { error:'仅限本公司明确授权的老板', code:'PLUGIN_DENIED' });
       }
-      if (!actor || (new URL(request.url).pathname === bossSalesPath && !can(actor, 'sales:board:read'))) {
+      if (!actor || (url.pathname === bossSalesPath && !can(actor, 'sales:board:read'))) {
         return reply(403, { error: '你没有老板看板岗位权限，请联系管理员', code: 'PLUGIN_DENIED' });
       }
-      if (new URL(request.url).pathname === bossBoardSummaryPath && bossCohortEnabled(sourceEnv, signedIn.person.id) &&
-          !actor.boardSummaryOnly && !signedIn.salesRevoked && signedIn.pluginRoles?.sales) {
-        return Object.freeze({ ...actor, includeSalesCohort:true });
+      if (!legacy && !isSummaryPath) return actor;
+
+      const today = request.method === 'GET' && authorization === null &&
+        (!url.searchParams.size || (url.searchParams.size === 1 && url.searchParams.get('range') === 'today'));
+      function eligible(session, current) {
+        return today && (isSummaryPath || (desktopOriginVerified === true &&
+          sourceEnv.DSH_SALES_LEGACY_BOARD_COHORT === '1')) &&
+          !current.boardSummaryOnly && !session.salesRevoked && Boolean(session.pluginRoles?.sales) &&
+          session.configuredBoardRole === 'boss' && explicitBoss(session.person.id) &&
+          can(current, 'customers:read') && ['boss:board', 'sales:board:read'].every(permission =>
+            can(current, permission) && current.scopeOf(permission) === 'ALL') &&
+          bossCohortEnabled(sourceEnv, session.person.id);
       }
-      return actor;
+      const include = eligible(signedIn, actor);
+      // Keep the cookie inside Core. The final check runs after all department reads, even with 4A off.
+      async function verifyBoardResponse(asOf) {
+        const currentApp = await feishuLogin?.teamAppId?.();
+        const currentTenant = companyIdentity()?.tenantKey;
+        const session = accounts.teamSession(cookie, currentApp, currentTenant, { touch: false });
+        if (!session || currentApp !== appId || currentTenant !== tenantKey ||
+            session.key !== signedIn.key || session.person.id !== actor.realActorId)
+          throw new RequestError(401, '请重新登录工作台');
+        const current = accounts.boardActorFor(session);
+        if (!current || session.configuredBoardRole !== signedIn.configuredBoardRole ||
+            current.boardSummaryOnly !== actor.boardSummaryOnly || !can(current, 'boss:board') ||
+            (can(actor, 'sales:board:read') && !can(current, 'sales:board:read')) ||
+            (isSummaryPath && !explicitBoss(session.person.id)))
+          throw new RequestError(403, '看板权限已撤销');
+        if (!include || !eligible(session, current)) return false;
+        const profile = readProfile();
+        return lastCompletedDate(Date.parse(asOf), profile) === lastCompletedDate(now(), profile);
+      }
+      return Object.freeze({ ...actor, verifyBoardResponse, ...(include && {
+        transport: 'desktop_cookie', includeSalesCohort: true, includeSalesOperations: isSummaryPath,
+      }) });
     },
   };
   const tenantId = () => companyIdentity()?.tenantKey;

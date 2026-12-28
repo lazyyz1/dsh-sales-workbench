@@ -6,7 +6,11 @@
 
 ### 4A 销售经营数字与同批进线（已部署，老板端未开启）
 
-销售 Core 的 `DSH_SALES_COHORT=1` 仅允许在原独立经营汇总的 `GET /api/boss-board/v1/summary?range=today` 上附加销售汇总字段，未传 range 时沿用 today。独立老板入口仍按原开关和员工名单单独判断。查询限当前公司显式老板、在职、有有效销售资格、看板及销售看板范围均为全公司的会话。已移出销售的汇总身份、普通销售、人事限定视图不能取得新增字段。保留旧版看板与移动端现有范围。客户端不可指定员工、租户、统计日期或任意观察时间。
+销售 Core 按 `DSH_SALES_COHORT=1` 和原员工名单 `DSH_SALES_COHORT_EMPLOYEES` 判断 4A 资格。查询限当前公司显式老板、在职、有有效销售资格、可读客户、看板及销售看板范围均为全公司的会话。已移出销售的汇总身份、普通销售、人事限定视图不能取得新增字段。只支持 GET 和 `range=today`（省略沿用 today），客户端不可指定员工、租户、统计日期或任意观察时间。
+
+- 独立经营汇总 `/api/boss-board/v1/summary` 仍按原独立入口、员工名单和 4A 规则判断，不受旧桌面开关影响。只有此入口可附加下述 `operations`。
+- 旧桌面 `/boss-board`（A1 本地候选，默认关闭）仅在上述 4A 条件成立且 `DSH_SALES_LEGACY_BOARD_COHORT` 严格为字符串 `1` 时，允许 `/api/boss-board/v1/board` 的销售部门和 `/api/boss-board/v1/departments/sales` 根对象附加只读 `cohort`。仅接收 Harness 核验来源的桌面 Cookie，原请求携带任何 Authorization（含混合凭据）均不授予桌面 4A。移动 Bearer、看板根接口、健康接口及其他别名和路径不扩展。客户端声明和网关宽限缓存不能授权。
+- 三个入口均以 Core 实查的本人会话为准，桌面请求返回前不续期复验。会话、租户、基础看板资格或原销售任期失效返回 401/403。仅附加资格收回、开关关闭、名单缩减或跨北京时间 22 点时省略批次。已授权但无法核算时返回 `unavailable`，不补零。批次与看板使用同一 `asOf`，不含人员、客户、原文或下钻链接。
 
 - `departments` 中的 sales 项可带 `operations.firstContacted`（本期首次联系）和 `operations.saOverdue`（当前逾期 S/A 人数）。两项取自原看板，数据缺失时显示未知。它们不用于计算同批跟进率。
 - `cohort` 以已结束的上一个销售业务日为批次，沿用每日新增的唯一获客记录。北京时间 22:00 含起点、不含终点。窗口开始、结束和本次查询时刻分别为 `window.start`、`window.end`、`asOf`，以 UTC ISO 时间传输，`date` 为该窗口结束时的北京日期。周、月视图不混入该日批次。

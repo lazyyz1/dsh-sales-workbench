@@ -11,6 +11,24 @@
       return data;
     }
 
+    function withoutSalesCohort(board) {
+      return { ...board, departments: board.departments.map(dept => {
+        if (dept.department !== 'sales') return dept;
+        const { cohort, ...rest } = dept;
+        return rest;
+      }) };
+    }
+
+    // Beijing 22:00 is 14:00 UTC. A sleeping tab may receive yesterday's response after the cutoff.
+    function cohortCutoff(board) {
+      if (board.range !== 'today' || !board.departments.some(d => d.department === 'sales' && d.cohort !== undefined))
+        return null;
+      const at = Date.parse(board.asOf);
+      if (!Number.isFinite(at)) return null;
+      const end = new Date(at).setUTCHours(14, 0, 0, 0);
+      return at < end ? end : end + 86400000;
+    }
+
     function BossBoardApp({ onNavigate, onSessionExpired }) {
       const [range, setRange] = useState('today');
       const [selectedTab, setSelectedTab] = useState('');
@@ -23,6 +41,8 @@
       const [healthOpen, setHealthOpen] = useState(false);
       const [receivedAt,setReceivedAt] = useState('');
       const [healthError,setHealthError] = useState('');
+      const boardRequest = useRef(null);
+      const healthRequest = useRef(null);
       const [viewTick, setViewTick] = useState(0);
       const [fallbackDepts, setFallbackDepts] = useState(() => new Set());
       const [theme, setTheme] = useState(() => {
@@ -45,25 +65,66 @@
 
       useEffect(() => viewRegistry.subscribe(() => setViewTick(v => v + 1)), []);
 
+      function clearSnapshot() {
+        boardRequest.current?.abort();
+        healthRequest.current?.abort();
+        bbMobileToken = null;
+        setBoard(null);
+        setHealthList([]);
+        setHealthOpen(false);
+        setReceivedAt('');
+        setHealthError('');
+      }
+
+      function refreshBoard() {
+        clearSnapshot();
+        setLoading(true);
+        setTick(v => v + 1);
+      }
+
       useEffect(() => {
+        // The office cookie may change in another tab or while this page is in the back/forward cache.
+        const visibility = () => { if (document.hidden) clearSnapshot(); else refreshBoard(); };
+        const restore = event => { if (event.persisted) refreshBoard(); };
+        document.addEventListener('visibilitychange', visibility);
+        window.addEventListener('pageshow', restore);
+        return () => {
+          document.removeEventListener('visibilitychange', visibility);
+          window.removeEventListener('pageshow', restore);
+        };
+      }, []);
+
+      useEffect(() => {
+        clearSnapshot();
         const controller = new AbortController();
+        boardRequest.current = controller;
+        let cutoffTimer;
         setLoading(true);
         setError('');
-        Promise.all([
-          fetchBoardJson('/api/boss-board/v1/board?range=' + range, controller.signal).then(data=>{
-            if (!Array.isArray(data?.departments) || !data?.period) throw new Error('看板数据不完整，请重试。');
-            return data;
-          }),
-          fetchBoardJson('/api/boss-board/v1/departments',controller.signal).catch(error=>{
+        fetchBoardJson('/api/boss-board/v1/board?range=' + range, controller.signal).then(async boardData => {
+          if (controller.signal.aborted) return;
+          if (!Array.isArray(boardData?.departments) || !boardData.period || boardData.range !== range)
+            throw new Error('看板数据不完整，请重试。');
+          const summary = boardData.boardSummaryOnly === true;
+          if (summary) boardData = withoutSalesCohort(boardData);
+          const healthData = summary ? null : await fetchBoardJson('/api/boss-board/v1/departments', controller.signal).catch(error => {
             if ([401,403].includes(error.status)) throw error;
             return null;
-          }),
-        ]).then(([boardData, healthData]) => {
+          });
           if (controller.signal.aborted) return;
           setAccessDenied(null);
-          setBoard(boardData);
+          const expire = () => {
+            if (controller.signal.aborted) return;
+            setBoard({ ...withoutSalesCohort(boardData), cohortExpired: true });
+          };
+          const cutoff = cohortCutoff(boardData);
+          if (cutoff !== null && cutoff <= Date.now()) expire();
+          else {
+            setBoard(boardData);
+            if (cutoff !== null) cutoffTimer = setTimeout(expire, cutoff - Date.now());
+          }
           setHealthList(Array.isArray(healthData?.departments) ? healthData.departments : []);
-          setHealthError(Array.isArray(healthData?.departments) ? '' : '部门连接状态未更新，请刷新核对。');
+          setHealthError(summary || Array.isArray(healthData?.departments) ? '' : '部门连接状态未更新，请刷新核对。');
           setReceivedAt(new Date().toLocaleTimeString('zh-CN',{hour12:false}));
           setSelectedTab(current => {
             const visible = (boardData.departments || []).filter(d => d.status !== 'forbidden');
@@ -75,14 +136,11 @@
             return visible[0]?.department || 'overview';
           });
           setLoading(false);
-        }, failure => {
+        }).catch(failure => {
           if (controller.signal.aborted) return;
+          clearSnapshot();
           setLoading(false);
           if (failure.status === 401 || failure.status === 403) {
-            bbMobileToken = null;
-            setBoard(null);
-            setHealthList([]);
-            setHealthOpen(false); setReceivedAt(''); setHealthError('');
             setAccessDenied({
               status: failure.status,
               code: failure.payload?.code || (failure.status === 401 ? 'LOGIN_REQUIRED' : 'BOSS_BOARD_FORBIDDEN'),
@@ -101,25 +159,37 @@
           setAccessDenied(null);
           setError(/[一-鿿]/.test(failure.message) ? failure.message : '看板连接中断，请重试。');
         });
-        return () => controller.abort();
+        return () => {
+          controller.abort();
+          healthRequest.current?.abort();
+          clearTimeout(cutoffTimer);
+        };
       }, [range, tick]);
 
+      const canReadHealth = board && !board.boardSummaryOnly && !loading;
+      const snapshotRequest = boardRequest.current;
       const refreshHealthOnly = () => {
-        fetchBoardJson('/api/boss-board/v1/departments').then(res => {
+        if (!canReadHealth || snapshotRequest?.signal.aborted) return;
+        healthRequest.current?.abort();
+        const controller = new AbortController();
+        healthRequest.current = controller;
+        fetchBoardJson('/api/boss-board/v1/departments', controller.signal).then(res => {
+          if (controller.signal.aborted) return;
           if (!Array.isArray(res?.departments)) throw new Error('状态读取失败');
           setHealthError('');
           setHealthList(res.departments);
         }).catch(error => {
-          setHealthError('部门状态未更新，请刷新核对。');
-          if ([401,403].includes(error.status)) {
-            setHealthOpen(false);setBoard(null);setHealthList([]);setTick(v=>v+1);
-          }
+          if (controller.signal.aborted) return;
+          clearSnapshot();
+          if ([401,403].includes(error.status)) setTick(v => v + 1);
+          else setError('部门状态未更新，请刷新核对。');
         });
       };
 
       const visibleDepts = useMemo(() => {
         const fromBoard = (board?.departments || []).filter(d => d.status !== 'forbidden');
         const map = new Map(fromBoard.map(d => [d.department, d]));
+        if (board?.boardSummaryOnly) return fromBoard;
         for (const custom of viewRegistry.listDepartmentViews()) {
           if (custom.requiresSnapshot && !map.has(custom.id)) continue;
           if (!map.has(custom.id)) {
@@ -133,7 +203,7 @@
       const totalCount = Math.max(visibleDepts.length, healthList.filter(d => d.status !== 'forbidden').length);
       const timezone = board?.timezone || 'Asia/Shanghai';
       const activeDept = visibleDepts.find(d => d.department === selectedTab);
-      const customDescriptor = selectedTab && selectedTab !== 'overview' && !fallbackDepts.has(selectedTab)
+      const customDescriptor = !board?.boardSummaryOnly && selectedTab && selectedTab !== 'overview' && !fallbackDepts.has(selectedTab)
         ? viewRegistry.getDepartmentView(selectedTab)
         : null;
       const salesWorkbenchLink = visibleDepts.find(d => d.department === 'sales')?.workbenchLink || null;
@@ -221,9 +291,9 @@
                     type: 'button',
                     'aria-pressed': range === val,
                     disabled:loading,
-                    onClick: () => {if (range!==val) {setBoard(null);setReceivedAt('');setLoading(true);setRange(val);}},
+                    onClick: () => { if (range !== val) { clearSnapshot(); setLoading(true); setRange(val); } },
                   }, label))),
-              h('button', {
+              canReadHealth && h('button', {
                 type: 'button',
                 className: 'bb-btn bb-num',
                 onClick: () => { setHealthOpen(true); refreshHealthOnly(); },
@@ -240,7 +310,7 @@
                 type: 'button',
                 className: 'bb-btn bb-btn-icon',
                 disabled: loading,
-                onClick: () => setTick(v => v + 1),
+                onClick: refreshBoard,
                 'aria-label': '刷新看板数据',
                 title: '刷新数据',
               }, h(Icon, { name: 'refresh', size: 13, className: loading ? 'bb-spin' : '' })),
@@ -253,6 +323,7 @@
           h('div', { className: 'bb-progress', 'data-loading': loading ? 'true' : 'false' }),
 
           healthError && board && !loading && h('div',{className:'bb-container-pad bb-meta-line',role:'status'},healthError),
+          board?.cohortExpired && h('p', { className: 'bb-cohort', role: 'status' }, '北京时间已过 22 点，请刷新看板查看新批次。'),
           error && h('div', { className: 'bb-container-pad' },
             h('section', { className: 'bb-card', role: 'alert' },
               h('div', { className: 'bb-card-head' },
@@ -285,12 +356,14 @@
                   data: activeDept,
                   board,
                   loading,
-                  refresh: () => setTick(v => v + 1),
+                  refresh: refreshBoard,
                   onNavigate: handleNavigate,
                 }))
                 : selectedTab === 'sales' && activeDept && !['unconfigured', 'forbidden'].includes(activeDept.status)
                   ? h(SalesExecutiveView, {
                     dept: activeDept,
+                    range,
+                    asOf: board?.asOf,
                     period: board.period,
                     timezone,
                     onNavigate: handleNavigate,
@@ -302,7 +375,7 @@
                     onNavigate: handleNavigate,
                   }))),
 
-        healthOpen && h(DepartmentHealthModal, {
+        canReadHealth && healthOpen && h(DepartmentHealthModal, {
           departments: healthList.length ? healthList : visibleDepts.map(d => ({
             id: d.department, label: d.label, status: d.status, watermark: d.watermark,
           })),

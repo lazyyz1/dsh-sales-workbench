@@ -1,4 +1,16 @@
     const boardStyles = `
+      .bb-cohort { margin:0; padding:16px 22px; background:var(--bb-surface); border-bottom:1px solid var(--bb-line);
+        color:var(--bb-muted); font-size:12px; line-height:1.6; overflow-wrap:anywhere; }
+      .bb-cohort-head,.bb-cohort-notes { display:flex; align-items:center; flex-wrap:wrap; gap:4px 16px; }
+      .bb-cohort h2 { margin:0; font-size:15px; color:var(--bb-heading); font-weight:600; }
+      .bb-cohort dl { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:10px; margin:12px 0; }
+      .bb-cohort dd { color:var(--bb-heading); font-size:20px; margin:0; font-weight:600; }
+      .bb-cohort dl div:last-child { padding-left:16px; border-left:1px solid var(--bb-line); }
+      .bb-cohort dl div:last-child dd { color:var(--bb-blue); }
+      @media(max-width:660px) {
+        .bb-cohort dl { grid-template-columns:repeat(2,minmax(0,1fr)); }
+        .bb-cohort dl div:last-child { grid-column:1/-1; padding:0; border:0; }
+      }
       .bb-acq { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); margin:12px 0; padding:16px 0 0;
         background:var(--bb-surface); border:1px solid var(--bb-line); border-radius:13px; }
       .bb-acq div { padding:0 18px; border-left:1px solid var(--bb-line); }

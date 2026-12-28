@@ -1,7 +1,7 @@
 import { attendanceStates, boardStatuses, metricIdPattern } from './contract.mjs';
 import { resolveDrilldown } from './drilldowns.mjs';
 import { canAccessOwner, canActor } from './registry.mjs';
-import { summaryBoard, summaryDepartment, bossBoardSummaryPath } from './summary.mjs';
+import { cohortSummary, summaryBoard, summaryDepartment, bossBoardSummaryPath } from './summary.mjs';
 
 export const bossBoardApiPath = '/api/boss-board/v1';
 export const bossBoardViewApiPath = '/api/boss-board/v1/board';
@@ -68,8 +68,18 @@ function jsonReply(status, body) {
   });
 }
 
-function enrichSalesBoard(baseBoard, result) {
-  const board = { ...baseBoard, ...result, department: 'sales' };
+function enrichSalesBoard(board, result, actor, path) {
+  // Snapshot timing and scope belong to this request, never to the department provider.
+  for (const key of ['label', 'watermark', 'coverage', 'metrics', 'sections', 'alerts', 'members',
+    'focus', 'v2Summary', 'acquisitions', 'v2Funnel', 'byWecomAccount', 'bySales']) {
+    if (Object.hasOwn(result, key)) board[key] = result[key];
+  }
+  if (actor.includeSalesCohort === true && !actor.boardSummaryOnly && board.status === 'ok' &&
+      board.range === 'today' && board.scope === 'ALL' && result.cohort !== undefined &&
+      [bossBoardSummaryPath, bossBoardViewApiPath, bossBoardSalesApiPath].includes(path)) {
+    board.cohort = cohortSummary(result.cohort, board.asOf);
+    if (path === bossBoardSummaryPath && actor.includeSalesOperations === true) board.operations = result.operations;
+  }
   const funnelMetricIds = (board.metrics || [])
     .filter(m => m.metricId.includes('.funnel.'))
     .map(m => m.metricId);
@@ -257,7 +267,7 @@ export function createStandaloneBossBoard({ registry, profile, now = Date.now, p
           if (['forbidden', 'unconfigured'].includes(result?.status)) {
             return base(id, meta.label, query, result.status);
           }
-          return enrichSalesBoard(base(id, meta.label, query, result?.status || 'ok'), result);
+          return enrichSalesBoard(base(id, meta.label, query, result?.status || 'ok'), result, actor, url.pathname);
         }
         return externalBoard(id, meta.label, query, result, roster, actor);
       } catch (error) {
@@ -266,26 +276,31 @@ export function createStandaloneBossBoard({ registry, profile, now = Date.now, p
       }
     }
 
+    // Recheck the original session after fan-out, before even projecting a summary.
+    async function respond(salesBoard, project) {
+      const allowed = await actor.verifyBoardResponse?.(query.asOf);
+      await actor.assertCurrent?.();
+      if (salesBoard && allowed !== true) delete salesBoard.cohort;
+      return jsonReply(200, project());
+    }
+
     // Sales-only short-circuit: ZERO synchronous remote calls to HR / AM / Production
     if ([bossBoardSalesApiPath, '/sales/team-api/boss-board-sales'].includes(url.pathname)) {
       const salesBoard = await loadDepartment('sales');
-      actor?.assertCurrent?.();
-      if (summary) return jsonReply(200, summaryDepartment(salesBoard));
+      if (summary) return respond(salesBoard, () => summaryDepartment(salesBoard));
       const cachedHr = reg.cachedAttendance(snapshot, actor);
       overlayAttendance(salesBoard, cachedHr, actor);
-      return jsonReply(200, salesBoard);
+      return respond(salesBoard, () => salesBoard);
     }
 
     if (summary) {
       const ids = ['sales', 'hr'].filter(id => canActor(actor, id + ':board:read') &&
         (id === 'sales' || reg.departmentMeta(id).configured));
       const boards = await Promise.all(ids.map(loadDepartment));
-      actor.assertCurrent?.();
-      return jsonReply(200, summaryBoard(query, boards));
+      return respond(boards.find(row => row.department === 'sales'), () => summaryBoard(query, boards));
     }
     const ids = reg.listDepartmentIds();
     const results = await Promise.all(ids.map(loadDepartment));
-    actor?.assertCurrent?.();
     const salesBoard = results.find(row => row.department === 'sales');
     const hrBoard = results.find(row => row.department === 'hr');
     if (salesBoard) overlayAttendance(salesBoard, hrBoard, actor);
@@ -301,7 +316,7 @@ export function createStandaloneBossBoard({ registry, profile, now = Date.now, p
     }
 
     const activeDepts = results.filter(row => row.status !== 'forbidden');
-    return jsonReply(200, {
+    return respond(salesBoard, () => ({
       ...base('all', '老板看板', query, 'ok'),
       watermark: activeDepts.map(row => row.watermark).filter(Boolean).sort()[0] ?? null,
       coverage: {
@@ -313,6 +328,6 @@ export function createStandaloneBossBoard({ registry, profile, now = Date.now, p
       alerts: results.flatMap(board => board.alerts.map(row => ({ ...row, department: board.department }))),
       members: [...members.values()],
       departments: results,
-    });
+    }));
   };
 }

@@ -275,7 +275,58 @@
             h('button', { type: 'button', className: 'bb-btn bb-btn-primary', autoFocus: true, onClick: onConfirm }, '确认'))));
     }
 
-    function SalesExecutiveView({ dept, period, timezone, onNavigate }) {
+    const cohortBuckets = [
+      ['followed', '有跟进依据'], ['timePending', '时间待核'],
+      ['attemptOnly', '仅尝试联系'], ['noEvidence', '暂无跟进依据'],
+    ];
+    const cohortDetails = [
+      ['first', '首次新客'], ['unknownFirst', '首获待核'], ['transferred', '已转交'],
+      ['restricted', '勿扰'], ['closed', '已结案'], ['outOfPool', '已移出跟进池'], ['unassigned', '待分配'],
+    ];
+
+    // The legacy bundle runs without module imports. Keep this boundary in sync with cohortSummary.
+    function validCohort(c, asOf) {
+      if (c?.schemaVersion !== 1 || !['ok', 'partial'].includes(c.status) ||
+          typeof c.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(c.date)) return false;
+      const [start, end, at] = [c.window?.start, c.window?.end, c.asOf].map(value =>
+        typeof value === 'string' ? Date.parse(value) : NaN);
+      if (end - start !== 86400000 || new Date(end).toISOString() !== c.date + 'T14:00:00.000Z' ||
+          !(at >= end && at - end < 86400000) || new Date(at).toISOString() !== asOf) return false;
+      const count = (n, max) => Number.isSafeInteger(n) && n >= 0 && n <= max;
+      if (!count(c.total, Number.MAX_SAFE_INTEGER) || !count(c.actionable, c.total) ||
+          [...cohortBuckets, ...cohortDetails].some(([key]) => !count(c[key], c.total)) ||
+          c.followed + c.attemptOnly + c.noEvidence + c.timePending !== c.total ||
+          c.first + c.unknownFirst > c.total || c.actionable > c.noEvidence + c.attemptOnly) return false;
+      const version = Object.hasOwn(c, 'actionableRuleVersion');
+      if (version && !['legacy-v1', 'disposition-v1'].includes(c.actionableRuleVersion)) return false;
+      if (Object.hasOwn(c, 'waived') && (!version || !count(c.waived, c.total))) return false;
+      return !Object.hasOwn(c, 'shadowActionable') ||
+        (version && c.actionableRuleVersion === 'legacy-v1' && count(c.shadowActionable, c.actionable));
+    }
+
+    function cohortCard(c, range, asOf) {
+      if (range !== 'today' || c === undefined) return null;
+      if (!validCohort(c, asOf)) return h('p', { className: 'bb-cohort', role: 'status' },
+        '上个业务日进线跟踪暂不可用，请稍后刷新。');
+      const clock = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai',
+        month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+      const time = value => clock.format(Date.parse(value));
+      const details = cohortDetails.filter(([key]) => c[key] > 0);
+      if (Object.hasOwn(c, 'waived')) details.push(['waived', '本次无需上传']);
+      if (Object.hasOwn(c, 'shadowActionable')) details.push(['shadowActionable', '影子口径可复核']);
+      return h('section', { className: 'bb-cohort', 'aria-label': '上个业务日进线' },
+        h('div', { className: 'bb-cohort-head' },
+          h('h2', null, '上个业务日进线 · ', c.total, ' 位'),
+          c.status === 'partial' && h('span', { className: 'bb-pill', 'data-tone': 'orange' }, '数据不全，仅供参考'),
+          h('span', null, time(c.window.start), ' 至 ', time(c.window.end), ' · 跟进截至 ', time(asOf), '（北京时间）')),
+        h('dl', null, ...[...cohortBuckets, ['actionable', '可复核']].map(([key, label]) =>
+          h('div', { key }, h('dt', null, label), h('dd', { className: 'bb-num' }, c[key], ' 位')))),
+        h('div', { className: 'bb-cohort-notes' },
+          ...details.map(([key, label]) => h('span', { key }, label, ' ', c[key], ' 位')),
+          h('span', null, '可复核人数已包含在仅尝试和暂无依据中。补充状态可重叠，暂无依据不代表未联系。')));
+    }
+
+    function SalesExecutiveView({ dept, period, range, asOf, timezone, onNavigate }) {
       const [alertFilter, setAlertFilter] = useState('all');
       const [focusGrade, setFocusGrade] = useState('all');
       const [matrixQuery, setMatrixQuery] = useState('');
@@ -530,6 +581,7 @@
           metricCell('待决雷达', teamAlerts.length, '条', '客户 ' + teamAlerts.filter(a => a.category === 'customer').length + ' 条 · 仅统计待处理提醒',
             null, teamAlerts.length ? 'red' : '', () => { clearScope(); setRailTab('radar'); setAlertFilter('all'); })),
 
+        !dept.boardSummaryOnly && cohortCard(dept.cohort, range, asOf),
         h('div', { className: 'bb-grid-row bb-row-analytics' },
           h('section', { className: 'bb-pane', 'aria-label': '本期业务量' },
             h('div', { className: 'bb-pane-head' }, h('div', { className: 'bb-pane-title' }, h('h2', null, '本期业务量')),

@@ -19,7 +19,7 @@ import { audioBridgePath, createAudioBridgeServer } from './audio-bridge.mjs';
 import { createSiliconFlowTranscription } from './siliconflow-asr.mjs';
 import { createDoubaoAsr } from './doubao-asr.mjs';
 import { withRequestPeer } from './core/trusted-web.mjs';
-import { createBossBoardPluginService, loadConfiguredHttpDepartments } from '../boss-board/service.mjs';
+import { createBossBoardPluginService, desktopOriginHeader, loadConfiguredHttpDepartments } from '../boss-board/service.mjs';
 import { bossBoardApiPaths, bossBoardApiPath, bossBoardSalesApiPath, bossBoardSummaryPath } from '../boss-board/board.mjs';
 import { acquireSchedulerLease } from './core/scheduler.mjs';
 import { bridgePrefix } from './work-pulse-bridge/index.mjs';
@@ -196,7 +196,7 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
       const target = new URL(request.url);
       target.pathname = bossHarness.get(path);
       return bossBoard.handleWeb(new Request(target, { method: request.method, headers: { cookie: request.headers.get('cookie') || '' } }),
-        { isHarnessManager: true });
+        { isHarnessManager: true, desktopOriginVerified: request.headers.get(desktopOriginHeader) === '1' });
     }
     if (path === audioBridgePath) return trustedTeam ? reply(404, { error: '找不到此操作' }) : audioBridge(request);
     if (path === followupBridgePath) return trustedTeam ? reply(404, { error: '找不到此操作' }) : followupBridge(request);
