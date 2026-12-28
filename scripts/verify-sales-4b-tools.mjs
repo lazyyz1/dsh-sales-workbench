@@ -2,9 +2,9 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { createHash } from 'node:crypto';
-import { DatabaseSync, constants as sqlite } from 'node:sqlite';
+import { constants as sqlite } from 'node:sqlite';
 import { isDeepStrictEqual as equal, parseArgs } from 'node:util';
-import { requireCopy, readonlyCopyPath, fingerprint, checkReadOnly, authorizeRead,
+import { requireCopy, withReadonlyCopy, checkReadOnly, authorizeRead,
   inspectIntake, resolveRoster, evidenceReaders } from './verify-boss-4a-cohort.mjs';
 import { createWorkbench } from '../sales-inbox/store/index.mjs';
 import { defaultBusinessProfile } from '../sales-inbox/business-profile.mjs';
@@ -60,7 +60,17 @@ function observation(db, at) {
     : { at:Date.now(), timeSource:'clock' };
 }
 
-function prepare(db, storage, input, at) {
+// customerCompany left-joins optional display names. On older copies supply an
+// empty relation only for these reads, keeping the real company proof and ACLs.
+function customerStorage(storage, tables) {
+  if (tables.has('wecom_account_profiles')) return storage;
+  const names = 'WITH wecom_account_profiles(corp_id,user_id,display_name) AS (SELECT NULL,NULL,NULL WHERE 0) ';
+  return { read:fn => storage.read(db => fn({
+    prepare:sql => db.prepare(sql.includes('LEFT JOIN wecom_account_profiles') ? names + sql : sql),
+  })) };
+}
+
+function prepare(db, storage, input, at, tables) {
   const { tenantKey, configuredCorps = [], profile = defaultBusinessProfile(), dispositionMode = 'apply' } = input;
   if (!Number.isFinite(at) || profile.timezone !== 'Asia/Shanghai' || profile.daily?.cutoff !== '22:00' ||
       !Array.isArray(configuredCorps) || !configuredCorps.every(id => typeof id === 'string' && id.trim()))
@@ -80,7 +90,8 @@ function prepare(db, storage, input, at) {
   const context = { actor, personId, tenantKey, profile, allowedPersonIds, fullDirectory:true, companyRollup:true,
     asOf:iso(at), businessDate:date, observationMode, scopeLevel:'ALL', scopeVersion,
     canReviewOwner:id => allowedPersonIds.has(id) && canAccessOwner(actor, id, 'quality:review') };
-  const customerAccess = createCustomerAccess({ storage, configuredCorps:() => configuredCorps, explicitBoss, now });
+  const customerAccess = createCustomerAccess({ storage:customerStorage(storage, tables),
+    configuredCorps:() => configuredCorps, explicitBoss, now });
   const { messages, ratingFor } = evidenceReaders(db, storage, tenantKey, at, profile);
   // actionBucket needs only the first dated outbound chat, excluding calls.
   function customerFactsCompact(lead) {
@@ -96,7 +107,7 @@ function prepare(db, storage, input, at) {
     configuredCorps, customerAccess, ratingFor, checkpoint };
   const deps = { storage, sourceEnv, accounts, customerAccess, ratingFor, customerFactsCompact, daily,
     configuredCorps:() => configuredCorps, cohortOptions:() => options };
-  return { db, context, deps, options, coverage, dispositionMode };
+  return { db, context, deps, options, coverage, dispositionMode, tables };
 }
 
 function invoke(input, id, execute, project, body = {}) {
@@ -258,9 +269,60 @@ function workItemsInvariants({ data:w, coverage }, board, c, isolated) {
       : r.actionableCount === null && r.waivedCount === null && c.status !== 'ok');
 }
 
+const unavailableHealth = { expectedAccounts:null, coveredAccounts:null, missingAccounts:null,
+  accountHealthCoverage:'unavailable', oldestHealthUpdatedAt:null, newestHealthUpdatedAt:null };
+
+// This is coverage of the copy's current health rows compatible with the
+// observation time. It cannot reconstruct a previous status from a newer row.
+function inspectAccountHealth(db, tables, { tenantKey, allowedPersonIds }, at) {
+  if (!(allowedPersonIds instanceof Set) || !allowedPersonIds.size ||
+      ![...allowedPersonIds].every(id => typeof id === 'string' && id.trim())) return unavailableHealth;
+  const hasHealth = tables.has('account_health');
+  const expected = `WITH expected AS (
+    SELECT DISTINCT a.corp_id,a.user_id FROM employee_wecom_accounts a
+    JOIN people p ON p.id=a.employee_id AND p.feishu_tenant=?
+    WHERE p.status='active' AND COALESCE(p.roster_dismissed,0)=0 AND p.company_departure_source IS NULL
+      AND a.status='active' AND a.binding_status='verified'
+      AND a.employee_id IN (SELECT value FROM json_each(?)))`;
+  const params = [tenantKey, JSON.stringify([...allowedPersonIds])];
+  let expectedAccounts = 0, coveredAccounts = 0, oldest = Infinity, newest = -Infinity;
+  if (!hasHealth) {
+    expectedAccounts = db.prepare(expected + ' SELECT count(*) AS n FROM expected').get(...params).n;
+  } else {
+    const rows = db.prepare(`${expected} SELECT h.status,h.updated_at FROM expected e
+      LEFT JOIN account_health h ON h.corp_id=e.corp_id AND h.userid=e.user_id`).iterate(...params);
+    for (const h of rows) {
+      expectedAccounts++;
+      if (!['healthy','warning','danger'].includes(h.status) ||
+          typeof h.updated_at !== 'string' || !h.updated_at.trim()) continue;
+      const updated = Date.parse(h.updated_at);
+      if (!Number.isFinite(updated) || updated > at) continue;
+      coveredAccounts++;
+      oldest = Math.min(oldest, updated);
+      newest = Math.max(newest, updated);
+    }
+  }
+  const missingAccounts = expectedAccounts - coveredAccounts;
+  const accountHealthCoverage = !expectedAccounts ? 'not_applicable' : (!hasHealth || !coveredAccounts) ? 'unavailable'
+    : missingAccounts ? 'partial' : 'complete';
+  return { expectedAccounts, coveredAccounts, missingAccounts, accountHealthCoverage,
+    oldestHealthUpdatedAt:coveredAccounts ? iso(oldest) : null, newestHealthUpdatedAt:coveredAccounts ? iso(newest) : null };
+}
+
+function summaryComplete({ status, coverage, data }, board, tables) {
+  if (status === 'ok') return true;
+  // A16: keep the actual partial projection. Only optional profile names may
+  // be absent. Independently check all other acquisition prerequisites.
+  const lead = board.coverage.sources.lead;
+  return status === 'partial' && !tables.has('wecom_account_profiles') && tables.has('unclaimed_wecom_accounts') &&
+    tables.has('intake_event_facts') && coverage.acquisitions === 'partial' &&
+    (!lead || lead.missing === false && (!lead.start || lead.start <= data.period.from)) &&
+    ['communications','calls','deals'].every(key => coverage[key] === 'ok');
+}
+
 function reconcile(input, guard, timeSource) {
-  const { db, context, options, coverage, dispositionMode } = input;
-  const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map(r => r.name));
+  const { db, context, options, coverage, dispositionMode, tables } = input;
+  const health = inspectAccountHealth(db, tables, context, options.at);
   const original = collectSalesCohort(options);
   const board = todayBoard(input);
   const tools = {
@@ -289,10 +351,14 @@ function reconcile(input, guard, timeSource) {
     privacySafe:guard.forbiddenReads === 0 && guard.metadataContentReads === 0 && safeEnvelopes(tools, input),
   };
   // F5 always has two deliberately unavailable counters. Evaluate supported sources individually.
-  const complete = coverage.complete && [tools.summary,tools.cohort,tools.focusCustomers].every(t => t.status === 'ok') &&
+  const complete = coverage.complete && summaryComplete(tools.summary, board, tables) &&
+    [tools.cohort,tools.focusCustomers].every(t => t.status === 'ok') &&
     ['materials','plans','cohort','ownership','compliance'].every(k => tools.workItems.coverage[k] === 'ok');
-  const verdict = !Object.values(invariants).every(v => v === true) ? 'fail' : complete ? 'pass' : 'degraded';
+  const invariantsPassed = Object.values(invariants).every(v => v === true);
+  const healthComplete = ['complete','not_applicable'].includes(health.accountHealthCoverage);
+  const verdict = !invariantsPassed ? 'fail' : (complete && healthComplete ? 'pass' : 'degraded');
   return { verdict, observationMode, asOf:context.asOf, timeSource, businessDate:context.businessDate, dispositionMode,
+    ...health,
     readOnly:true, totalChanges, forbiddenReads:guard.forbiddenReads, metadataContentReads:guard.metadataContentReads,
     coverage:pick(coverage, ['covered','paused','continuous','fresh','complete']), invariants,
     tools:invariants.privacySafe ? tools : null };
@@ -310,7 +376,7 @@ export async function verifySales4bSnapshot({ db, ...input }) {
       guard.metadataContentReads++;
       return sqlite.SQLITE_DENY;
     }
-    // The 4A prefix denylist covers all seven private review, case and tactic tables.
+    // Share the offline 4A restrictions, including private reviews and playbooks.
     const decision = authorizeRead(action, table, column);
     if (decision === sqlite.SQLITE_DENY) {
       if (action === sqlite.SQLITE_READ) guard.forbiddenReads++;
@@ -320,22 +386,16 @@ export async function verifySales4bSnapshot({ db, ...input }) {
   });
   checkReadOnly(db);
   const { at, timeSource } = observation(db, input.at ?? input.asOf);
+  const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map(r => r.name));
+  // Both tables are required by resolveRoster itself. Never proceed without a verified scope.
+  if (!tables.has('employee_wecom_accounts') || !tables.has('people'))
+    return { verdict:'fail', issue:'CONTEXT', ...unavailableHealth, tools:null };
   const storage = createWorkbench(dirname(db.location()), null, { sqlite:true, previewOnly:true, log:() => {} });
-  return storage.runOn(db, () => reconcile(prepare(db, storage, input, at), guard, timeSource));
+  return storage.runOn(db, () => reconcile(prepare(db, storage, input, at, tables), guard, timeSource));
 }
 
 export async function verifySales4bCopy({ dbPath, allowReadonlyCopy = false, ...input }) {
-  const { path, before } = readonlyCopyPath(dbPath, allowReadonlyCopy);
-  const db = new DatabaseSync(path, { readOnly:true });
-  try {
-    db.exec('PRAGMA query_only=ON; BEGIN');
-    const report = await verifySales4bSnapshot({ ...input, db });
-    return { ...report, fileUnchanged:true };
-  } finally {
-    try { db.close(); } finally {
-      if (realpathSync(dbPath) !== path || !equal(before, fingerprint(path))) throw new Error('COPY_CHANGED');
-    }
-  }
+  return withReadonlyCopy(dbPath, allowReadonlyCopy, db => verifySales4bSnapshot({ ...input, db }));
 }
 
 function readConfig(values) {
@@ -369,15 +429,17 @@ export async function main(args = process.argv.slice(2)) {
       at:values.at, dispositionMode:values['disposition-mode'], allowReadonlyCopy:values['allow-readonly-copy'] });
     if (values.json) console.log(JSON.stringify(report));
     else {
-      console.log('4B', report.verdict, report.businessDate, report.asOf, report.dispositionMode);
-      for (const [key, ok] of Object.entries(report.invariants)) console.log(key, ok);
+      console.log('4B', report.verdict, report.issue ?? report.businessDate, report.asOf ?? '', report.dispositionMode ?? '');
+      console.log('fileUnchanged', report.fileUnchanged, 'fileHashUnchanged', report.fileHashUnchanged);
+      console.log(pick(report, Object.keys(unavailableHealth)));
+      for (const [key, ok] of Object.entries(report.invariants ?? {})) console.log(key, ok);
       for (const [key, tool] of Object.entries(report.tools ?? {})) console.log(key, tool.status, tool.coverage);
     }
     return report.verdict === 'pass' ? 0 : report.verdict === 'degraded' ? 2 : 1;
   } catch (error) {
     const issue = ['COPY_REQUIRED','COPY_CHANGED','CONTEXT','READ_ONLY'].includes(error.message)
       ? error.message : 'VERIFY_ERROR';
-    if (args.includes('--json')) console.log(JSON.stringify({ verdict:'fail', issue }));
+    if (args.includes('--json')) console.log(JSON.stringify({ verdict:'fail', issue, ...(issue === 'CONTEXT' && unavailableHealth) }));
     else console.error(issue, '请使用独立副本 --db snapshot.sqlite (--config core.json 或 --tenant 租户 --office-json office.json)');
     return 1;
   }
