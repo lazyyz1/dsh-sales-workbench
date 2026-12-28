@@ -1,13 +1,13 @@
 # 线上现状
 
 > 开发、排查或上线前先读这份。线上状态以这里记录的部署为准。每次部署或切换开关后都要更新。
-> 2026-12-28 18:12 复核。主工作台运行 `3dc45be`，独立进线运行 `92f417f`。两套程序独立发布，夜间备份使用单独的服务覆盖配置。
+> 2026-12-28 18:35 复核。主工作台运行 `251d5e2`，独立进线运行 `92f417f`。两套程序独立发布，夜间备份使用单独的服务覆盖配置。
 
 ## 一、线上版本与服务
 
 | 服务 | 目录 / 单元 | 线上版本 | 说明 |
 |---|---|---|---|
-| 主工作台（电脑、手机 H5、企微侧栏、老板看板、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`、`dsh-office-gateway.service` | **`3dc45be`**（2026-12-28 18:10，上线 Phase A 老老板看板 4A 卡片 + 4B 只读工具层与 Phase B 活体实战打法模板库 B1–B7 完整版，通过独立 drop-in `zz-sales-v2-rollout-e0601d2.conf` 启用 7 项新开关，共 24 项生产开关生效；原 `zz-sales-v2-rollout-0b13a4b.conf` 保持逐字节未动） | 在 `0b13a4b` 全量能力基础上，新增老老板看板 4A 只读队列卡片、企业智能体 4B 内部只读工具（`sales.summary/cohort/workItems/focusCustomers.v1`）、飞书活体打法模板库双向同步（8 文档：`00_总览与待复核清单` 至 `07_避坑`）、已绑定客户档案与工作台已确认证据双通道自动脱敏提炼、5 项安全证明低风险自动成卡及全员 AI 军师/私人复盘双通道召回。 |
+| 主工作台（电脑、手机 H5、企微侧栏、老板看板、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`、`dsh-office-gateway.service` | **`251d5e2`**（2026-12-28 18:34，上线手动添加/删除客资与飞书播报总表联动、AI 军师双专区电脑/手机端改版；线上既有 24 项生产开关与配置逐字节保持不变） | 在 `3dc45be` 全量能力基础上，新增销售手动添加/删除客资（`POST /sales/m-api/customers`、`DELETE /sales/m-api/customers/:id`，非手动客资前后端双重拒删、有有效成交拦截、飞书新客群卡片播报与客户总表自动建行/删行、计入 22:00 切日「新加好友」且不混入 M1 核对），以及电脑端与手机 H5 同步上线的 AI 军师双专区（业务知识库问答 / 聊单回复助手 + 分类历史）。 |
 | 夜间备份 | `dsh-sales-backup.timer` 和 `dsh-sales-backup.service` | 12 月 23 日起使用[只报告模式](../deploy/linux/backup/README.md) | 独立保留历史归档，观察期暂停自动到期删除。 |
 | 独立企微进线（M1） | `/opt/dsh-sales-intake` · `dsh-sales-intake.service`（`127.0.0.1:8091`） | `92f417f`（2026-12-18 切表） | 负责企微客户联系轮询、接待核验和进线事件供给。发布目标与发布权已切至新客户总表（`XTgub7EhgaV1UNsmOxbcC4qlnFe` / `tblZCYUw01caeJ7P`） |
 | Work Pulse | `plugins/dsh-work-pulse/` · `dsh-work-pulse-core.service` 等 | `da3cca2`（**2026-12-22 12:36 已停用**） | 员工工作脉搏与日报。近期不使用，已停止并取消开机自启，数据和配置保留。恢复前先看下方停用记录 |
@@ -16,7 +16,7 @@
 
 ### 集成版本与分阶段启用范围
 
-本次先部署已验收提交，再同步 GitHub。`main` 对齐主工作台实装提交 `3dc45be`，`integration/sales-rebuild` 另含发布记录更新。运行版本以主机实际程序、开关和部署记录为准。独立 M1 保持 `92f417f`，事件消费开关独立管理。
+本次先部署已验收提交，再同步 GitHub。`main` 对齐主工作台实装提交 `251d5e2`，`integration/sales-rebuild` 另含发布记录更新。运行版本以主机实际程序、开关和部署记录为准。独立 M1 保持 `92f417f`，事件消费开关独立管理。
 
 | 范围 | 当前能力 | 下一步核对 |
 |---|---|---|
@@ -26,6 +26,17 @@
 | 登录与媒体 | 保留移动端同页回跳和大录音上传 | 在手机及电脑的已登录会话核对上传、重复提交、外部转写、回放和撤权 |
 
 ## 二、上线记录
+
+### 2026-12-28 18:34 · 主工作台 251d5e2，上线手动添加/删除客资（含飞书播报与总表联动）及 AI 军师双专区改版
+
+- **版本与内容**：生产程序由 `3dc45be8b98ecb38610023140e9f5fb7ea022284` 切至 `251d5e23704645bcde98d0cfa6733c60a757d7e5`（合入 `d57d3c0` 与 `69b0e37`），线上既有配置、drop-in（24 项开关）、`core.json`、`core.env`、`Caddyfile` 逐字节未改动：
+  - **手动添加 / 删除客资（`feat/manual-customer-crud`）**：新增 `POST /sales/m-api/customers` 与 `DELETE /sales/m-api/customers/:id`，支持电脑端与手机 H5 销售手动录入（必填称呼，选填机构/联系方式/来源备注，带幂等防连点），采用 `MANUAL-*` 编号及 `manualEntry.origin === 'manual'` 双重隔离；所有非手动客资前后端禁止删除（服务端返回 `403 MANUAL_CUSTOMER_ONLY`），存在有效成交拦截（`409 ACTIVE_DEAL_BLOCKS_DELETE`）；建档后异步推送飞书 `schema: '2.0'` 群卡片（「客资进入 · 手动添加」并 `@所有人`，业务线群优先、默认新客群）并写入飞书客户跟进总表，删除时取消未发播报并异步清理总表行；按 22:00 切日计入原录入销售及公司「新加好友」，不混入 M1 核对；兼容全链路截图、录音、速记与 AI 军师。
+  - **AI 军师双专区改版（`feat/coach-dual-mode`）**：电脑端与手机 H5 同步拆分为 **「业务知识库问答（石青蓝）」** 与 **「聊单回复助手（珊瑚朱砂）」** 两大专区；菜单默认进业务知识库问答且无 `customerId` 时自动跳过内部成交案例召回；聊单回复助手提供显式客户上下文条、最近跟进客户引导（新增可选 `sort=recentTouch`）、勿扰/只读防自动脱客保护及分类历史抽屉。
+- **维护窗口与备份恢复点**：北京时间 18:34:03 停网关与 Core 并完成官方 5 库只报告快照校验（恢复点 `/backup/dsh-sales/20261228-183403`，5 库 + 静态归档 `sales-static-1223-v1`，`deleted=0`，227.7 MB），18:34:46–18:34:47 切至 `251d5e2` 并恢复 Core 与办公网关（总维护窗口约 44 秒；M1 `92f417f` 与 Caddy 未重启；前序程序保留于 `/opt/dsh-sales-workbench-prev-3dc45be-251d5e2`，发布包留档于 `/backup/sales-release-251d5e2/`）。
+- **预检与上线后实况验收（2026-12-28 18:35 复核）**：
+  - **云端 Linux Node 24.18.0（`dsh-sales`）**：候选目录完成 3 项前端构建 `--check`、`verify.mjs --checks` 及 65 项专项/网关/契约测试 **65/65 全绿**；
+  - **公网与运行稳态**：`/office-login` 200、`/?sales-entry=workbench` 302、`/boss-board` 401、`/sales/m/` 200（下发 `app-4905408a.css` 与 `app-955e6beb.js`，与部署产物一致）、`GET/POST /sales/m-api/customers` 401、`DELETE /sales/m-api/customers/MANUAL-...` 401、`/healthz` 公网 404；Core 存储 `ready`、调度运行 **23 项**定时任务（新增 `manual-customer-notices`）、`inFlight=0`、豆包语音 `volc.seedasr.auc`、飞书机器人 `connected`（`failures=0`）；切服后 Core 与网关错误日志均为 **0**。
+- **回退方式**：停 `dsh-office-gateway` 与 `dsh-sales-core`，另取当前库快照（严禁覆盖发布后业务数据），换回 `/opt/dsh-sales-workbench-prev-3dc45be-251d5e2` 并重启两项服务。
 
 ### 2026-12-28 18:10 · 主工作台 3dc45be，上线 Phase A（老看板 4A + 4B 只读工具）与 Phase B（飞书活体打法模板库 B1–B7 完整版）
 
