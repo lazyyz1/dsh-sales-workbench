@@ -570,7 +570,7 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
     lastAlert=message;
   }
   return {
-    ...followup, automatic, configuration, location, checkHealth, retryAcl:publisher.retryAcl, employeeFolder, prepareEmployeeFolder, prepareNextFolder,
+    ...followup, readTarget, automatic, configuration, location, checkHealth, retryAcl:publisher.retryAcl, employeeFolder, prepareEmployeeFolder, prepareNextFolder,
     folderScope: () => [readTarget()?.id,feishuAppId?.()],
     archiveState(id,owner) {
       const state = publisher.aclStatus(id,owner);

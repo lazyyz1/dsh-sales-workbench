@@ -110,7 +110,7 @@ export function renderFollowupOverview(snapshot) {
   ].flatMap(splitFollowupField);
 }
 
-function memoUnits(snapshot, previous = {}) {
+export function memoUnits(snapshot, previous = {}) {
   snapshot=publicArchive(snapshot);
   const { picture } = snapshot;
   const notes = (snapshot.publicationNotes || snapshot.notes).map(note => {

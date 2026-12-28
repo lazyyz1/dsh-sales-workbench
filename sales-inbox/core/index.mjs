@@ -77,6 +77,8 @@ import { isReadToolsPath, READ_TOOLS_PATH } from '../modules/read-tools/registry
 import { readToolError } from '../modules/read-tools/routes.mjs';
 import { createEvidenceRoutes } from '../modules/merge/evidence-routes.mjs';
 import { createPlaybookService } from '../modules/playbook/index.mjs';
+import { createPlaybookModelAdapters, createArchiveMaterialReader, createBoundArchiveCursorSync }
+  from '../modules/playbook/distill-adapter.mjs';
 import { createFollowupFeishuTransport } from '../followup-feishu.mjs';
 import { createPrivateReviews } from '../modules/private-review/index.mjs';
 import { createPrivateReviewWorker } from '../modules/private-review/worker.mjs';
@@ -1101,9 +1103,23 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     accounts, teamLogin, feishuLogin, wecomLoginConfig, companyIdentity, readOnlyResponse, readSyncConfig, storage, settings,
   });
   const workspaceAsset = (file, type) => staticAsset(join(HERE, file), type);
+  const readFollowupTarget=()=>{
+    if (!followup.readTarget) return feishuTargets.value('followup',settings.get('followup'));
+    // validateFollowupTarget only returns a target when enabled, and drops the enabled flag.
+    const target=followup.readTarget();
+    return target && {...target,enabled:true};
+  };
+  const archiveOptions={storage,accounts,readFollowupTarget};
+  const models=config.distillModel===undefined
+    ? createPlaybookModelAdapters({modelOptions,fetchImpl:rawFetch,ai,sandbox}) : {};
   const playbookService=createPlaybookService({storage,sourceEnv,config,sandbox,accounts,now,clock,logger,
-    pauseAi,portraitAcceptance,distillModel:config.distillModel,mergeModel:config.mergeModel,
-    readFollowupTarget:()=>feishuTargets.value('followup',settings.get('followup')),
+    pauseAi,portraitAcceptance,readFollowupTarget,hasModel:models.distillModel && hasModel,
+    distillModel:config.distillModel ?? models.distillModel,
+    mergeModel:config.mergeModel===undefined ? models.mergeModel : config.mergeModel,
+    ...(config.readArchiveMaterials===undefined && {
+      readArchiveMaterials:createArchiveMaterialReader(archiveOptions),
+      syncBoundArchiveCursors:config.syncBoundArchiveCursors ?? createBoundArchiveCursorSync(archiveOptions),
+    }),
     readKnowledgeTarget:()=>feishuTargets.knowledge() ?? {tenantKey:mobileTenant()},
     transport:config.playbookTransport ?? (()=>{
       const api=feishuTransport.application();
