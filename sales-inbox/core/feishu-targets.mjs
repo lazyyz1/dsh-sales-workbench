@@ -60,10 +60,15 @@ export function createFeishuTargets({ readConfig, tenantKey, legacy = true, lega
           !token(slot.token) || typeof slot.title !== 'string' || !slot.title.trim()) continue;
       slots.set(slot.key, { key: slot.key, title: slot.title.trim(), token: slot.token });
     }
-    return { ...(slots.size && { slots: [...slots.values()] }), tenantKey: tenantKey(), url: httpsUrl(row.url), space: token(row.space) ? row.space : undefined,
-      product: token(row.product) ? row.product : undefined,
-      industry: token(row.industry) ? row.industry : undefined,
-      principles: token(row.principles) ? row.principles : undefined };
+    const root = token(row.playbookRoot) ? row.playbookRoot : undefined;
+    const conflict = !!root && [row.product,row.industry,row.principles].includes(root);
+    const publicNode = value => token(value) && value !== root ? value : undefined;
+    return { ...(root && { playbookRoot: root }), ...(conflict && { playbookConflict: true }),
+      ...(token(row.playbookParentNode) && { playbookParentNode: row.playbookParentNode }),
+      ...(slots.size && { slots: [...slots.values()] }), tenantKey: tenantKey(), url: httpsUrl(row.url), space: token(row.space) ? row.space : undefined,
+      product: publicNode(row.product),
+      industry: publicNode(row.industry),
+      principles: publicNode(row.principles) };
   }
   function value(name, fallback) {
     return legacyEnabled() ? fallback : scoped(name);

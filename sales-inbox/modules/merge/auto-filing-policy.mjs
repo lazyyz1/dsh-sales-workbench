@@ -135,3 +135,45 @@ export function autoScreenshotsEnabled({ config, env, personId }) {
   return env?.DSH_AUTO_SCREENSHOTS === '1' &&
     parseEmployeeAllowlist(env.DSH_AUTO_SCREENSHOTS_EMPLOYEES)?.has(personId) === true;
 }
+
+// 实际运行状态和正向证明由可信调用方提供，不能从环境开关推定已通过。
+export function playbookEnabled(env) {
+  return pricingSourceGuardEnabled(env) && env?.DSH_SALES_PLAYBOOK === '1';
+}
+
+export function playbookDistillEnabled(env, state) {
+  return playbookEnabled(env) && env.DSH_SALES_PLAYBOOK_DISTILL === '1' &&
+    state?.paused === false && state.sandbox === false &&
+    [env.DSH_SALES_PAUSE_AI, env.DSH_SALES_SANDBOX_LOCAL, env.DSH_SALES_SANDBOX]
+      .every(value => value === undefined || value === '0');
+}
+
+export function playbookSyncEnabled(env, state) {
+  return playbookEnabled(env) && env.DSH_SALES_PLAYBOOK_SYNC === '1' &&
+    state?.rootVerified === true && state.aclVerified === true && !state.playbookConflict;
+}
+
+export function playbookAutoPublishEnabled(env, proof) {
+  return playbookEnabled(env) && env.DSH_SALES_PLAYBOOK_AUTO_PUBLISH === '1' &&
+    proof?.governanceConfirmed === true && proof.methodVerified === true && proof.actionVerified === true &&
+    proof.redactionVerified === true && proof.commercialTermsClear === true && proof.structureVerified === true;
+}
+
+export function playbookManualReviewsEnabled(env, state) {
+  return playbookDistillEnabled(env, state) && env.DSH_SALES_PLAYBOOK_ALLOW_MANUAL_REVIEWS === '1' &&
+    state.governanceConfirmed === true;
+}
+
+export function playbookRecallAllowed(env, personId) {
+  if (!playbookEnabled(env) || typeof personId !== 'string' || !employeeId.test(personId)) return false;
+  const list = env.DSH_SALES_PLAYBOOK_RECALL_EMPLOYEES;
+  return list === undefined || (typeof list === 'string' && parseEmployeeAllowlist(list)?.has(personId) === true);
+}
+
+export function coachPlaybookEnabled(env, personId) {
+  return playbookRecallAllowed(env, personId) && env.DSH_SALES_PLAYBOOK_COACH === '1';
+}
+
+export function reviewPlaybookEnabled(env, personId) {
+  return playbookRecallAllowed(env, personId) && env.DSH_SALES_PLAYBOOK_REVIEW === '1';
+}

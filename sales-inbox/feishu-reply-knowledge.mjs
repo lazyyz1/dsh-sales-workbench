@@ -1,3 +1,4 @@
+import { readerPolicy, createKnowledgeCache, sameRestrictionPolicy, isRestrictedKnowledgeResource } from './modules/sidebar/restricted-knowledge-sources.mjs';
 import { isOfficialPricingSource, projectKnowledge, readableKnowledge } from './modules/sidebar/pricing-source-guard.mjs';
 import { contextHash } from './customer-ai-context.mjs';
 import { defaultBusinessProfile, legacyProducts, retiredProducts } from './business-profile.mjs';
@@ -294,10 +295,15 @@ function coachMatches(blocks, products, messages, coach, limit) {
   return { candidates, products:names.map(p => p.productId) };
 }
 
-export function createFeishuReplyKnowledge(readFeishu, env = process.env, profile, now = Date.now, targets) {
-  const cache = new Map();
-  let latestVersion = '';
-  const fetchSources = async ({ messages, target, followups = [], portrait, dossier }, { limit = 3, requireAll = false, coach, reviewUrls } = {}) => {
+export function createFeishuReplyKnowledge(readFeishu, env = process.env, profile, now = Date.now, targets, storage) {
+  const policyNow=()=>readerPolicy(readFeishu,storage,targets?.knowledge?.());
+  const cachedKnowledge=createKnowledgeCache(now,policyNow,256);
+  let latestVersion = '', latestPolicy;
+  const fetchSources = async (input, options={}, retry=true) => {
+    const { messages, target, followups = [], portrait, dossier }=input;
+    const { limit = 3, requireAll = false, coach, reviewUrls }=options;
+    const policy=policyNow();
+    if (!policy.ok) return { candidates: [], status: 'failed' };
     const legacySources = env === process.env ? replyKnowledgeSources : replyKnowledgeFor(env);
     const current = profile?.() || defaultBusinessProfile({ feishu: {
       product: legacySources[0].token,
@@ -309,7 +315,7 @@ export function createFeishuReplyKnowledge(readFeishu, env = process.env, profil
     const wiki = (strict ? targetScope?.url : current.knowledge.wikiUrl) || 'https://open.feishu.cn/wiki/';
     const byDocument = new Map();
     function add(title, token, productIds, slotKey) {
-      if (!token) return;
+      if (!token || isRestrictedKnowledgeResource(policy,token)) return;
       const key = JSON.stringify([slotKey, title, token]);
       if (!byDocument.has(key)) byDocument.set(key, { title, token, key: slotKey, products: [] });
       byDocument.get(key).products.push(...productIds);
@@ -332,24 +338,23 @@ export function createFeishuReplyKnowledge(readFeishu, env = process.env, profil
     const ttl = current.knowledge.ttlSeconds * 1000;
     const docs = await Promise.allSettled(configured.map(async source => {
       const url = wiki + source.token;
-      const key = JSON.stringify([targetScope?.tenantKey, env.DSH_SALES_FEISHU_APP_ID, url]);
-      let entry = cache.get(key);
-      if (!entry || entry.at + ttl <= now()) {
-        entry = { at: now(), promise: Promise.resolve().then(() => readFeishu(['docs', '+fetch', '--doc', url,
-          '--doc-format', 'blocks', '--detail', 'with-ids', '--as', 'user'], '飞书知识库资料暂不可读。')).then(data => {
-          const result = data?.data ?? data;
-          const doc = result?.document ?? result;
-          return { ...doc, blocks: doc.blocks ?? result.blocks ?? result.items, readAt: new Date(now()).toISOString() };
-        }) };
-        cache.set(key, entry);
-        if (cache.size > 256) cache.delete(cache.keys().next().value);
-      }
-      try { return paragraphs(source, await entry.promise, wiki); }
-      catch (error) {
-        if (cache.get(key) === entry) cache.delete(key);
-        throw error;
-      }
+      return cachedKnowledge({policy,resource:source.token,ttl,
+        identity:[targetScope?.tenantKey,env.DSH_SALES_FEISHU_APP_ID,url],
+        fetch:async()=>{
+          const data=await readFeishu(['docs', '+fetch', '--doc', url,
+            '--doc-format', 'blocks', '--detail', 'with-ids', '--as', 'user'], '飞书知识库资料暂不可读。');
+          return {...data,readAt:new Date(now()).toISOString()};
+        },
+        project:response=>{
+          const result=response.data ?? response;
+          const doc=result.document ?? result;
+          return paragraphs(source,{...doc,blocks:doc.blocks ?? result.blocks ?? result.items,readAt:response.readAt},wiki);
+        }});
     }));
+    if (!sameRestrictionPolicy(policy,policyNow())) {
+      if (retry) return fetchSources(input,options,false);
+      return {candidates:[],status:'failed'};
+    }
     const read = docs.filter(result => result.status === 'fulfilled');
     if (requireAll && read.length < docs.length) return { candidates: [], status: 'failed' };
     const blocks = read.flatMap(doc => doc.value);
@@ -360,13 +365,14 @@ export function createFeishuReplyKnowledge(readFeishu, env = process.env, profil
     const { candidates, products } = coach
       ? coachMatches(blocks, current.products, messages, coach, limit)
       : { candidates:matchParagraphs(blocks, messages, target, followups, current.products, portrait, dossier, limit) };
+    latestPolicy=policy;
     latestVersion = contextHash([current.products, configured.map((source, index) => [source.title, docs[index].status,
       docs[index].value?.map(item => [item.url, item.version])])]);
     return { readCount: read.length, failedCount: docs.length - read.length, candidates, ...(coach && { products }), principles: blocks.filter(item => !item.slotKey && item.title === '销售原则').slice(0, 12),
       version: latestVersion, status: !configured.length ? 'unconfigured' : !read.length ? 'failed'
         : candidates.length ? 'matched' : 'no-match' };
   };
-  return Object.assign(fetchSources, { version: () => latestVersion });
+  return Object.assign(fetchSources, { version: () => latestPolicy && sameRestrictionPolicy(latestPolicy,policyNow()) ? latestVersion : '' });
 }
 
 // K 编号由本轮排序决定，文档 revision 也会因其他段落变动。这里仅核对原段及其报价归属。

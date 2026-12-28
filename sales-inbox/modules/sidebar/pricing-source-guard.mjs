@@ -3,11 +3,26 @@ import { containsContact } from '../mobile-api/shared.mjs';
 // 认证只存在于当前进程。快照反序列化后须由索引重新解析，模型、请求和历史 JSON 均不能签发。
 const seals = new WeakMap();
 const list = value => Array.isArray(value) ? value : [];
-const tacticKinds = new Set(['case','tactic','internal_tactic']);
-function tactic(row) {
-  return row.internalTactic === true || row.caseId != null || row.tacticId != null ||
-    row.case_id != null || row.tactic_id != null ||
-    [row.usage_scope,row.usageScope,row.sourceKind,row.sourceType,row.source_kind,row.source_type].some(k=>tacticKinds.has(k));
+const tacticKinds = new Set(['case','tactic','internal_tactic','playbook','internal_playbook']);
+const kinds = row => [row.usage_scope,row.usageScope,row.sourceKind,row.sourceType,row.source_kind,row.source_type,row.kind,row.type];
+function playbook(row) {
+  return row.internalPlaybook === true || row.playbookId != null || row.playbook_id != null ||
+    row.playbookScope === 'internal_playbook' || kinds(row).some(k=>k==='playbook' || k==='internal_playbook') ||
+    [row.templateId,row.template_id].some(id=>typeof id==='string' && /^PB-\d{4,}$/.test(id));
+}
+
+// Inspect the whole price-bearing subtree before projecting away any provenance fields.
+export function isInternalMaterial(row, ancestors=new Set()) {
+  if (!row || typeof row!=='object') return false;
+  if (ancestors.has(row) || ancestors.size>=32 || playbook(row) || row.internalTactic===true ||
+      row.caseId!=null || row.tacticId!=null || row.case_id!=null || row.tactic_id!=null ||
+      kinds(row).some(k=>tacticKinds.has(k))) return true;
+  const children=ancestors.size || Array.isArray(row) ? Object.values(row) :
+    [row.catalog,row.quoteFacts,row.pricingProducts,row.product];
+  ancestors.add(row);
+  const found=children.some(child=>isInternalMaterial(child,ancestors));
+  ancestors.delete(row);
+  return found;
 }
 
 function current(row, tenantKey, allowStale=false) {
@@ -21,11 +36,11 @@ function current(row, tenantKey, allowStale=false) {
 
 // 普通说明和临时未刷新的段落仍可供模型阅读，但不能借由字段投影变成价格依据。
 export function readableKnowledge(row,{tenantKey}={}) {
-  return current(row,tenantKey,true) && !tactic(row);
+  return current(row,tenantKey,true) && !isInternalMaterial(row);
 }
 
-function eligible(row,tenantKey) {
-  return current(row,tenantKey) && !tactic(row) && row.official !== false;
+export function eligible(row,tenantKey) {
+  return current(row,tenantKey) && !isInternalMaterial(row) && row.official !== false;
 }
 
 // 绑定用于核价的原文、产品和推导事实，防止在已签发的对象上替换或追加 quoteFacts。
@@ -63,6 +78,7 @@ export function certifyOfficialKnowledge(knowledge,{tenantKey,source='knowledge_
 
 // 解构投影会丢失对象身份。仅允许继承原件认证，不能根据投影后的 official / managed 字段补签。
 export function projectKnowledge(source,projection,options={}) {
+  if (isInternalMaterial(source) || isInternalMaterial(projection)) return {official:false,isolated:true};
   const seal=seals.get(source);
   if (!seal) return projection;
   const unchanged=projection.managed===source.managed && projection.product===source.product &&
@@ -83,7 +99,7 @@ export function pricingOptions(options={},tenantKey=options.tenantKey) {
 // 先剔除混入的招式和失效原件，再交给原有的说话人、方向、预算语义判断。
 export function customerInputs(context,tenantKey=context.tenantKey) {
   const internal=new Set(list(context.internalTactics));
-  const clean = row => current(row,tenantKey) && !tactic(row) && !row.backgroundOnly && !internal.has(row);
+  const clean = row => current(row,tenantKey) && !isInternalMaterial(row) && !row.backgroundOnly && !internal.has(row);
   const evidence = context.customerEvidence;
   const data = Array.isArray(evidence) ? {messages:evidence} : evidence ?? context;
   if (!clean(data)) return {};
@@ -105,24 +121,34 @@ export function splitAiContext({officialKnowledge=[],customerEvidence=[],interna
     evidence:{value:list(officialKnowledge.evidence).filter(independent)},
     catalog:{value:list(officialKnowledge.catalog).filter(valid)}
   });
-  const evidence=customerEvidence.filter(row=>current(row,tenantKey) && !tactic(row) && !internalTactics.includes(row))
+  const evidence=customerEvidence.filter(row=>current(row,tenantKey) && !isInternalMaterial(row) && !internalTactics.includes(row))
     .filter(row=>typeof row.text==='string')
     .map(({text,direction,source,at,backgroundOnly,reviewed})=>({text,direction,source,at,backgroundOnly,reviewed}));
   // 只接收已经脱敏的文本和标签。身份、原件、金额事实和其他嵌套对象均不透传。
   const cleanText = s => typeof s==='string' && s.trim() && !containsContact(s) &&
     !/https?:\/\/|@|(?:微信|手机号|订单号|客户编号|员工编号)[:：]/i.test(s);
   const tactics=internalTactics.filter(row=>current(row,tenantKey)).flatMap(row=>{
+    if (playbook(row)) {
+      const thinkingLogic=row.thinkingLogic ?? row.thinking_logic;
+      const replySkeleton=row.replySkeleton ?? row.reply_skeleton;
+      return cleanText(thinkingLogic) && cleanText(replySkeleton) ?
+        [{usage_scope:'internal_playbook',thinkingLogic,replySkeleton}] : [];
+    }
     const text=row.tacticText ?? row.tactic_text ?? row.text;
     return cleanText(text) ? [{usage_scope:'internal_tactic',text,tags:list(row.tags).filter(cleanText)}] : [];
   });
-  return {officialKnowledge:knowledge,customerEvidence:evidence,internalTactics:tactics,contactPolicy:{...contactPolicy}};
+  // The P1.5 library also uses this projection for bulk previews; only merged recall has a shared cap.
+  const selected=tactics.some(t=>t.usage_scope==='internal_playbook') ? tactics.slice(0,3) : tactics;
+  return {officialKnowledge:knowledge,customerEvidence:evidence,internalTactics:selected,contactPolicy:{...contactPolicy}};
 }
 
 // Never add tactic text to the price or customer indexes. Compare only at the output boundary.
 export function tacticOutputAllowed(internalTactics) {
   if (!internalTactics) return () => true;
   const compact = text => text.normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{Cf}]/gu,'');
-  const excerpts = internalTactics.flatMap(({text,tags=[]})=>[
+  const hasPlaybook = internalTactics.some(row=>row.usage_scope==='internal_playbook');
+  const excerpts = internalTactics.flatMap(row=>row.usage_scope==='internal_playbook'
+    ? [row.thinkingLogic,row.replySkeleton].map(text=>({text})) : [row]).flatMap(({text,tags=[]})=>[
     ...text.split(/[。！？!?；;\n]/u).map(compact).filter(value=>value.length>=6),
     ...([text,...tags].join(' ').match(/[a-zA-Z][\w-]{7,}/g) ?? []).map(compact),
   ]);
@@ -131,6 +157,7 @@ export function tacticOutputAllowed(internalTactics) {
     const normalized = compactText(text).replace(/(?<!确)保效果/g,'保证效果')
       .replace(/(?:赠|送)(?:给?[您你])?[一二三四五六七八九十\d]+(?:节|堂|次|套)课/g,'赠课');
     if (normalized!==compactText(text) && scanUnauthorizedPromises(normalized).length) return false;
+    if (hasPlaybook && /internalplaybook|playbookid|pb\d{4,}/.test(value)) return false;
     return !/internaltactics|tacticid|caseid/.test(value) && !excerpts.some(part=>value.includes(part));
   };
 }
