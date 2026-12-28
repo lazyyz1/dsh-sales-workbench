@@ -1,3 +1,4 @@
+import { isManualCustomer } from '../../customer-keys.mjs';
 import { crmBusinessDate, dateInTimezone } from '../../business-clock.mjs';
 import { isTopProspect } from './grade-review.mjs';
 import { stageDefaults, removedBasis } from './auto-stage.mjs';
@@ -70,13 +71,19 @@ export function systemTags(lead, crm, grade, bucket) {
   return [...new Set(labels.filter(Boolean))];
 }
 
+export function manualFields(lead) {
+  if (!isManualCustomer(lead)) return { manualEntry: false };
+  const { organization, contact, sourceNote } = lead.manualEntry;
+  return { manualEntry: true, ...(organization && { organization }), ...(contact && { contact }), ...(sourceNote && { sourceNote }) };
+}
+
 export function crmCardView(lead, facts, { now, lastScreenshotAt } = {}) {
   const crm = lead?.crmV2;
   if (!crm) return null;
   const grade = sabcGradeView(crm, now);
   const bucket = actionBucket(crm, facts, { now, grade });
   return {
-    id: lead.id, name: lead.name, ownerId: lead.owner?.id ?? null, stage: crm.stage,
+    id: lead.id, name: lead.name, ...manualFields(lead), ownerId: lead.owner?.id ?? null, stage: crm.stage,
     stageSource: crm.stageSource || (crm.stage === 'won' ? 'deal' : crm.stage === 'lost' && lead.wecom?.removed ? 'system' :
       ['sleeping','lost'].includes(crm.stage) ? 'manual' : 'auto'),
     stageBasis: crm.stageBasis || (crm.stage === 'lost' && lead.wecom?.removed ? removedBasis : stageDefaults[crm.stage] || ''),

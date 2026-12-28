@@ -93,8 +93,9 @@ export function containsContact(value) {
   return phone.test(text) || wechat.test(text) || /[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?:https?:\/\/|www\.)\S+/i.test(text);
 }
 
-export async function jsonBody(request, limit = bodyLimit) {
-  if (request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') throw invalid();
+export async function jsonBody(request, limit = bodyLimit, { optional = false } = {}) {
+  const json = request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() === 'application/json';
+  if (!json && !optional) throw invalid();
   const chunks = [];
   let size = 0;
   for await (const chunk of request.body ?? []) {
@@ -102,6 +103,8 @@ export async function jsonBody(request, limit = bodyLimit) {
     if (size > limit) throw new RequestError(413, '提交内容太长', { code: 'BODY_TOO_LARGE' });
     chunks.push(chunk);
   }
+  if (optional && !size) return {};
+  if (!json) throw invalid();
   let body;
   try { body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks))); }
   catch { throw invalid(); }

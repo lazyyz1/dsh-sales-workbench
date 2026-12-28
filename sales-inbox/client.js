@@ -3954,6 +3954,31 @@ function screenshotDraftImages(item, localFiles) {
     `;
     // UI v4 · 2026-12-12 可视化工作台。仅作用于销售工作台，不向宿主、日报和其它插件注入通用规则。
     const visualWorkbenchStyles = `
+      .sales-visual .v-list-tools .v-add-customer {
+        flex:none; gap:3px; padding-inline:6px; color:var(--focus); border-color:var(--blue-stroke);
+      }
+      .sales-visual .v-add-customer ~ .plain { padding-inline:3px; gap:3px; flex:none; }
+      .sales-visual .v-add-customer ~ select { min-width:0; }
+      .sales-visual .v-list-tools:has(.v-add-customer):has(.v-shot-tray) { gap:2px; }
+      .sales-visual .v-add-customer ~ .v-shot-tray span,
+      .sales-visual .v-add-customer + .plain:has(~ .v-shot-tray) svg { display:none; }
+      .sales-visual .v-add-customer ~ .ico { width:24px; }
+      .sales-visual .person .v-person-body .v-manual-tag { font-size:10.5px; padding:0 3px; line-height:16px; color:var(--muted); }
+      .sales-visual .person .v-entered:has(.v-manual-tag) .v-added { font-size:10.5px; }
+      .sales-visual .chatTop .row.v-manual-meta { gap:5px; }
+      .sales-visual .v-manual-meta .cut { max-width:24%; }
+      .sales-visual .v-manual-meta .cut:first-child { flex:none; }
+      .sales-visual .v-manual-notice {
+        position:absolute; z-index:20; bottom:128px; left:50%; transform:translateX(-50%); pointer-events:none;
+        padding:7px 14px; border-radius:9px; background:var(--bg); border:1px solid var(--line); box-shadow:var(--modal-shadow);
+      }
+      .sales-visual .sales-modal-box[data-variant="manual-customer"] {
+        width:min(440px,calc(100vw - 32px)); background:var(--bg); overflow-wrap:anywhere;
+      }
+      .sales-visual .sales-modal-box[data-variant="manual-customer"] textarea { resize:vertical; }
+      .sales-visual .v-more .v-delete-customer { color:var(--err); }
+      .sales-visual .sales-button.v-delete-customer { color:var(--err); border-color:var(--red-stroke); }
+      .sales-visual .sales-button.v-delete-customer:hover:not(:disabled) { background:var(--red-soft); }
       .sales-visual .v-upload-split { padding:6px 14px 0; color:var(--muted); font-size:12px; }
       .sales-visual .v-disposition { margin-top:8px; padding:8px 12px; border:1px solid var(--line);
         background:var(--bg); border-radius:8px; font-size:12px; flex-wrap:wrap; gap:8px; }
@@ -9224,6 +9249,7 @@ function screenshotDraftImages(item, localFiles) {
         }
         const expiresAt = typeof data.expiresAt === 'number' ? data.expiresAt : Date.parse(data.expiresAt);
         v2Token = { token: data.token, expiresAt: Number.isFinite(expiresAt) ? expiresAt : Date.now() + 30 * 60000,
+          salesSession: ['sales_pc', 'sales_wecom'].includes(data.sessionKind),
           cohortReviewFor: data.cohortReviewFor, materialReviewUi: data.materialReviewUi === true,
           mdBatch: data.mdBatch === true, materialFocus: data.materialFocus === true,
           disposition: data.disposition === true,
@@ -9678,6 +9704,8 @@ function screenshotDraftImages(item, localFiles) {
       return '';
     }
     const wecomCustomerId = id => typeof id === 'string' && /^WECOM-[a-f0-9]{24}$/.test(id);
+    const manualCustomerId = id => typeof id === 'string' && /^MANUAL-[a-f0-9]{24}$/.test(id);
+    const workbenchCustomerId = id => wecomCustomerId(id) || manualCustomerId(id);
     const mismatchText = { title_mismatch: '截图里的聊天对象和当前客户名字不一致', missing_title: '截图里没有识别到聊天对象的名字',
       ambiguous_name: '有同名客户，需要你确认是这一位' };
 
@@ -10810,7 +10838,8 @@ function screenshotDraftImages(item, localFiles) {
       const label = [running && '识别中 ' + running, ready && '待核对 ' + ready].filter(Boolean).join(' · ');
       return h(Fragment, null,
         visButton(h(Fragment, null, visIcon('photo'), h('span', null, '截图 ' + label)),
-          () => setOpen(true), 'plain v-shot-tray' + (ready ? ' ready' : ''), null, { 'aria-label': '截图识别：' + label }),
+          () => setOpen(true), 'plain v-shot-tray' + (ready ? ' ready' : ''), null,
+          { 'aria-label': '截图识别：' + label, title: '截图识别：' + label }),
         open && h(Modal, { title: '截图识别', onClose: () => setOpen(false) },
           h('div', { className: 'line' }, h('h2', null, '截图识别'), h(CloseButton, { onClose: () => setOpen(false) })),
           caption('识别在后台进行，可以先处理别的客户。识别好的批次保留 24 小时，过期未核对会自动放弃。', { className: 'sales-muted' }),
@@ -12282,7 +12311,7 @@ function screenshotDraftImages(item, localFiles) {
     }
 
     function VisualList({ page, items, selected, summaries, drafts, filters, search, loading, error,
-      focusOwner, focusRevision,
+      focusOwner, focusRevision, onAddCustomer,
       onSearch, onChange, onOpen, more, showFilters, showAgenda, agendaCount = null, legacy, onRetryGrouping, currentLabel, now,
       account = '', accounts = [], onAccount = null, onShotJob = null, onPendingCall = null, receptionState, onReception }) {
       const totals = !legacy && page?.planCounts;
@@ -12311,8 +12340,9 @@ function screenshotDraftImages(item, localFiles) {
           h('div', { className: 'seg' },
             visButton('我的客户', () => scope('mine'), filters.scope === 'mine' ? 'on' : '', null, pressed(filters.scope === 'mine')),
             visButton(legacy ? '可见客户' : '全部客户', () => scope('all'), filters.scope !== 'mine' ? 'on' : '', null, pressed(filters.scope !== 'mine'))),
-          (accounts.length > 0 || (!focus && (onShotJob || onPendingCall)) ||
+          (onAddCustomer || accounts.length > 0 || (!focus && (onShotJob || onPendingCall)) ||
             (focus && receptionState && receptionState !== 'exempt' && onReception)) && h('div', { className: 'v-list-tools' },
+            onAddCustomer && visButton('添加客资', onAddCustomer, 'v-add-customer', 'plus'),
             receptionState && receptionState !== 'exempt' && onReception && visButton(
               receptionState === 'missing' ? '核验接待号' : receptionState === 'conflict' ? '接待号待复核' :
               accounts.some(a => a.canEditRestriction && a.restriction?.reminder) ? '限加提醒' : '接待与交接',
@@ -13038,6 +13068,8 @@ function screenshotDraftImages(item, localFiles) {
     Object.assign(v2Messages, {
       CURSOR_INVALID: '分页已失效，已回到第一页。',
       VERSION_CONFLICT: '客户已被别人更新，已刷新为最新内容。',
+      MANUAL_CUSTOMER_ONLY: '仅手动添加的客资支持删除，系统同步客资不可删除。',
+      ACTIVE_DEAL_BLOCKS_DELETE: '该客户已有有效成交记录，请先撤销成交后再删除。',
       NO_SUGGESTION: '这条建议已经处理过了，已刷新。',
       SUGGESTION_CHANGED: '建议已变化，已刷新为最新内容。',
       CRM_NOT_MIGRATED: '这位客户还没迁移到新版跟进，请联系管理员。',
@@ -13202,6 +13234,9 @@ function screenshotDraftImages(item, localFiles) {
       const fullStamp = crmStamp(card.enteredAt);
       const addedFull = fullStamp === '未记录' ? '添加时间未记录' : '添加 ' + fullStamp;
       const addedShort = crmAddedShort(card.enteredAt, now);
+      const manualTag = card.manualEntry === true && visPill('手动添加', 'v-manual-tag');
+      const waived = v2Token?.disposition === true && card.disposition?.status === 'waived';
+      const busyRow = draft || shot || waived || showSource;
       const sourceLabel = (showSource || readonly) ? (readonly ? (card.ownerName || card.wecomAccountName) : (card.wecomAccountName || card.ownerName)) : '';
       const statusPill = stopped ? visPill('勿扰', 'red')
         : card.uploadState === 'uploaded' ? visPill('已上传', 'green')
@@ -13213,7 +13248,9 @@ function screenshotDraftImages(item, localFiles) {
         h('span', { className: 'avatar' }, [...name][0]),
         h('div', { className: 'grow v-person-body' },
           h('div', { className: 'name' },
-            h('b', { className: 'cut grow' }, name),
+            h('b', { className: 'cut grow' }, name, card.manualEntry === true && organization && !name.includes(organization)
+              && h('span', { className: 'minor' }, ' · ' + organization)),
+            busyRow && manualTag,
             readonly && h('span', { className: 'v-ro-tag' }, visIcon('lock'), '只读'),
             visGrade(card)),
           h('div', { className: 'line v-entered' },
@@ -13221,7 +13258,8 @@ function screenshotDraftImages(item, localFiles) {
               h('small', { className: 'v-added', title: addedFull }, addedShort),
               sourceLabel && h('small', { className: 'cut v-owner' }, '· ' + sourceLabel)),
             h('span', { className: 'row v-row-badges' },
-              v2Token?.disposition === true && card.disposition?.status === 'waived' && visPill('无需上传'),
+              !busyRow && manualTag,
+              waived && visPill('无需上传'),
               draft && h('span', { className: 'v-flag orange' }, '草稿'),
               shot && h('span', { className: 'v-flag ' + (shot === 'pending_confirmation' ? 'orange' : 'muted') },
                 shot === 'pending_confirmation' ? '待核图' : '识图中'),
@@ -14087,6 +14125,89 @@ function screenshotDraftImages(item, localFiles) {
         current: () => clearEpoch.current === result.epoch && result.ticket === v2Token };
     }
 
+    function ManualCustomerModal({ target, onClose, onSaved, onRefresh, onRevoked }) {
+      const deleting = Boolean(target);
+      const title = deleting ? '确认删除手动客资「' + target.name + '」？' : '手动添加客资';
+      const [form, setForm] = useState(() => deleting ? null : {
+        name: '', organization: '', contact: '', sourceNote: '', idempotencyKey: crypto.randomUUID(),
+      });
+      // 确认针对打开时的版本。后台轮询不能替用户确认更新后的客户。
+      const [version, setVersion] = useState(target?.version);
+      const [error, setError] = useState('');
+      const [busy, setBusy] = useState(false);
+      const pending = useRef(null);
+      useEffect(() => () => pending.current?.abort(), []);
+      const close = () => { if (!pending.current) onClose(); };
+      function field(name, label, maxLength, placeholder) {
+        const multiline = name === 'sourceNote';
+        return h('label', null, label, h(multiline ? 'textarea' : 'input', {
+          name, maxLength, placeholder, rows: multiline ? 3 : undefined, required: name === 'name',
+          disabled: busy, value: form[name], onChange: event => {
+            const value = event.target.value;
+            const idempotencyKey = crypto.randomUUID();
+            setForm(current => ({ ...current, [name]: value, idempotencyKey }));
+            setError('');
+          },
+        }));
+      }
+      async function submit(event) {
+        event.preventDefault();
+        if (pending.current) return;
+        if (!deleting && !form.name.trim()) return setError('请填写客户称呼。');
+        if (deleting && !Number.isSafeInteger(version)) return;
+        const controller = new AbortController();
+        pending.current = controller;
+        const { signal } = controller;
+        setBusy(true);
+        setError('');
+        let result;
+        try {
+          if (deleting) {
+            result = await v2Request('/customers/' + encodeURIComponent(target.id) + '?version=' + encodeURIComponent(version),
+              { method: 'DELETE', signal });
+            if (result?.deleted !== true || result.id !== target.id) throw new Error('删除结果未确认，请刷新列表核对。');
+          } else {
+            result = await v2Request('/customers', { method: 'POST', json: { ...form, name: form.name.trim() }, signal });
+            if (!manualCustomerId(result?.customer?.id)) throw new Error('添加结果未确认，请重试。');
+          }
+        } catch (failure) {
+          if (signal.aborted) return;
+          let message = failure.message;
+          if (deleting && failure.code === 'VERSION_CONFLICT') {
+            const latest = await onRefresh();
+            if (signal.aborted) return;
+            setVersion(latest?.version);
+            if (!latest) message = '客户已有更新，读取最新资料失败，请关闭后刷新重试。';
+          } else if (failure.code === 'MANUAL_CUSTOMER_ONLY') {
+            setVersion(null);
+          } else onRevoked?.(failure);
+          setError(message);
+          pending.current = null;
+          setBusy(false);
+          return;
+        }
+        if (!signal.aborted) onSaved(result);
+      }
+      return h(Modal, { title, variant: 'manual-customer', onClose: close },
+        h('form', { className: 'sales-form', onSubmit: submit, 'aria-busy': busy },
+          h('div', { className: 'line' }, h('h2', null, title), h(CloseButton, { onClose: close })),
+          deleting
+            ? h('p', null, '删除后将移除该手动客资及本地关联跟进记录，无法恢复。如存在有效成交记录，需先撤销成交后才能删除。')
+            : h(Fragment, null,
+              field('name', '客户称呼（必填）', 60, '例如：林校长 / 王女士'),
+              field('organization', '机构名称（选填）', 80, '例如：启航英语 3 校区'),
+              field('contact', '联系方式（选填）', 80, '微信号或手机号，方便核对'),
+              field('sourceNote', '来源备注（选填）', 300, '例如：春季展会现场对接、朋友转介绍等'),
+              caption('保存后归属到你的「我的客户」，自动发送飞书新客播报（手动添加）并同步飞书客户总表。')),
+          error && caption(error, { className: 'sales-feedback', 'data-error': true, role: 'alert' }),
+          h('div', { className: 'row push' },
+            quietButton('取消', { onClick: close, disabled: busy }),
+            button(deleting ? (busy ? '删除中…' : '确认删除') : (busy ? '添加中…' : '确认添加'), {
+              type: 'submit', className: 'sales-button ' + (deleting ? 'v-delete-customer' : 'primary'),
+              disabled: busy || (deleting && !Number.isSafeInteger(version)),
+            }))));
+    }
+
     // 统一 PC 客户工作台（整合原「待办」+「全部客户池」+ 两栏客户档案）
     function CrmTodoBoard({ quickShotPicker, drafts, revision, wecomAccount = '', externalSelectedId = '', navParams = null, onSelectCustomer,
       onSyncAccounts, onArchiveSettings, tools = {} }) {
@@ -14121,6 +14242,16 @@ function screenshotDraftImages(item, localFiles) {
       const [queue, setQueue] = useState(null);
       const [legacy, setLegacy] = useState(false);
       const [sessionRevoked, setSessionRevoked] = useState(false);
+      const [adding, setAdding] = useState(false);
+      const [manualNotice, setManualNotice] = useState('');
+      const salesSession = useV2UiFlag('salesSession');
+      const canAddCustomer = salesSession && tools.canWriteOwn === true && !sessionRevoked && !legacy;
+      useEffect(() => { if (!canAddCustomer) setAdding(false); }, [canAddCustomer]);
+      useEffect(() => {
+        if (!manualNotice) return;
+        const timer = setTimeout(() => setManualNotice(''), 4500);
+        return () => clearTimeout(timer);
+      }, [manualNotice]);
       const [materialJump, setMaterialJump] = useState(null);
       useEffect(() => {
         if (!materialJump) return;
@@ -14273,6 +14404,37 @@ function screenshotDraftImages(item, localFiles) {
         setSelectedId(current => current === id ? '' : current);
         if (externalSelectedId === id) onSelectCustomer?.('');
       }
+      function addedCustomer({ customer, feishuNotice }) {
+        setAdding(false);
+        setSearch('');
+        setSopFilter('');
+        const next = { scope: 'mine', planBucket: 'all', uploadState: 'all', sort: 'newest',
+          stage: '', grade: '', q: '', wecomAccount: '' };
+        setFilters(next);
+        requestedFilters.current = next;
+        open(customer.id);
+        setPlanRevision(n => n + 1);
+        // 清除工作号筛选时由上面的 wecomAccount effect 读第一页，避免沿用旧分组。
+        if (wecomAccount && tools.onAccount) {
+          cycle.current?.abort();
+          invalidateDispositionHint();
+          tools.onAccount('');
+        } else void first(next);
+        setManualNotice(feishuNotice?.queued ? '已添加客资，正在同步飞书播报与客户总表' : '已添加客资');
+      }
+      function deletedCustomer({ id }) {
+        noteDrafts.current.delete(id);
+        shotDrafts.current.delete(id);
+        mediaDrafts.current.delete(id);
+        onDraftChange(id, false);
+        setCurrentLabel(null);
+        setOpened(null);
+        setPage(current => current && { ...current, items: current.items.filter(item => item.id !== id) });
+        open(items.find(item => item.id !== id)?.id || '');
+        setPlanRevision(n => n + 1);
+        void first(requestedFilters.current, false);
+        setManualNotice('已删除手动客资');
+      }
       useEffect(() => {
         if (sessionRevoked || tools.canQueryShots === false) return;
         return shotJobs.onBackground(tools.personId, terminal => {
@@ -14408,12 +14570,15 @@ function screenshotDraftImages(item, localFiles) {
           onPick: item => { setQueue(null); open(item.customerId, item); },
         }),
         filtersNode,
+        adding && canAddCustomer && h(ManualCustomerModal, { onClose: () => setAdding(false), onSaved: addedCustomer }),
+        manualNotice && !sessionRevoked && h('div', { className: 'v-manual-notice', role: 'status' }, manualNotice),
         !sessionRevoked && tools.personId && h(CohortReview, {
           owner: tools.personId, revision: JSON.stringify([wecomAccount, revision, planRevision]),
           activeId, onOpen: open,
         }),
         h('div', { className: 'container ' + drawer },
           h(VisualList, { page, items, selected: activeId, summaries: scheduleData?.summaryByCustomer,
+            onAddCustomer: canAddCustomer && page ? () => setAdding(true) : null,
             now: scheduleData?.serverNow, drafts: draftIds, filters, search, loading, error,
             onSearch: setSearch, onChange: refilter, onOpen: open, more, showFilters: () => setFilterOpen(true),
             onRetryGrouping: () => void first({ ...filters, bucket:'ALL', scope:'mine', planBucket:'all', uploadState:'all', sort:'newest' }),
@@ -14435,6 +14600,7 @@ function screenshotDraftImages(item, localFiles) {
             materialJump: materialJump?.customerId === activeId ? materialJump : null,
             focusTask: taskFocus?.customerId === activeId ? taskFocus : null, onLabel: setCurrentLabel,
             onPlanChanged: changed, onChanged: changed, onGone: releaseGoneCustomer,
+            onDeleted: deletedCustomer,
             canEdit: activeCard ? (activeCard.canEdit !== false && !activeCard.readOnly) : true,
             drawer, setDrawer, personId: tools.personId, personName:tools.personName, onArchiveSettings,
             onOpenCoach: tools.onOpenCoach,
@@ -15007,7 +15173,7 @@ function screenshotDraftImages(item, localFiles) {
           button('取消', { disabled: busy, onClick: onCancel })));
     }
 
-    function CrmStatusPanel({ id, wecomAccount, canEdit, onChanged, onGone, onArchiveSettings, focusTask, materialJump, onPlanChanged, quickShotPicker, noteDrafts, shotDrafts, onLabel, draftStore, onDraftChange, drawer, setDrawer, personId, personName, onOpenCoach, coachReturn = null, onEvidenceShown }) {
+    function CrmStatusPanel({ id, wecomAccount, canEdit, onChanged, onGone, onDeleted, onArchiveSettings, focusTask, materialJump, onPlanChanged, quickShotPicker, noteDrafts, shotDrafts, onLabel, draftStore, onDraftChange, drawer, setDrawer, personId, personName, onOpenCoach, coachReturn = null, onEvidenceShown }) {
       const [detail, setDetail] = useState(null);
       const [error, setError] = useState('');
       const [gone, setGone] = useState(false);
@@ -15033,6 +15199,8 @@ function screenshotDraftImages(item, localFiles) {
       const [activityHighlight, setActivityHighlight] = useState(null);
       const [revokedWrite, setRevokedWrite] = useState(false);
       const [quickToolsOpen, setQuickToolsOpen] = useState(false);
+      const [deleteTarget, setDeleteTarget] = useState(null);
+      const salesSession = useV2UiFlag('salesSession');
       const scope = useRef(null);
       const registered = useRef(null);
       const version = useRef(null);
@@ -15118,6 +15286,8 @@ function screenshotDraftImages(item, localFiles) {
       const plan = useCustomerPlan({ id, customerName: detail?.customer?.name, editable: mayWrite, revision: evidenceRevision, focusTask,
         onChanged: () => onPlanChanged?.(), ready: !!detail && !gone && detail.capabilities?.followups !== false });
       const liveEditable = Boolean(!revokedWrite && mayWrite && plan.data?.canEdit !== false);
+      const canDeleteManual = liveEditable && salesSession && detail?.access?.actions?.deleteManualCustomer === true &&
+        detail?.customer?.manualEntry === true && manualCustomerId(id) && detail.customer.id === id;
       const editableRef = useRef(liveEditable);
       editableRef.current = liveEditable;
       useEffect(() => {
@@ -15128,10 +15298,9 @@ function screenshotDraftImages(item, localFiles) {
       }, [gone, plan.error?.code, id]);
       // P0-07 / R-03: 动态撤权或转交降为只读时，立即关闭已打开的编辑弹窗并阻止旧回调写入
       useEffect(() => {
-        if (!liveEditable) {
-          setEditor(null);
-        }
-      }, [liveEditable]);
+        if (!liveEditable) setEditor(null);
+        if (!canDeleteManual) setDeleteTarget(null);
+      }, [liveEditable, canDeleteManual]);
       useEffect(() => {
         const next = plan.data;
         if (!next || gone || busy || noteBusy || editor) return;
@@ -15248,7 +15417,7 @@ function screenshotDraftImages(item, localFiles) {
 
       const card = detail.customer;
       const bucket = card.actionBucket || {};
-      const editable = mayWrite && plan.data?.canEdit !== false;
+      const editable = liveEditable;
       const actions = detail.access?.actions;
       const noteActions = detail.capabilities?.quickNoteAction === 1;
       const canUseCoach = Boolean(editable && card.ownerId && actions?.coach !== false);
@@ -15452,11 +15621,13 @@ function screenshotDraftImages(item, localFiles) {
           else if (active.length === 1 || calls.length === 1) plan.edit({ action: 'edit', item: calls[0] || active[0] });
           else openPlans();
         }, 'push', 'calendar-plus', { disabled: plan.locked }));
-      const meta = [plan.data?.wecomAccountName || card.wecomAccountName, !editable ? (card.ownerName || '同事负责') : card.ownerId === personId ? '我负责' : card.ownerName,
+      const manualMeta = card.manualEntry === true ? ['手动添加', card.organization,
+        card.contact && '联系方式 ' + card.contact, card.sourceNote && '来源 ' + card.sourceNote] : [];
+      const meta = [...manualMeta, plan.data?.wecomAccountName || card.wecomAccountName, !editable ? (card.ownerName || '同事负责') : card.ownerId === personId ? '我负责' : card.ownerName,
         ({review:'接待关系待核',waiting:'企微接替中',assigned:'工作台已交接',inherited:'企微已接替'})[card.transfer],
         ...new Set([plan.data?.profile?.city, ...(plan.data?.profileTopics || (detail.portraitSummary || '').split(' · '))].filter(Boolean))].filter(Boolean);
       const shortName = visName(card).name;
-      const displayName = plan.data?.profile?.org && !shortName.includes(plan.data.profile.org)
+      const displayName = card.manualEntry !== true && plan.data?.profile?.org && !shortName.includes(plan.data.profile.org)
         ? shortName + ' · ' + plan.data.profile.org : visTitle(card);
       const chatCard = { ...card, wecomAccountName: plan.data?.wecomAccountName || card.wecomAccountName };
       const miniPlan = !editable ? '只读 · ' + (card.ownerName || '同事负责') : plan.data?.restriction ?
@@ -15475,6 +15646,10 @@ function screenshotDraftImages(item, localFiles) {
           visButton('管理跟进计划', openPlans, 'opt', 'calendar-event'),
           visButton('画像与标签', () => openPopup({ portrait: true, title: '画像与标签' }), 'opt', 'user'),
           visButton('最近动态 · ' + events.length, () => { openPopup(null); setCenterFeed('activity'); }, 'opt', 'history'),
+          canDeleteManual && visButton('删除手动客资', () => {
+            openPopup(null);
+            setDeleteTarget({ id, name: visTitle(card), version: detail.version });
+          }, 'opt v-delete-customer', null, { disabled: busy || noteBusy }),
           allTagItems.length > 0 && tagValueNode,
           events.length > 0 && h('details', { className: 'v-last-events' },
             h('summary', null, '最近记录预览'),
@@ -15664,7 +15839,7 @@ function screenshotDraftImages(item, localFiles) {
               title: inspectorHidden ? '展开右侧核心情报归纳' : '收起右侧核心情报归纳',
             }),
             tools)),
-        h('div', { className: 'row meta' }, ...meta.map((text, i) => h(Fragment, { key: i },
+        h('div', { className: manualMeta.length ? 'row meta v-manual-meta' : 'row meta' }, ...meta.map((text, i) => h(Fragment, { key: i },
           i > 0 && h('span', null, '·'), h('span', { className: 'cut', title: text }, text)))),
         showDisposition && !revokedWrite && card.id === id && h(CustomerDisposition, {
           key: JSON.stringify([id, personId, wecomAccount, detail.access?.relation, card.dispositionVersion, v2SessionGeneration]),
@@ -15824,6 +15999,11 @@ function screenshotDraftImages(item, localFiles) {
                   }))
                   : caption('暂无跟进动态。'))),
         dossierIsland,
+        canDeleteManual && deleteTarget?.id === id && h(ManualCustomerModal, {
+          target: deleteTarget, onRefresh: load, onRevoked: handleWriteRevocation,
+          onClose: () => setDeleteTarget(null),
+          onSaved: result => { setDeleteTarget(null); onDeleted(result); },
+        }),
         transferOpen && h(CustomerTransferModal, {
           id, customerName: shortName, canOffer: editable,
           onClose: () => setTransferOpen(false),
@@ -17370,9 +17550,11 @@ function callPendingList({request,signal,onSelect,customerId}) {
 
     function VisualConversation({ id, card, editable, actions, feed, setFeed, heading, children, evidenceRevision,
       draftStore, shotDrafts, quickShotPicker, onSaved, onSubmitNote, onDraftChange, onDraftPlan, onTranscript, jump, quickActions, legacyActions, hasNoteTags = false }) {
-      const wecom = wecomCustomerId(id);
-      const canShot = wecom && actions?.uploadScreenshot !== false && actions?.confirmScreenshot !== false;
-      const canRecord = actions?.uploadRecording !== false;
+      const workbench = workbenchCustomerId(id);
+      // 旧企微详情可能没有 actions。手动客资始终需要服务端明确放行。
+      const allowed = key => actions?.[key] === true || (!actions && wecomCustomerId(id));
+      const canShot = workbench && allowed('uploadScreenshot') && allowed('confirmScreenshot');
+      const canRecord = workbench && allowed('uploadRecording');
       const materialReviewUi = useV2UiFlag('materialReviewUi');
       const mdBatch = useV2UiFlag('mdBatch');
       const mdQueue = useRef(null);
@@ -17601,7 +17783,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
             ...draft.files.map(item => h('div', { key: item.key, className: 'card line v-archive-file' },
               h('span', { className: 'grow cut' }, item.name), h('small', null, item.text || '未上传'),
               h('button', { type: 'button', onClick: () => setLocal(item) }, '预览')))),
-          ['chat', 'files'].includes(feed) && (wecom
+          ['chat', 'files'].includes(feed) && (workbench
             ? h(CrmEvidence, { key: id + ':' + evidenceRevision, id, defaultOpen: true, bare: true,
               visual: { card, id, canPosition:!readOnly && canRecord, clearDrag:()=>setDragging(false), onCallSaved:()=>onSaved('audio'), filesOnly, flow, jump, onTranscript } })
             : h('div', { className: 'v-note' }, '非企微客户暂不支持聊天原图证据流，可使用内部跟进记录。'))),
@@ -17632,7 +17814,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
                 } }),
               h('div', { className: 'composeFoot' },
                 h('input', { type: 'file', hidden: true, multiple: true, ref: allPicker,
-                  accept: wecom ? visualImageAccept + ',' + visualAudioAccept : visualAudioAccept, onChange: onPick }),
+                  accept: canShot ? visualImageAccept + ',' + visualAudioAccept : visualAudioAccept, onChange: onPick }),
                 canShot && h('input', { type: 'file', hidden: true, multiple: true, ref: imagePicker, accept: visualImageAccept, onChange: onPick }),
                 h('input', { type: 'file', hidden: true, multiple: true, ref: audioPicker, accept: visualAudioAccept, onChange: onPick }),
                 canRecord && canShot && choose(allPicker, 'plus', '添加截图和录音'),
@@ -19600,7 +19782,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
       const canEdit = Boolean(detail && card && !detail.readOnly && detail.canEdit === true &&
         !card.readOnly && card.canEdit !== false);
       const canCoach = Boolean(canEdit && !restricted && actions?.coach === true);
-      const canShot = Boolean(canCoach && wecomCustomerId(currentId) &&
+      const canShot = Boolean(canCoach && workbenchCustomerId(currentId) &&
         actions?.uploadScreenshot === true && actions?.confirmScreenshot === true);
       const detailPending = Boolean(currentId && (detailState.loading || detailState.id !== currentId));
       const detailError = currentId && !detailPending && detailState.id === currentId ? detailState.error : '';
@@ -20326,6 +20508,8 @@ function callPendingList({request,signal,onSelect,customerId}) {
             onArchiveSettings: () => showSettings('my-followup-location'),
             quickShotPicker,
             tools: { theme, account: wecomAccount, accounts: wecomAccounts, personId: data?.person?.id, personName:data?.person?.name,
+              // bootstrap 和列表的这个能力均由 canWriteOwner(actor, person.id) 计算。
+              canWriteOwn: data.person.capabilities?.uploadDaily === true,
               receptionState: data?.receptionState,
               canQueryShots: !officeSalesFrame || (data?.receptionState
                 ? data.receptionState === 'ready' : data?.wecomBindingStatus === 'verified'),

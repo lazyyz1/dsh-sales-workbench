@@ -73,7 +73,7 @@ test('手机卡只投影约定字段，评级与待办使用同一时刻，计�
     nextFollowAt: now, nextStep: '回电', sabcGrade: 'S', gradeSource: 'ai', gradeLastCustomerAt: '2026-11-28T16:00:00Z',
     aiPendingSuggestion: suggestion } };
   const card = crmCardView(lead, null, { now });
-  assert.deepEqual(card, { id: 'C1', name: '客户甲', ownerId: 'P1', stage: 'contacting', terminalType: null,
+  assert.deepEqual(card, { manualEntry: false, id: 'C1', name: '客户甲', ownerId: 'P1', stage: 'contacting', terminalType: null,
     stageSource: 'auto', stageBasis: '已有沟通材料入档，自动进入跟进中', stageAutoUpdatedAt: null,
     terminalReason: '', wakeAt: null, nextFollowAt: today, nextStep: '回电', grade: { grade: 'S', decayed: '',
       reviewDue: false, autoDowngraded: false, returning: false, scale: 'unknown', nonTarget: false },

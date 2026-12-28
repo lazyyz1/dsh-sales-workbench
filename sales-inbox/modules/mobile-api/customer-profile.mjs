@@ -43,7 +43,7 @@ export function createProfileRoute({storage,dossiers,now,gradeView,recordingLink
             const value=values.join('；');
             if (value.length>800) throw invalid();
             dossiers.edit(lead,input.actor,{version:current.version,changes:{[fact.field]:{value}}});
-            receipts.set(key,{signature});
+            receipts.set(key,{customerId:id,signature});
           }
         } else if (receipts.get(key) || !facts.review(lead,input,dossiers.view)) return versionConflict(dossiers.view(lead).version);
       } else recordView(storage,identity,id,access,'detail','',now());

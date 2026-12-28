@@ -132,7 +132,11 @@ test('暂存附件校验真实限制，重复跳过，异常单件不影响可�
   assert.equal(api.visualFiles([], pics, true).files.length, 9);
 });
 
-test('拖放、粘贴仅暂存，切客隔离草稿。提交后截图仍要人工确认，录音单独入档', async () => {
+test('拖放、粘贴仅暂存，切客隔离草稿。提交后截图仍要人工确认，录音单独入档', () => submitMixedDraft(id));
+test('手动客资混合提交速记、截图和录音，上传与确认均使用原手动编号', () =>
+  submitMixedDraft('MANUAL-0123456789abcdef01234567', { quickNote: true, uploadScreenshot: true, confirmScreenshot: true, uploadRecording: true }));
+
+async function submitMixedDraft(id, actions) {
   const calls = [], saved = [], notes = [];
   let confirmed;
   const { view, props, listeners, close, draw } = mount(async (url, { json }) => {
@@ -142,6 +146,8 @@ test('拖放、粘贴仅暂存，切客隔离草稿。提交后截图仍要人�
     if (url.endsWith('/confirm')) { assert.equal(json.pendingBatchId, 'batch'); confirmed = json; return { insertedCount: 1 }; }
     return { recording: { state: 'queued' } };
   });
+  props.id = id;
+  props.actions = actions;
   props.onSaved = type => saved.push(type);
   props.onSubmitNote = async text => notes.push(text);
   const first = view();
@@ -181,9 +187,10 @@ test('拖放、粘贴仅暂存，切客隔离草稿。提交后截图仍要人�
   assert.equal(confirmed.painPoint, true, '勾选「挖出痛点」随确认提交，计入有效沟通');
   assert.deepEqual(saved, ['audio', 'shot']);
   assert.equal(calls.length, 3);
+  assert.ok(calls[2].startsWith('/customers/' + id + '/'));
   assert.ok(!props.shotDrafts.current.has(id));
   assert.ok(!props.draftStore.current.has(id));
-});
+}
 
 test('速记失败保留原稿，单条重试不重复保存文字，使用原录音时间', async () => {
   const calls = [];

@@ -129,6 +129,7 @@
         }
         const expiresAt = typeof data.expiresAt === 'number' ? data.expiresAt : Date.parse(data.expiresAt);
         v2Token = { token: data.token, expiresAt: Number.isFinite(expiresAt) ? expiresAt : Date.now() + 30 * 60000,
+          salesSession: ['sales_pc', 'sales_wecom'].includes(data.sessionKind),
           cohortReviewFor: data.cohortReviewFor, materialReviewUi: data.materialReviewUi === true,
           mdBatch: data.mdBatch === true, materialFocus: data.materialFocus === true,
           disposition: data.disposition === true,
@@ -583,6 +584,8 @@
       return '';
     }
     const wecomCustomerId = id => typeof id === 'string' && /^WECOM-[a-f0-9]{24}$/.test(id);
+    const manualCustomerId = id => typeof id === 'string' && /^MANUAL-[a-f0-9]{24}$/.test(id);
+    const workbenchCustomerId = id => wecomCustomerId(id) || manualCustomerId(id);
     const mismatchText = { title_mismatch: '截图里的聊天对象和当前客户名字不一致', missing_title: '截图里没有识别到聊天对象的名字',
       ambiguous_name: '有同名客户，需要你确认是这一位' };
 

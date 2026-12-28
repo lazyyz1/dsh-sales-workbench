@@ -1,3 +1,5 @@
+import { isManualCustomer } from '../customer-keys.mjs';
+import { clearManualCustomerData } from './manual-customer-data.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -163,6 +165,20 @@ export function createWorkbench(folder, migrationError, { sqlite = false, people
       return getCustomer(body.id);
     });
   }
+  function deleteCustomer(id, { expectedVersion } = {}) {
+    return transaction(() => {
+      const row = getCustomer(id);
+      if (!row) throw new WorkbenchStorageError(404, '找不到该客户');
+      if (row.body.id !== id || !isManualCustomer(row.body)) throw new WorkbenchStorageError(403, '仅手动添加的客资支持删除');
+      if (expectedVersion !== undefined && expectedVersion !== row.version)
+        throw new WorkbenchStorageError(409, '客户资料已更新，请刷新后重试');
+      // Existing write hook cancels any in-flight private coach stream after commit.
+      customerWriteHook?.(row.body, null, { ownerId: row.owner_id, crmV2Written: true });
+      activeDb.prepare('DELETE FROM customers WHERE id = ?').run(id);
+      clearManualCustomerData(activeDb, id);
+    });
+  }
+
   function updateCustomer(id, mutate, { expectedVersion, crmV2Written = false } = {}) {
     return transaction(() => {
       const current = getCustomer(id);
@@ -258,7 +274,7 @@ export function createWorkbench(folder, migrationError, { sqlite = false, people
       return sharedDb;
     },
     close() { sharedDb?.close(); sharedDb = undefined; },
-    getCustomer, listCustomers, crmFollowDue, insertCustomer: addCustomer, updateCustomer, readFile, writeFile,
+    getCustomer, listCustomers, crmFollowDue, insertCustomer: addCustomer, updateCustomer, deleteCustomer, readFile, writeFile,
     setCustomerWriteHook(hook) { customerWriteHook = typeof hook === 'function' ? hook : null; } };
 }
 

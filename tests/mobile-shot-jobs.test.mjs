@@ -71,6 +71,27 @@ test('截图识别状态：会话无权查询时停下，上传后再试；换�
   stop();
 });
 
+test('删除手动客资立即移除该户截图与待核对入口，旧轮询不复活，保留其他客户原图', async () => {
+  const { store } = harness();
+  const deleted = { customerId: 'MANUAL-' + 'a'.repeat(24), pendingBatchId: 'old' };
+  const keep = { customerId: 'other', pendingBatchId: 'keep' };
+  const pending = Promise.withResolvers();
+  let calls = 0;
+  store.bind(async () => [null, { items: [deleted, keep] }, pending.promise, { items: [keep] }][++calls]);
+  await store.kick();
+  store.want('old');
+  for (const key of ['old', 'keep', 'uploading']) store.originals.set(key, ['file']);
+  const request = store.kick();
+  store.forgetCustomer(deleted.customerId);
+  assert.deepEqual(store.items(), [keep]);
+  assert.equal(store.want(), '');
+  assert.deepEqual([...store.originals.keys()], ['keep', 'uploading']);
+  pending.resolve({ items: [deleted, keep] });
+  await request;
+  assert.equal(calls, 3);
+  assert.deepEqual(store.items(), [keep]);
+});
+
 test('旧轮询不能清掉刚上传的原图，多个催刷新合并成一次新请求', async () => {
   const {store}=harness();
   const old=Promise.withResolvers();

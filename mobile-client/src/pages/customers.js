@@ -1,7 +1,8 @@
 import { callPendingList, openPendingCall } from '../call-timeline.js';
 import { customerPlanLabels, bucketLabels, bucketReasons, createCustomerList, extractTagGroups, filterParams, gradeLabels, lastUploadHint, readFilters, stageLabels } from '../customer-logic.js';
 import { avatarInitial, avatarTone, compactDate, gradeBadge, statusBadge } from '../customer-presentation.js';
-import { actionButton, actionLink, bossBottomDock, choiceSelect, element, emptyState, iconSvg, readOnlyBanner } from '../ui.js';
+import { actionButton, actionLink, bossBottomDock, choiceSelect, element, emptyState, iconSvg, readOnlyBanner, toast } from '../ui.js';
+import { customerEditor } from './customer-forms.js';
 import { followupKinds } from '../followups.js';
 import { followupQueue } from './followup-queue.js';
 import { authStart, homePath, returnPath } from '../router.js';
@@ -68,13 +69,14 @@ export function customerCard(card) {
   line2.append(dot, element('p', description, 'row-description'));
   body.append(heading, line2);
 
-  // 严格降噪：最多展示 2 枚高优先级微标，避免徽章堆积。
+  // 最多展示 3 枚微标，优先保留只读与联系限制。
   const badges = element('div', undefined, 'badges');
   const pushMicro = (text, cls = '') => {
     if (badges.childElementCount < 3) badges.append(element('span', text, cls));
   };
   if (card.readOnly || card.canEdit === false) pushMicro((card.ownerName || '同事') + ' · 只读', 'tag-mini');
   if (card.contactRestricted) pushMicro('限制联系', 'attention');
+  if (card.manualEntry === true) pushMicro('手动添加', 'tag-mini');
   if (card.grade?.reviewDue) pushMicro('待复核', 'attention');
   else if (card.gradeSuggestion || card.aiPendingSuggestion) pushMicro('AI 建议', 'attention');
   const uploadHint = lastUploadHint(card);
@@ -216,6 +218,19 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
     filters.planBucket = 'all'; filters.scope = 'mine';
   }
   const scopeBar = element('div',undefined,'fu-scope');
+  function addCustomer() {
+    if (signal.aborted || bossViewer || filters.ownerId) return;
+    customerEditor({
+      type: 'manual', signal,
+      async save(json, close) {
+        const created = await request('/customers', { method: 'POST', json, signal });
+        if (signal.aborted) return;
+        close();
+        toast(created.feishuNotice?.queued ? '已添加客资，正在同步飞书播报' : '已添加客资');
+        navigate(homePath + 'c/' + encodeURIComponent(created.customer.id));
+      },
+    });
+  }
   function drawScope() {
     scopeBar.replaceChildren();
     if (fromBoss || filters.ownerId) { scopeBar.hidden = true; return; }
@@ -234,6 +249,9 @@ export function customersPage({ request, signal, show, logout, navigate, bossVie
         filters.bucket=''; filters.planBucket='all'; filters.scope='mine'; reset();
       }));
     } else if (!filters.planBucket) scopeBar.append(element('small','按原客户状态分组'));
+    const add = actionButton('+ 添加客资', addCustomer);
+    add.classList.add('primary', 'add-customer');
+    scopeBar.append(add);
   }
 
   const search = element('input');

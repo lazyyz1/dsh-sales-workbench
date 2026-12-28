@@ -364,7 +364,7 @@
       const canEdit = Boolean(detail && card && !detail.readOnly && detail.canEdit === true &&
         !card.readOnly && card.canEdit !== false);
       const canCoach = Boolean(canEdit && !restricted && actions?.coach === true);
-      const canShot = Boolean(canCoach && wecomCustomerId(currentId) &&
+      const canShot = Boolean(canCoach && workbenchCustomerId(currentId) &&
         actions?.uploadScreenshot === true && actions?.confirmScreenshot === true);
       const detailPending = Boolean(currentId && (detailState.loading || detailState.id !== currentId));
       const detailError = currentId && !detailPending && detailState.id === currentId ? detailState.error : '';
@@ -1090,6 +1090,8 @@
             onArchiveSettings: () => showSettings('my-followup-location'),
             quickShotPicker,
             tools: { theme, account: wecomAccount, accounts: wecomAccounts, personId: data?.person?.id, personName:data?.person?.name,
+              // bootstrap 和列表的这个能力均由 canWriteOwner(actor, person.id) 计算。
+              canWriteOwn: data.person.capabilities?.uploadDaily === true,
               receptionState: data?.receptionState,
               canQueryShots: !officeSalesFrame || (data?.receptionState
                 ? data.receptionState === 'ready' : data?.wecomBindingStatus === 'verified'),

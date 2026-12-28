@@ -7,7 +7,7 @@ import { isMasterCustomer } from '../customer-master.mjs';
 import { followupPool } from '../followup-pool.mjs';
 import { manualGradeLocked } from '../sales-grading.mjs';
 import { salesCustomerCard } from '../sales-daily.mjs';
-import { applyWeComLifecycle, isLocalWeComCustomerId, isWeComCustomerId, prepareWeComImport, weComCustomerId } from '../wecom-leads.mjs';
+import { applyWeComLifecycle, isLocalWeComCustomerId, isWorkbenchCustomerId, prepareWeComImport, weComCustomerId } from '../wecom-leads.mjs';
 import { readBody, reply } from './http.mjs';
 import { RequestError } from './request-error.mjs';
 import { canReadOwner } from './authorization.mjs';
@@ -27,7 +27,7 @@ export function createLeadServices({ storage, dossierConfig, dossierQueue, accou
   autoPublish = () => true, portraitCard = () => null, followStatusOf = null,
   logger = console, now = Date.now, transcriptionAvailable, sandbox, publish, legacyWorker = true, retired = isRetired }) {
   const includeDailyLead = isMasterCustomer;
-  const supported = id => isWeComCustomerId(id) || isLocalWeComCustomerId(id);
+  const supported = id => isWorkbenchCustomerId(id) || isLocalWeComCustomerId(id);
   const resolveOwner = (corpId, memberId, name) => {
     const person = accounts.directory.leadOwner(corpId, memberId, name || '企微成员');
     return { id: person.id, name: person.name, ...(person.pausedBindingId && {pausedBindingId:person.pausedBindingId}),

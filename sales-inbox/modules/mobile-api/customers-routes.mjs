@@ -1,3 +1,4 @@
+import { deleteAccess, manualCustomers } from './manual-customers.mjs';
 import { dispositionEnabled } from '../merge/auto-filing-policy.mjs';
 import { dispositionDetail, setDisposition, waivedDispositions } from '../disposition/index.mjs';
 import { COHORT_REVIEW_PATH } from '../shared/contracts.mjs';
@@ -13,7 +14,7 @@ import { withReadProjectionSync } from '../../store/projection.mjs';
 import { validWeComId, weComCustomerId } from '../../wecom-leads.mjs';
 import { createCrmCommand } from '../crm-v2/command.mjs';
 import { crmStages, legacyToCrmV2, sabcGrades, sabcGradeView } from '../crm-v2/legacy-mapping.mjs';
-import { actionBucket, bucketCounts, bucketOrder, crmCardView, isPipelineProspect } from '../crm-v2/view.mjs';
+import { actionBucket, bucketCounts, bucketOrder, crmCardView, manualFields, isPipelineProspect } from '../crm-v2/view.mjs';
 import { authorizeWrite, invalid, jsonBody, missing, parameters, readSnapshot, mobileTenantRoute, timeline, versionConflict, wrongMethod } from './shared.mjs';
 import { crmTagPatch, displayTags, tagFilter } from './tags.mjs';
 import { createHandoffs, handoffBodyLimit } from './handoffs.mjs';
@@ -89,9 +90,10 @@ function compareKeys(a, b) {
     compare(a[3] ?? '\uffff', b[3] ?? '\uffff') || compare(b[4] ?? -Infinity, a[4] ?? -Infinity) || compare(a[5], b[5]);
 }
 
-export function createMobileCustomersRoutes({ sourceEnv, enqueuePrivateReview, cohortReview, gradeView, ratingFor, queueMaterial, storage, mobileAuth, customerFactsCompact, readProfile, regrade, dossiers, queueDossier, planModel, lastScreenshotAt = () => null, deals, checkPromises, now = Date.now,
+export function createMobileCustomersRoutes({ configuredCorps, manualNotices, sourceEnv, enqueuePrivateReview, cohortReview, gradeView, ratingFor, queueMaterial, storage, mobileAuth, customerFactsCompact, readProfile, regrade, dossiers, queueDossier, planModel, lastScreenshotAt = () => null, deals, checkPromises, now = Date.now,
   currentEvidenceSignature, recomputeAutoStage, reconcileAutoStage,
   customerAccess = createCustomerAccess({ storage, now }), activeSalesMembers, recordingLinks, screenshotLinks, recordings, archiveState, archivedCustomers = () => new Set() }) {
+  const manual = manualCustomers({ storage, configuredCorps, manualNotices, deals, now, detailBody });
   const handoffs = createHandoffs({ storage, deals, checkPromises, now });
   const cursors = createCursors(storage);
   const followups = createFollowupPlans({ storage, now, cursors, dossiers, planModel, queueDossier, ratingFor });
@@ -153,7 +155,11 @@ export function createMobileCustomersRoutes({ sourceEnv, enqueuePrivateReview, c
       // 计划、重点名单只看已升级的客户；普通列表照常展示旧客户（只读投影）。
       if ((focus || planBucket) && !body.crmV2) continue;
       const lead = forDisplay(body, instant);
-      if (q && !planBucket && ![lead.name, lead.wecom.name, lead.wecom.remark].some(name => normalize(name).includes(q))) continue;
+      if (q && !planBucket) {
+        const { organization, contact, sourceNote } = filterFinancial(manualFields(lead), access);
+        if (![lead.name, lead.wecom?.name, lead.wecom?.remark, organization, contact, sourceNote]
+          .some(value => normalize(value).includes(q))) continue;
+      }
       // 计划分组要看到本人全部安排才能算冲突，所以筛选只决定是否返回，不决定是否参与计算。
       let matchesFilters = (!withArchive || withArchive.has(lead.id)) && (!stage || stage === lead.crmV2.stage) &&
         (!wecomAccount || wecomAccount === lead.wecom.corpId + ':' + lead.wecom.memberId) &&
@@ -352,11 +358,13 @@ export function createMobileCustomersRoutes({ sourceEnv, enqueuePrivateReview, c
   const authenticate = request => {
     const url = new URL(request.url);
     const boardList = request.method === 'GET' && url.pathname === root && url.searchParams.has('focus');
-    return { ...mobileAuth(request, { customer: !boardList }), customerAccess };
+    const verify = () => mobileAuth(request, { customer: !boardList });
+    return { ...(request.method === 'DELETE' ? deleteAccess(verify) : verify()), customerAccess };
   };
   const handle = mobileTenantRoute(authenticate, async (request, identity, { pathname, searchParams }) => {
     if (pathname !== root && !pathname.startsWith(root + '/')) throw missing();
     const suffix = pathname.slice(root.length);
+    if (!suffix && request.method === 'POST') return manual.create(request, identity, searchParams);
     if (pathname === COHORT_REVIEW_PATH) {
       if (request.method !== 'GET') throw wrongMethod();
       parameters(searchParams, []);
@@ -381,6 +389,7 @@ export function createMobileCustomersRoutes({ sourceEnv, enqueuePrivateReview, c
     const route = /^\/([A-Za-z0-9_.-]{1,128})(\/crm(?:\/(?:suggestion|confirm-grade|regrade))?|\/handoffs|\/deals(?:\/revoke)?|\/quick-note|\/profile(?:\/review)?|\/portrait|\/recording-media|\/screenshot-media|\/recordings)?$/.exec(suffix);
     if (suffix && !route) throw missing();
     const mutation = route?.[2];
+    if (route && !mutation && request.method === 'DELETE') return manual.remove(request, identity, searchParams, route[1]);
     if (mutation === '/profile' || mutation === '/profile/review') {
       const query=parameters(searchParams, mutation==='/profile'?['evidenceId','offset','version']:[]);
       return profile(request,identity,route[1],mutation.endsWith('/review'),query);

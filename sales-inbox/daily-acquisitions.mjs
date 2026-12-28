@@ -1,3 +1,4 @@
+import { isManualCustomer } from './customer-keys.mjs';
 import { businessOwnerAt } from './business-ownership.mjs';
 import { createHash } from 'node:crypto';
 import { acquisitionKind } from './modules/intake-master/acquisition.mjs';
@@ -81,6 +82,15 @@ export function ownershipConflicts(db, tables, tenant, configuredCorps, waiting,
 export function customerAcquisitions(lead, source, window, date) {
   const wx = lead.wecom || {};
   const corp = wx.corpId;
+  if (isManualCustomer(lead)) {
+    const ms = instant(lead.enteredAt);
+    const entry = { ms, corp, member: wx.memberId, owner: lead.initialOwnerId || lead.owner?.id,
+      kind: 'external', eventKey: key('manual', lead.id),
+      ref: createHash('sha256').update(key('manual', lead.tenantKey, lead.id)).digest('hex').slice(0, 24) };
+    const winner = inWindow(ms, window) ? entry : null;
+    return { winner, actual: winner ? [winner] : [], first: Boolean(winner), unknownFirst: false,
+      external: Number.isFinite(ms) ? [entry] : [], pending: 0 };
+  }
   const raw = (source?.facts.get(lead.id) ?? []).filter(f => !f.corp || !corp || f.corp === corp);
   const entries = new Map();
   const memberKey = (member, ms) => key(member, ms);

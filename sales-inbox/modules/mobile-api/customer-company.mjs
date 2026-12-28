@@ -1,4 +1,4 @@
-import { isMasterCustomer, validWeComId, weComCustomerId } from '../../customer-keys.mjs';
+import { isManualCustomer, isMasterCustomer, validWeComId, weComCustomerId } from '../../customer-keys.mjs';
 
 const accountKey = (corp, user) => JSON.stringify([corp, user]);
 
@@ -43,6 +43,11 @@ export function customerCompany(db, tenant, configuredCorps, actorTenant, lookup
     const corp = lead?.wecom?.corpId;
     const review = reason => ({ decision: 'review', reason });
     if (!tenant || tenant !== actorTenant) return review('workspace_mismatch');
+    if (isManualCustomer(lead)) {
+      if (lead.tenantKey !== tenant) return review('tenant_conflict');
+      if (!lead.owner?.id || ownerTenantFor(lead.owner.id) !== tenant) return review('owner_tenant_conflict');
+      return { decision: 'keep', reason: 'manual_customer' };
+    }
     if (!isMasterCustomer(lead) || !corp || !corps.has(corp)) return review('unverified_company');
     if (lead.tenantKey != null && lead.tenantKey !== tenant) return review('tenant_conflict');
     const owner = lead.owner?.id;

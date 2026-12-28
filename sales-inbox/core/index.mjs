@@ -98,6 +98,8 @@ import { runtimeCapabilities, hostArchiveDisabled } from './runtime-capabilities
 import { createWeComApiSync } from './wecom-api-sync.mjs';
 import { createWeComDaemon } from './wecom-daemon.mjs';
 import { acquireSchedulerLease, createScheduler } from './scheduler.mjs';
+import { isManualCustomer } from '../customer-keys.mjs';
+import { createManualCustomerNotices } from '../manual-customer-notices.mjs';
 import { aiTableDefaults, createAiTableFill } from '../ai-table-fill.mjs';
 import { legacyRetiredTable } from '../retired-tables.mjs';
 import { createFeishuTargets } from './feishu-targets.mjs';
@@ -722,7 +724,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const publicationPortrait=(lead,result)=>withFactPortrait(result,customerFacts.publish(lead) && dossiers.view(lead));
   const tableAnalysis={...customerAnalysis,latest:lead=>publicationPortrait(lead,customerAnalysis.latest(lead)),
     analyze:async (lead,...args)=>publicationPortrait(lead,await customerAnalysis.analyze(lead,...args))};
-  const aiTable = createAiTableFill({ isManagedByIntakeMaster, folder, storage, load: () => activeLeads(), analysis: tableAnalysis, readMessages: analysisMessages, readRecordings, gradeView: lead => chatGrading.view(lead),
+  const aiTable = createAiTableFill({ isManagedByIntakeMaster, folder, storage,
+    load: () => activeLeads().filter(lead => !isManualCustomer(lead) || lead.tenantKey === mobileTenant()), analysis: tableAnalysis, readMessages: analysisMessages, readRecordings, gradeView: lead => chatGrading.view(lead),
     settings: feishuTargets.aiTable, feishu: () => feishuTransport.application(), hasModel, now, dateFor, logger,
     // 生产由 M1 进线给企微新客户建行（core.env DSH_SALES_TABLE_ROWS_BY_INTAKE=1），已绑定档案的老客可补行
     rowsByIntake: sourceEnv.DSH_SALES_TABLE_ROWS_BY_INTAKE === '1',
@@ -987,7 +990,10 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       accounts, configuredCorps:configuredCorps(), customerAccess, ratingFor:gradeSuggestions.rating,
       checkpoint:cohortSync.checkpoint() };
   }
+  const manualNotices = createManualCustomerNotices({ storage, businessLines, feishuTargets, readSyncConfig,
+    workbenchOrigin, workspaceTenant: mobileTenant, aiTable, sendFeishuGroupText, now, logger, disabled: () => portraitAcceptance || sandbox.settings().enabled });
   const mobileCustomers = createMobileCustomersRoutes({
+    manualNotices, configuredCorps,
     sourceEnv, enqueuePrivateReview, currentEvidenceSignature, recomputeAutoStage, reconcileAutoStage,
     cohortReview(identity, request) {
       if (!matchesDesktopLogin(request.headers.get('cookie'), identity.session))
@@ -1344,6 +1350,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       if (!pauseDaily && reportServices().dailyConfigured && !sandbox.settings().enabled) await dailyUpload.retryAttachments(stopped);
     }, '工作详报补充字段待重试']] : []),
     ...(!portraitAcceptance ? [
+      ['manual-customer-notices', 15000, manualNotices.tick, '手动客资群播报重试失败'],
       ['ai-table-fill', 60000, stopped => !sandbox.settings().enabled && aiTable.tick(stopped), '客户跟进总表自动填写失败'],
       ['ai-table-basics', 120000, stopped => !sandbox.settings().enabled && aiTable.basics(stopped), '客户跟进总表新客户建行失败'],
       // 整轮扫描共用一次读缓存：跟进状态、成交评级里的全局查询每轮只算一次（不加时 361 位客户约 50 秒，加了约 1 秒）

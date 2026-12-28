@@ -52,6 +52,18 @@ export function createShotJobs({ schedule = setTimeout, cancel = clearTimeout, i
       publish([]);
     },
     items: () => items,
+    // 删除客资后立即撤下该户托盘项，忽略删除前已发出的查询结果。
+    forgetCustomer(id) {
+      if (inflight) changed = true;
+      const removed = items.filter(item => item.customerId === id);
+      if (!removed.length) return;
+      for (const item of removed) {
+        originals.delete(item.pendingBatchId);
+        if (item.pendingBatchId === want) want = '';
+      }
+      items = items.filter(item => item.customerId !== id);
+      for (const listener of [...listeners]) listener(items);
+    },
     subscribe(listener) {
       listeners.add(listener);
       listener(items);

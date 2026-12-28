@@ -56,7 +56,8 @@ export function createStandaloneSales({ coreUrl, coreProxyToken, fetchImpl, chec
     if (!page && !file && !route) return fail(res,404,'NOT_FOUND','此销售入口不可用');
     if ((page || file || frame) && !['GET','HEAD'].includes(method))
       return fail(res,405,'METHOD_NOT_ALLOWED','仅支持读取');
-    const writing = method === 'POST' || method === 'PATCH';
+    const writing = method === 'POST' || method === 'PATCH' || method === 'DELETE';
+    const withBody = writing && (method !== 'DELETE' || req.headers['transfer-encoding'] || Number(req.headers['content-length']) > 0);
     if (req.headers.origin && req.headers.origin !== url.origin ||
         (writing && req.headers.origin !== url.origin) ||
         (!page && req.headers['sec-fetch-site'] === 'cross-site'))
@@ -107,7 +108,7 @@ export function createStandaloneSales({ coreUrl, coreProxyToken, fetchImpl, chec
       'sec-fetch-site','content-encoding','x-sales-recording-metadata']) {
       if (req.headers[key]) headers.set(key,req.headers[key]);
     }
-    if (writing && !route.upload) {
+    if (withBody && !route.upload) {
       const type = req.headers['content-type'] || '';
       if (!(route.screenshot ? /^multipart\/form-data\s*;/i : /^application\/json(?:\s*;|$)/i).test(type))
         return fail(res,415,'INVALID_CONTENT_TYPE','提交格式有误');
@@ -120,7 +121,7 @@ export function createStandaloneSales({ coreUrl, coreProxyToken, fetchImpl, chec
       return fail(res,413,'BODY_TOO_LARGE','提交内容过长');
     }
     const request = new Request(url, { method:frame ? 'GET' : method, headers, signal:controller.signal,
-      ...(writing && {body:body ?? uploadStream(req),duplex:'half'}) });
+      ...(withBody && {body:body ?? uploadStream(req),duplex:'half'}) });
     // Never pass a Harness service credential or privileged request mode to the business API.
     const upstream = await forward({ path,access:'team' },request,false);
     if (route.upload && !req.complete) await discardRecordingTail(req, res);
