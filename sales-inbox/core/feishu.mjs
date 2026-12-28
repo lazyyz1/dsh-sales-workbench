@@ -1,3 +1,4 @@
+import { bindRestrictionPolicy, readerPolicy, createKnowledgeCache, sameRestrictionPolicy } from '../modules/sidebar/restricted-knowledge-sources.mjs';
 import { callViewApi } from '../daily-views.mjs';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -22,7 +23,7 @@ export function resolveDailyTarget({ base, url = 'https://open.feishu.cn/base/',
 }
 
 export function createFeishuServices({ env = process.env, fetchImpl = fetch, now = Date.now, sandbox, readProfile,
-  targets, allowCli = true, execute = execFileAsync } = {}) {
+  targets, storage, allowCli = true, execute = execFileAsync } = {}) {
   const feishuConfig = {
     get base() { return env.DSH_SALES_FEISHU_BASE_TOKEN || ''; },
     get table() { return env.DSH_SALES_FEISHU_LEADS_TABLE || ''; },
@@ -60,12 +61,14 @@ export function createFeishuServices({ env = process.env, fetchImpl = fetch, now
   }
 
   const feishuTransport = createFeishuTransport({ cli: callFeishuCommand, env, fetchImpl, now, sandbox });
-  const knowledgeCache = new Map();
-  const knowledgeInFlight = new Map();
+  const policyNow = () => readerPolicy(feishuTransport.application, storage, targets?.knowledge?.());
+  const cachedKnowledge = createKnowledgeCache(now, policyNow, 128);
   const callFeishuCli = (args, errorMessage) => {
     if (args[1] === '+record-upsert') sandbox?.cli(args);
     return feishuTransport.call(args, errorMessage);
   };
+
+  bindRestrictionPolicy(callFeishuCli, policyNow);
 
   async function sendFeishuGroupText({ chatId, text, card, idempotencyKey }, application = feishuTransport.application) {
     const errorMessage = '飞书群消息发送结果未确认';
@@ -115,48 +118,43 @@ export function createFeishuServices({ env = process.env, fetchImpl = fetch, now
       '飞书操作未确认，请检查本机飞书登录和表格权限，再重试。');
   }
 
-  async function knowledgeRead(scope, revision, args, errorMessage, valid) {
+  async function knowledgeRead(scope, revision, args, errorMessage, valid, policy, resource) {
     sandbox?.cli(args);
-    if (!scope?.tenantId) return callFeishuCli(args, errorMessage);
     const credentials = createHash('sha256').update(JSON.stringify([env.DSH_SALES_FEISHU_MODE,
       env.DSH_SALES_FEISHU_APP_ID, env.DSH_SALES_FEISHU_APP_SECRET])).digest('hex');
-    const key = JSON.stringify([scope, revision, credentials, feishuCliScript(), args]);
-    const saved = knowledgeCache.get(key);
-    if (saved && saved.until > now()) return saved.value;
-    if (knowledgeInFlight.has(key)) return knowledgeInFlight.get(key);
-    const reading = callFeishuCli(args, errorMessage).then(value => {
-      if (valid(value)) {
-        knowledgeCache.delete(key);
-        knowledgeCache.set(key, { value, until: now() + 60000 });
-        if (knowledgeCache.size > 128) knowledgeCache.delete(knowledgeCache.keys().next().value);
-      }
-      return value;
-    }).finally(() => knowledgeInFlight.delete(key));
-    knowledgeInFlight.set(key, reading);
-    return reading;
+    return cachedKnowledge({policy,resource,directory:args[0]==='wiki',ttl:60000,valid,
+      identity:scope?.tenantId && [scope,revision,credentials,feishuCliScript(),args],
+      fetch:()=>callFeishuCli(args,errorMessage)});
   }
 
-  async function loadSalesKnowledge(scope) {
+  // A root change and discovery of its backing document can advance two successive generations.
+  async function loadSalesKnowledge(scope, retries=2) {
+    const policy=policyNow();
+    if (!policy.ok) throw new RequestError(503, '无法核实知识隔离范围。');
     const profile = readProfile?.();
     const space = env.DSH_SALES_FEISHU_WIKI_SPACE || '';
     const legacy = !targets || targets.legacyEnabled();
     const sampleToken = profile && legacy ? profile.products.find(product => product.knowledgeNode)?.knowledgeNode : replyKnowledgeFor(env)[0].token;
-    if (!space || !sampleToken) throw new RequestError(503, '请先配置飞书知识库。');
+    if (!space || !sampleToken && !targets?.knowledge?.()?.playbookConflict) throw new RequestError(503, '请先配置飞书知识库。');
     const wikiBase = (legacy ? profile?.knowledge.wikiUrl : env.DSH_SALES_FEISHU_WIKI_URL) || feishuConfig.url;
     const wikiLink = token => new URL('/wiki/' + token, wikiBase).href;
     const [directory, excerpt] = await Promise.allSettled([
       knowledgeRead(scope, profile?.revision, ['wiki', '+node-list', '--space-id', space, '--page-size', '50', '--as', 'user', '--format', 'json'],
-        '无法读取飞书销售知识库目录，请检查本机飞书授权。', value => Array.isArray(value?.nodes)),
-      knowledgeRead(scope, profile?.revision, ['docs', '+fetch', '--doc', wikiLink(sampleToken), '--scope', 'keyword', '--keyword', '先说客户为什么需要',
+        '无法读取飞书销售知识库目录，请检查本机飞书授权。', value => Array.isArray(value?.nodes), policy),
+      !sampleToken ? null : knowledgeRead(scope, profile?.revision, ['docs', '+fetch', '--doc', wikiLink(sampleToken), '--scope', 'keyword', '--keyword', '先说客户为什么需要',
         '--context-after', '1', '--doc-format', 'markdown', '--as', 'user'],
-      '无法读到产品介绍正文，请在飞书里打开原文。', value => typeof value?.document?.content === 'string'),
+      '无法读到产品介绍正文，请在飞书里打开原文。', value => typeof value?.document?.content === 'string', policy, sampleToken),
     ]);
+    if (!sameRestrictionPolicy(policy,policyNow())) {
+      if (retries>0) return loadSalesKnowledge(scope,retries-1);
+      throw new RequestError(503, '知识隔离范围已变化。');
+    }
     if (directory.status === 'rejected') throw directory.reason;
     if (!Array.isArray(directory.value.nodes)) throw new RequestError(502, '飞书返回了无法读取的知识目录。');
     const nodes = directory.value.nodes.filter(node => /^[A-Za-z0-9_]+$/.test(node.node_token || '') && node.title)
       .map(node => ({ title: node.title, url: wikiLink(node.node_token), hasChildren: node.has_child === true }));
     const home = nodes.find(node => node.title.startsWith('首页'))?.url;
-    const doc = excerpt.status === 'fulfilled' ? excerpt.value.document : null;
+    const doc = excerpt.status === 'fulfilled' ? excerpt.value?.document : null;
     const content = typeof doc?.content === 'string' ? doc.content.replace(/^<fragment[^>]*>\s*|\s*<\/fragment>$/g, '').trim() : '';
     const sample = content ? { title: '产品卖点与产品介绍', url: wikiLink(sampleToken), content: content.slice(0, 700) } : null;
     return { title: profile ? profile.companyName + profile.departmentName : '鑫世界私域销售部', home, nodes,

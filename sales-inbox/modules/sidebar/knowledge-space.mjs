@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { bindRestrictionPolicy, readRestrictionPolicy, recordRestrictedDocuments, isRestrictedKnowledgeResource } from './restricted-knowledge-sources.mjs';
 import { fingerprint } from './coach-conversations.mjs';
 import { spaceReader, readIssue, hasSectionPaths } from './knowledge-reader.mjs';
 import { projectKnowledge } from './pricing-source-guard.mjs';
@@ -57,6 +59,7 @@ export function knowledgeScope(config,tenant,application) {
   }
   if (![...excluded].every(token)) return denied('存在无法核实的排除标识');
   if ([k.product,k.principles,k.industry].some(key=>excluded.has(key))) return denied('知识入口与排除目标冲突');
+  if (token(k.playbookRoot)) excluded.add(k.playbookRoot);
   const scope={tenant,application,space:k.space,origin:url.origin,required,excluded:[...excluded].sort(),
     product:k.product,principles:k.principles,industry:k.industry};
   // 清理链接和识别表头发生变化时，旧版快照不能证明满足当前隔离要求。
@@ -102,34 +105,83 @@ function safeContent(content,scope) {
 }
 
 export function createCoachKnowledge({storage,config,tenant,application,app,now=Date.now,sleep}) {
-  const reader=spaceReader({app,now,sleep});
-  const scopeNow=()=>knowledgeScope(config(),tenant(),app() ? application() : null);
+  // Observe metadata during discovery only. Never descend into a denied directory to find aliases.
+  let discovery;
+  const reader=spaceReader({now,sleep,app:()=>discovery ? {
+    async authorized(path,options) {
+      const state=discovery;
+      const response=await app().authorized(path,options);
+      if (recordRestrictedDocuments(state.policy,response?.data?.items ?? [])) state.changed=true;
+      return response;
+    }
+  } : app()});
+  // GET projections memoize settings until the request ends. Read only the two configuration
+  // getters in the service's construction context. Keep all authorization and DB work in the caller.
+  const outsideRequest=AsyncLocalStorage.snapshot();
+  const liveConfig=()=>outsideRequest(()=>({settings:config(),owner:tenant()}));
+  function policyNow({settings,owner}=liveConfig()) {
+    const knowledge=settings?.knowledge;
+    const own=(!settings?.tenantKey || settings.tenantKey===owner) && (knowledge?.tenantKey ?? settings?.tenantKey)===owner;
+    return readRestrictionPolicy(storage,owner,own ? knowledge : undefined);
+  }
+  bindRestrictionPolicy(app,policyNow);
+  function scopeNow() {
+    const {settings,owner}=liveConfig();
+    const policy=policyNow({settings,owner});
+    if (!policy.ok) return denied('无法核实知识隔离范围');
+    const scope=knowledgeScope(settings,owner,app() ? application() : null);
+    if (!scope.key || !policy.active) return {...scope,policy};
+    return {...scope,policy,excluded:[...new Set([...scope.excluded,...policy.denied])],
+      key:fingerprint([3,scope.key,policy.version,policy.configDigest])};
+  }
+  function safeSnapshot(data,scope) {
+    if (!scope.policy.active) return data;
+    // Products have no URL once inferred. Remove the whole source before constructing any index.
+    const pages=data.pages.filter(page=>token(page.key) && token(page.object) &&
+      !isRestrictedKnowledgeResource(scope.policy,page));
+    return {...data,pages};
+  }
   let cache,flight,controller,checkedAt=-Infinity;
   function restore(scope) {
     if (!scope.key) return;
     if (cache?.key===scope.key) return cache;
     const saved=storage.read(db=>db.prepare('SELECT body FROM coach_knowledge_snapshot WHERE id=1 AND scope=?').get(scope.key));
     if (saved) {
-      const data=JSON.parse(saved.body);
+      const data=safeSnapshot(JSON.parse(saved.body),scope);
       cache={key:scope.key,data,index:buildKnowledgeIndex(data.pages,scope)};
       return cache;
     }
   }
   function publish(scope,data) {
     if (controller.signal.aborted || scopeNow().key!==scope.key) return;
+    data=safeSnapshot(data,scope);
     const index=buildKnowledgeIndex(data.pages,scope);
     const body=JSON.stringify(data);
-    storage.transaction(()=>storage.read(db=>db.prepare('INSERT OR REPLACE INTO coach_knowledge_snapshot VALUES (1,?,?)').run(scope.key,body)));
-    cache={key:scope.key,data,index};
+    const written=storage.transaction(()=>{
+      if (controller.signal.aborted || scopeNow().key!==scope.key) return false;
+      storage.read(db=>db.prepare('INSERT OR REPLACE INTO coach_knowledge_snapshot VALUES (1,?,?)').run(scope.key,body));
+      return true;
+    });
+    if (written) cache={key:scope.key,data,index};
   }
-  async function refresh(scope) {
+  async function refresh(scope,retry=true) {
     const before=restore(scope)?.data;
     const previous=new Map((before?.pages || []).map(page=>[page.key,page]));
     const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(150000)]);
     const started=now();
     try {
       scope=fileExclusions(storage,scope);
-      const {nodes,issues}=await reader.discover(scope,signal);
+      const state={policy:scope.policy,changed:false};
+      if (scope.policy.active) discovery=state;
+      let discovered;
+      try { discovered=await reader.discover(scope,signal); }
+      finally { discovery=undefined; }
+      if (state.changed) {
+        const next=scopeNow();
+        if (retry && next.key && !signal.aborted) return refresh(next,false);
+        return;
+      }
+      const {nodes,issues}=discovered;
       const pages=[];
       for (const node of nodes) {
         signal.throwIfAborted();
@@ -192,23 +244,28 @@ export function createCoachKnowledge({storage,config,tenant,application,app,now=
       syncedAt:data.at!=null ? iso(data.pages.reduce((min,p)=>Math.min(min,p.at),data.at)) : null,
       attemptedAt:iso(data.attempt),pages:data.pages.length,issues:data.issues,
       tables:data.pages.flatMap(p=>(p.content.counts || []).map(t=>({title:p.path,...t,stale:staleAll || !!p.stale})))};
-    return {index:expired?null:saved.index,status,staleAll,tenant:scope.tenant};
+    const allowed=row=>!isRestrictedKnowledgeResource(scope.policy,row);
+    return {index:expired?null:saved.index,status,staleAll,tenant:scope.tenant,allowed};
   }
   function load(input,options={}) {
-    const {index,status,staleAll,tenant}=current();
+    const {index,status,staleAll,tenant,allowed}=current();
     const sync={state:status.state,syncedAt:status.syncedAt ?? null};
     if (!index) return {candidates:[],status:status.state==='unconfigured'?'unconfigured':'failed',sync,
       ...(config()?.knowledge && {hit:false})};
     // 时效是展示时的判断，不写入段落指纹。个别页临时失败时不影响其他刚核实的报价。
     const mark=item=>status.state==='stale' ? projectKnowledge(item,{...item,priceStale:staleAll || !!item.stale},{tenantKey:tenant}) : item;
-    if (options.reviewUrls) return {candidates:index.review(options.reviewUrls).map(mark),sync};
+    if (options.reviewUrls) return {candidates:index.review([...options.reviewUrls].filter(allowed)).filter(allowed).map(mark),sync};
     const result=index.search(input.messages,options.coach);
-    const selected=new Set(result.candidates.map(k=>k.url+'#'+k.paragraphHash));
+    const candidates=result.candidates.filter(allowed);
+    const selected=new Set(candidates.map(k=>k.url+'#'+k.paragraphHash));
     const evidence=staleAll || result.privateQuery ? [] :
-      index.evidence.filter(k=>!selected.has(k.url+'#'+k.paragraphHash));
-    return {...result,candidates:result.candidates.map(mark),evidence,priceCatalog:index.products,sync,readCount:status.pages,failedCount:status.issues.length,
+      index.evidence.filter(k=>allowed(k) && !selected.has(k.url+'#'+k.paragraphHash));
+    return {...result,candidates:candidates.map(mark),evidence,priceCatalog:index.products.filter(allowed),sync,readCount:status.pages,failedCount:status.issues.length,
       status:status.state==='stale'?'partial':result.hit?'matched':'no-match'};
   }
-  load.catalog=()=>current().index?.products ?? [];
+  load.catalog=()=>{
+    const {index,allowed}=current();
+    return index?.products.filter(allowed) ?? [];
+  };
   return {load,sync,status:()=>current().status,stop:()=>controller?.abort()};
 }
