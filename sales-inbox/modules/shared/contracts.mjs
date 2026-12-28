@@ -4,7 +4,8 @@ import { wecomEventPath } from '../../wecom-callback.mjs';
 import { validWeComId } from '../../wecom-leads.mjs';
 import { READ_TOOL_ROUTE_SPECS } from '../read-tools/registry.mjs';
 
-export { weComCustomerId, isWeComCustomerId, validWeComId } from '../../wecom-leads.mjs';
+export { weComCustomerId, isWeComCustomerId, validWeComId,
+  manualCustomerId, isManualCustomerId, isManualCustomer, isWorkbenchCustomerId } from '../../wecom-leads.mjs';
 
 export function normalizeBindingId(value) {
   if (typeof value === 'string') return value.trim();
@@ -29,6 +30,8 @@ export const MOBILE_ERROR_CODES = Object.freeze({
   BINDING_UNVERIFIED: 'BINDING_UNVERIFIED',
   FORBIDDEN_SCOPE: 'FORBIDDEN_SCOPE',
   READ_ONLY: 'READ_ONLY',
+  MANUAL_CUSTOMER_ONLY: 'MANUAL_CUSTOMER_ONLY',
+  ACTIVE_DEAL_BLOCKS_DELETE: 'ACTIVE_DEAL_BLOCKS_DELETE',
   RATE_LIMITED: 'RATE_LIMITED',
   VERSION_CONFLICT: 'VERSION_CONFLICT',
   PAYLOAD_TOO_LARGE: 'PAYLOAD_TOO_LARGE',
@@ -163,6 +166,7 @@ export const API_CONTRACTS = Object.freeze([
     route('POST', mobile('/auth/exchange'), 'exchange_code'), route('POST', mobile('/auth/logout'), 'mobile_bearer')),
   group('wecomJsSdk', 'A', route('GET', mobile('/wecom/jssdk-sign'), sales)),
   group('customers', 'B', route('GET', mobile('/customers'), 'mobile_bearer'),
+    route('POST', mobile('/customers'), 'mobile_bearer'), route('DELETE', customer, 'mobile_bearer'),
     route('GET', COHORT_REVIEW_PATH, 'mobile_bearer'), route('GET', mobile('/view-audit'), 'settings:manage')),
   group('teamCohort', 'B', route('GET', TEAM_COHORT_HISTORY_PATH, 'mobile_bearer')),
   group('readTools', 'B', ...READ_TOOL_ROUTE_SPECS.map(({ method, path }) =>

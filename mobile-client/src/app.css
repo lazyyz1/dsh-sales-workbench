@@ -104,6 +104,11 @@ main.sales-list-page > * { flex: none; }
 .sales-list-page .fu-scope[hidden] { display: none; }
 .sales-list-page .fu-scope .action { flex: 1; height: 27px; padding-inline: 6px; font-size: 12px; border: 1px solid transparent; background: transparent; color: var(--muted); }
 .sales-list-page .fu-scope .action[aria-pressed=true] { color: var(--ink); font-weight: 600; background: var(--bg); border-color: var(--line); }
+.sales-list-page .fu-scope:has(.add-customer) { flex-wrap: wrap; }
+.sales-list-page .fu-scope .add-customer {
+  flex: none; margin-left: auto; height: 38px; padding-inline: 12px;
+  background: var(--cta-bg); color: var(--cta-fg); font-size: 13px;
+}
 .sales-list-page .filter-panel[open] { width: 100%; }
 .sales-list-page .row-status-inline.today { color: var(--blue); }
 .sales-list-page .row-status-inline.done { color: var(--green); }
@@ -2561,6 +2566,9 @@ dialog p { margin: 0 0 10px; font-size: 12.5px; color: var(--muted); }
   background: transparent; color: var(--muted); display: inline-flex; align-items: center; justify-content: center;
 }
 .editor-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+.customer-editor fieldset { min-width: 0; }
+.customer-editor textarea { resize: vertical; }
+.customer-editor .editor-actions .action { min-height: 40px; }
 .lightbox-body { display: grid; place-items: center; min-height: 160px; }
 .lightbox-img { max-width: 100%; max-height: 68dvh; border-radius: 8px; object-fit: contain; }
 
@@ -2754,6 +2762,7 @@ dialog.chat-side { inset: 0 0 0 auto; margin: 0; width: min(calc(100vw - 22px),4
 .chat-side .fu-task details:not(.fu-extra) { font-size: 12px; color: var(--muted); }
 .chat-side .fu-time { font-size: 11px; }
 .chat-profile { padding: 12px; margin-top: 10px; }
+.manual-overview dd > span { white-space: pre-wrap; overflow-wrap: anywhere; }
 .chat-block-title { gap: 6px; }
 .chat-meter { display: flex; margin-left: auto; gap: 2px; }
 .chat-meter i { width: 11px; height: 7px; border: 1px dashed var(--amber); border-radius: 2px; }

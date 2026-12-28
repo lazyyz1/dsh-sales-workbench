@@ -3,7 +3,7 @@ import { weComOwnerId } from './sales-wecom-login.mjs';
 import { INTERNAL_TRANSFER_ADD_WAYS } from './modules/intake-master/acquisition.mjs';
 
 export { validWeComId, weComCustomerId };
-export const isWeComCustomerId = value => typeof value === 'string' && /^WECOM-[a-f0-9]{24}$/.test(value);
+export { isWeComCustomerId, manualCustomerId, isManualCustomerId, isManualCustomer, isWorkbenchCustomerId } from './customer-keys.mjs';
 export const isLocalWeComCustomerId = value => typeof value === 'string' && value.startsWith('local-wecom-');
 export const validWeComName = value => typeof value === 'string' && !!value.trim() && value.length <= 200;
 

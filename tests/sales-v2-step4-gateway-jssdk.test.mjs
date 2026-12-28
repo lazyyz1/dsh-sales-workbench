@@ -94,7 +94,7 @@ test('gateway enforces the mobile method/path contracts, SPA CSP and bearer scop
   });
   async function check(path, method, status, auth = bearer, cookie) {
     const before = calls.length;
-    const res = await send(path, { method, headers: { authorization: auth, ...(cookie && {cookie}),
+    const res = await send(path, { method, headers: { authorization: auth, ...(cookie && {cookie}), ...(method === 'DELETE' && { origin: origin.origin }),
       ...(path.endsWith('/screenshots') && { 'content-type': 'multipart/form-data; boundary=a' }) }, body: method === 'POST' ? '{}' : undefined });
     res.resume();
     assert.equal(res.statusCode, status, method + ' ' + path);
@@ -132,7 +132,21 @@ test('gateway enforces the mobile method/path contracts, SPA CSP and bearer scop
   await check(api + '/customers/ignored/../cust.1', 'GET', 404);
   await check(api + '/auth/wecom/callback?state=one%2Etwo%2Fthree', 'GET', 200);
   await check(coach, 'GET', 404);
-  await check(api + '/customers', 'POST', 404);
+  await check(api + '/customers', 'POST', 200);
+  await check(api + '/customers', 'DELETE', 404);
+  const manual = api + '/customers/MANUAL-' + '1'.repeat(24);
+  await check(manual + '?version=1', 'DELETE', 200);
+  assert.ok(calls.at(-1).url.endsWith('?version=1'));
+  assert.equal(calls.at(-1).body, undefined);
+  const rejected = await send(manual, { method: 'DELETE', headers: { authorization: bearer, origin: 'https://other.test' } });
+  rejected.resume();
+  assert.equal(rejected.statusCode, 403);
+  const body = JSON.stringify({ version: 3 });
+  const removed = await send(manual, { method: 'DELETE', body, headers: { authorization: bearer,
+    origin: origin.origin, 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } });
+  removed.resume();
+  assert.equal(removed.statusCode, 200);
+  assert.equal(calls.at(-1).body.toString(), body);
   for (const path of [api + '/customers', bossSalesPath]) {
     for (const invalid of ['Bearer dsh_m_short', 'Basic dsh_m_' + 'a'.repeat(43), bearer + '=']) {
       await check(path, 'GET', path === bossSalesPath ? 401 : 200, invalid);

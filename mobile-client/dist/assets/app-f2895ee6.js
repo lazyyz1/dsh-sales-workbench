@@ -71,6 +71,8 @@ const errorMessages = Object.freeze({
   TRANSCRIPT_CHANGED: '转写已更新，请重新打开。',
   BATCH_NOT_CONFIRMED: '请先确认截图与客户匹配。',
   CUSTOMER_ACCESS_REVOKED: '客户访问权限已变更。',
+  MANUAL_CUSTOMER_ONLY: '仅手动添加的客资支持删除，企微或系统同步客资不可删除',
+  ACTIVE_DEAL_BLOCKS_DELETE: '该客户已有有效成交记录，请先撤销成交后再删除',
   READ_ONLY: '当前为只读模式，无法保存修改。',
   WECOM_ACCOUNT_NOT_FOUND: '企微工作号不存在，已刷新列表。',
   CUSTOMER_CLOSED: '客户已结案，不能安排新的跟进日期。',
@@ -2736,6 +2738,413 @@ function gradeBadge(grade) {
 }
 
 
+const svgNs = 'http://www.w3.org/2000/svg';
+
+function svgElement(tag, attrs = {}) {
+  const node = typeof document.createElementNS === 'function'
+    ? document.createElementNS(svgNs, tag)
+    : document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (value !== undefined && value !== null) node.setAttribute(key, String(value));
+  }
+  return node;
+}
+
+function segmentedTabs({ items, activeKey, onChange, ariaLabel = '切换视图' }) {
+  const nav = element('div', undefined, 'segmented-tabs');
+  nav.setAttribute('role', 'tablist');
+  nav.setAttribute('aria-label', ariaLabel);
+  for (const item of items) {
+    const btn = element('button', undefined, 'seg-tab');
+    btn.type = 'button';
+    btn.setAttribute('role', 'tab');
+    const selected = item.key === activeKey;
+    btn.setAttribute('aria-selected', String(selected));
+    if (selected) btn.classList.add('is-active');
+    btn.append(element('span', item.label));
+    if (item.count !== undefined && item.count !== null && item.count !== '') {
+      btn.append(element('small', String(item.count), 'seg-count'));
+    }
+    btn.addEventListener('click', () => {
+      if (item.key !== activeKey) onChange?.(item.key);
+    });
+    nav.append(btn);
+  }
+  return nav;
+}
+
+function ringGauge({ percent = 0, valueText, label, sublabel = '', tone = 'green', size = 48 }) {
+  const card = element('div', undefined, 'ring-gauge');
+  card.dataset.tone = tone;
+  const clamped = Math.max(0, Math.min(100, Number(percent) || 0));
+  const strokeWidth = 4.5;
+  const r = (size - strokeWidth) / 2;
+  const c = 2 * Math.PI * r;
+  const offset = c * (1 - clamped / 100);
+
+  const wrap = element('div', undefined, 'ring-svg-wrap');
+  if (wrap.style) {
+    wrap.style.width = size + 'px';
+    wrap.style.height = size + 'px';
+  }
+
+  const svg = svgElement('svg', { viewBox: '0 0 ' + size + ' ' + size, width: size, height: size, class: 'ring-svg', 'aria-hidden': 'true' });
+  const center = size / 2;
+  svg.append(svgElement('circle', { cx: center, cy: center, r, fill: 'none', 'stroke-width': strokeWidth, class: 'ring-track' }));
+  if (clamped > 0) {
+    svg.append(svgElement('circle', {
+      cx: center, cy: center, r, fill: 'none', 'stroke-width': strokeWidth,
+      'stroke-linecap': 'round', 'stroke-dasharray': c.toFixed(2), 'stroke-dashoffset': offset.toFixed(2),
+      transform: 'rotate(-90 ' + center + ' ' + center + ')',
+      class: 'ring-arc', 'data-tone': tone,
+    }));
+  }
+  const centerLabel = element('span', valueText ?? (Math.round(clamped) + '%'), 'ring-val');
+  wrap.append(svg, centerLabel);
+
+  const meta = element('div', undefined, 'ring-meta');
+  meta.append(element('strong', label));
+  if (sublabel) meta.append(element('small', sublabel));
+  card.append(wrap, meta);
+  return card;
+}
+
+function quickDateChips({ input, baseDate, minDate, onPick }) {
+  const base = baseDate || shanghaiDay();
+  const earliest = minDate || nextBusinessDay();
+  const nextBiz = nextBusinessDay();
+  const plus3Biz = addBusinessDays(base, 3);
+  const plus7Days = shiftBusinessDate(base, 7);
+  const presets = [
+    { label: '明天', value: nextBiz >= earliest ? nextBiz : earliest },
+    { label: '+3 工作日', value: plus3Biz >= earliest ? plus3Biz : earliest },
+    { label: '+7 天', value: plus7Days >= earliest ? plus7Days : earliest },
+  ];
+  const bar = element('div', undefined, 'quick-chips');
+  const buttons = [];
+  function syncActive() {
+    for (const { button, value } of buttons) {
+      button.setAttribute('aria-pressed', String(input.value === value));
+    }
+  }
+  for (const preset of presets) {
+    const btn = actionButton(preset.label, () => {
+      input.value = preset.value;
+      syncActive();
+      onPick?.(preset.value);
+    });
+    btn.classList.add('quick-chip');
+    btn.setAttribute('aria-pressed', String(input.value === preset.value));
+    buttons.push({ button: btn, value: preset.value });
+    bar.append(btn);
+  }
+  input.addEventListener('change', syncActive);
+  input.addEventListener('input', syncActive);
+  return bar;
+}
+
+function tagPillBar({ systemTags = [], productTags = [], customTags = [], suggestions = null, readOnly = false, onSave }) {
+  const wrap = element('div', undefined, 'tag-bar-wrap');
+  const pills = element('div', undefined, 'tag-pills');
+
+  for (const label of systemTags) {
+    pills.append(element('span', label, 'tag-pill is-system'));
+  }
+  for (const label of productTags) {
+    const chip = element('span', undefined, 'tag-pill is-product');
+    chip.append(element('span', label));
+    if (!readOnly && onSave) {
+      const rm = element('button', '×', 'tag-remove');
+      rm.type = 'button';
+      rm.setAttribute('aria-label', '移除产品标签 ' + label);
+      rm.addEventListener('click', () => {
+        const nextProducts = productTags.filter(item => item !== label);
+        void commitTags(customTags, nextProducts);
+      });
+      chip.append(rm);
+    }
+    pills.append(chip);
+  }
+  for (const label of customTags) {
+    const chip = element('span', undefined, 'tag-pill is-custom');
+    chip.append(element('span', label));
+    if (!readOnly && onSave) {
+      const rm = element('button', '×', 'tag-remove');
+      rm.type = 'button';
+      rm.setAttribute('aria-label', '删除自定义标签 ' + label);
+      rm.addEventListener('click', () => {
+        const nextCustom = customTags.filter(item => item !== label);
+        void commitTags(nextCustom, productTags);
+      });
+      chip.append(rm);
+    }
+    pills.append(chip);
+  }
+
+  let saving = false;
+  let editorOpen = false;
+  const editor = element('div', undefined, 'tag-inline-editor glass-well');
+  editor.hidden = true;
+
+  async function commitTags(nextCustom, nextProducts) {
+    if (saving || readOnly || !onSave) return;
+    saving = true;
+    wrap.classList.add('is-busy');
+    try {
+      await onSave({ customTags: nextCustom, productTags: nextProducts });
+    } finally {
+      saving = false;
+      wrap.classList.remove('is-busy');
+    }
+  }
+
+  if (!readOnly && onSave) {
+    const addBtn = element('button', '+ 标签', 'tag-pill tag-add-trigger');
+    addBtn.type = 'button';
+    addBtn.setAttribute('aria-expanded', 'false');
+    addBtn.addEventListener('click', () => {
+      editorOpen = !editorOpen;
+      editor.hidden = !editorOpen;
+      addBtn.setAttribute('aria-expanded', String(editorOpen));
+      if (editorOpen) input.focus();
+    });
+    pills.append(addBtn);
+
+    const inputRow = element('form', undefined, 'tag-input-row');
+    const input = element('input');
+    input.type = 'text';
+    input.placeholder = '输入自定义标签（≤20字，最多15个）';
+    input.maxLength = 20;
+    input.setAttribute('aria-label', '自定义标签名');
+    const submitBtn = element('button', '添加', 'action primary');
+    submitBtn.type = 'submit';
+    inputRow.append(input, submitBtn);
+
+    function submitNewTag() {
+      const normalized = input.value.normalize('NFKC').trim();
+      if (!normalized) return;
+      if (Array.from(normalized).length > 20) return toast('单个标签最多 20 个字');
+      const exists = customTags.some(item => item.normalize('NFKC').toLowerCase() === normalized.toLowerCase());
+      if (exists) { input.value = ''; return toast('已有相同标签'); }
+      if (customTags.length >= 15) return toast('每位客户最多 15 个自定义标签');
+      input.value = '';
+      void commitTags([...customTags, normalized], productTags);
+    }
+    inputRow.addEventListener('submit', event => {
+      event.preventDefault();
+      submitNewTag();
+    });
+    editor.append(inputRow);
+
+    const hotList = (suggestions?.customHot || []).filter(item => {
+      const word = String(item?.tag || '').trim();
+      return word && !customTags.some(existing => existing.toLowerCase() === word.toLowerCase());
+    });
+    if (hotList.length) {
+      const hotGroup = element('div', undefined, 'tag-suggest-group');
+      hotGroup.append(element('small', '团队常用（点击即加）'));
+      const hotRow = element('div', undefined, 'tag-suggest-chips');
+      for (const item of hotList.slice(0, 12)) {
+        const chip = element('button', '+ ' + item.tag, 'tag-suggest-chip');
+        chip.type = 'button';
+        chip.addEventListener('click', () => {
+          if (customTags.length >= 15) return toast('每位客户最多 15 个自定义标签');
+          void commitTags([...customTags, item.tag], productTags);
+        });
+        hotRow.append(chip);
+      }
+      hotGroup.append(hotRow);
+      editor.append(hotGroup);
+    }
+
+    const availProducts = (suggestions?.productTags || []).filter(p => !productTags.includes(p));
+    if (availProducts.length) {
+      const prodGroup = element('div', undefined, 'tag-suggest-group');
+      prodGroup.append(element('small', '意向产品'));
+      const prodRow = element('div', undefined, 'tag-suggest-chips');
+      for (const prod of availProducts) {
+        const chip = element('button', '+ ' + prod, 'tag-suggest-chip is-product');
+        chip.type = 'button';
+        chip.addEventListener('click', () => void commitTags(customTags, [...productTags, prod]));
+        prodRow.append(chip);
+      }
+      prodGroup.append(prodRow);
+      editor.append(prodGroup);
+    }
+  }
+
+  wrap.append(pills);
+  if (!readOnly && onSave) wrap.append(editor);
+  return wrap;
+}
+
+
+function formInput(type, value, options = {}) {
+  const input = element('input');
+  Object.assign(input, { type, value: value ?? '' }, options);
+  return input;
+}
+
+function field(parent, label, control) {
+  const wrap = element('label', label);
+  wrap.append(control);
+  parent.append(wrap);
+  return control;
+}
+
+const wakeInput = value => formInput('date', value, { min: nextBusinessDay(), required: true });
+
+function editStage(parent, card, submit) {
+  const stage = field(parent, '客户阶段', choiceSelect(stageLabels, card.stage));
+  const extra = element('div');
+  parent.append(extra);
+  let value;
+  function selectStage() {
+    extra.replaceChildren();
+    value = null;
+    const required = stageRequirement(stage.value);
+    submit.textContent = required === 'deal' ? '去登记成交' : '保存';
+    if (required === 'terminalReason') {
+      value = field(extra, '结束原因', choiceSelect(endReasons, card.terminalReason, '请选择原因'));
+      value.required = true;
+    } else if (required === 'wakeAt') {
+      const initialWake = card.wakeAt && card.wakeAt >= nextBusinessDay() ? card.wakeAt : nextBusinessDay();
+      value = field(extra, '唤醒日（默认下一工作日，可手动修改）', wakeInput(initialWake));
+      value.parentNode.append(quickDateChips({ input: value, minDate: nextBusinessDay() }));
+    }
+  }
+  stage.addEventListener('change', selectStage);
+  selectStage();
+  return () => stage.value === 'won' ? { openDeal: true } : { patch: stagePatch(stage.value, value?.value, card) };
+}
+
+function editTags(parent, card) {
+  const tags = (card.tags || []).map(({ kind, value }) => ({ kind, value }));
+  const list = element('ul', undefined, 'tag-editor');
+  parent.append(list);
+  const kind = field(parent, '标签类型', choiceSelect({ custom: '自定义', ...tagKinds }, 'custom'));
+  const value = field(parent, '标签内容', formInput('text', '', { maxLength: 60 }));
+  function draw() {
+    list.replaceChildren();
+    tags.forEach((tag, index) => {
+      const li = element('li');
+      const remove = actionButton('移除', () => { tags.splice(index, 1); draw(); });
+      remove.setAttribute('aria-label', '移除标签 ' + tag.value);
+      li.append(element('span', tagCaption(tag.kind) + ' · ' + tag.value), remove);
+      list.append(li);
+    });
+  }
+  function add() {
+    if (!value.value.trim()) return;
+    if (tags.length >= 30) throw new Error('最多保留 30 个标签。');
+    if (!tags.some(tag => tag.kind === kind.value && tag.value === value.value.trim())) tags.push({ kind: kind.value, value: value.value.trim() });
+    value.value = '';
+    draw();
+  }
+  parent.append(actionButton('添加标签', () => {
+    try { add(); } catch (error) { value.setCustomValidity(error.message); value.reportValidity(); value.setCustomValidity(''); }
+  }));
+  draw();
+  return () => { add(); return { patch: { tags } }; };
+}
+
+function manualCustomerFields(parent) {
+  const name = field(parent, '客户称呼（必填）', formInput('text', '', { required: true, maxLength: 60 }));
+  const organization = field(parent, '机构名称（选填）', formInput('text', '', { maxLength: 80 }));
+  const contact = field(parent, '联系方式（选填）', formInput('text', '', { maxLength: 80, placeholder: '微信号或手机号' }));
+  const sourceNote = field(parent, '来源备注（选填）', element('textarea'));
+  sourceNote.maxLength = 300;
+  sourceNote.rows = 3;
+  parent.append(element('p', '保存后归属我的客户，自动发飞书新客播报并同步客户总表。'));
+  let idempotencyKey = crypto.randomUUID();
+  parent.addEventListener('input', () => { idempotencyKey = crypto.randomUUID(); });
+  return () => {
+    if (!name.value.trim()) { name.focus(); throw new Error('请填写客户称呼。'); }
+    return { name: name.value.trim(), organization: organization.value.trim(), contact: contact.value.trim(),
+      sourceNote: sourceNote.value.trim(), idempotencyKey };
+  };
+}
+
+function editFields(type, parent, card, suggestion, submit) {
+  if (type === 'manual') return manualCustomerFields(parent);
+  if (type === 'stage') return editStage(parent, card, submit);
+  if (type === 'tags') return editTags(parent, card);
+  if (type === 'plan') {
+    const date = field(parent, '下次跟进日', formInput('date', card.nextFollowAt));
+    date.parentNode.append(quickDateChips({ input: date, minDate: shanghaiDay() }));
+    const step = field(parent, '下一步', formInput('text', card.nextStep, { maxLength: 200 }));
+    parent.append(actionButton('清空计划', () => { date.value = ''; step.value = ''; }));
+    return () => ({ patch: { nextFollowAt: date.value || null, nextStep: step.value.trim() || null } });
+  }
+  if (type === 'grade') {
+    const grade = field(parent, '评级', choiceSelect({ S: 'S', A: 'A', B: 'B', C: 'C' }, card.grade.grade, '请选择'));
+    grade.required = true;
+    const reason = field(parent, '理由（选填）', formInput('text', ''));
+    return () => ({ patch: { sabcGrade: grade.value, gradeReason: reason.value.trim() } });
+  }
+  if (type === 'wake') {
+    const date = field(parent, '确认唤醒日', wakeInput(suggestion.wakeAt >= nextBusinessDay() ? suggestion.wakeAt : nextBusinessDay()));
+    date.parentNode.append(quickDateChips({ input: date, minDate: nextBusinessDay() }));
+    return () => ({ wakeAt: stagePatch('sleeping', date.value, card).wakeAt });
+  }
+  const requestId = crypto.randomUUID();
+  const amount = field(parent, '成交金额（元）', formInput('number', suggestion?.amount, { required: true, min: '0.01', step: '0.01' }));
+  const paid = field(parent, '已付金额（元）', formInput('number', '', { min: '0', step: '0.01' }));
+  const today = shanghaiDay();
+  const date = field(parent, '成交日期', formInput('date', today, { required: true, max: today }));
+  const product = field(parent, '产品（选填）', formInput('text', suggestion?.product, { maxLength: 40 }));
+  return () => {
+    if (Number(paid.value) > amount.valueAsNumber) throw new Error('已付金额不能超过成交金额。');
+    return { requestId, amount: amount.valueAsNumber, paid: Number(paid.value), date: date.value, product: product.value.trim() };
+  };
+}
+
+const editorTitles = Object.freeze({ manual: '手动添加客资', stage: '改阶段', plan: '跟进日与下一步', grade: '评级', tags: '标签', deal: '登记成交', wake: '采纳休眠建议' });
+
+function customerEditor({ type, card, suggestion, signal, save }) {
+  const dialog = element('dialog', undefined, 'customer-editor');
+  const title = editorTitles[type];
+  dialog.setAttribute('aria-label', title);
+  const form = element('form');
+  const controls = element('fieldset');
+  const actions = element('div', undefined, 'editor-actions');
+  const cancel = actionButton('取消', () => dialog.close());
+  const submitLabel = type === 'deal' ? '确认登记' : type === 'manual' ? '添加客资' : '保存';
+  const submit = element('button', submitLabel, 'action primary');
+  submit.type = 'submit';
+  const alert = element('p', '', 'form-error');
+  alert.setAttribute('role', 'alert');
+  const read = editFields(type, controls, card, suggestion, submit);
+  actions.append(cancel, submit);
+  form.append(controls, alert, actions);
+  dialog.append(element('h2', title), form);
+  document.body.append(dialog);
+  const close = () => { if (dialog.open) dialog.close(); };
+  signal.addEventListener('abort', close, { once: true });
+  dialog.addEventListener('close', () => { signal.removeEventListener('abort', close); dialog.remove(); }, { once: true });
+  dialog.addEventListener('cancel', event => { if (submit.disabled) event.preventDefault(); });
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (submit.disabled || signal.aborted || !dialog.open) return;
+    alert.textContent = '';
+    try {
+      const data = read();
+      controls.disabled = cancel.disabled = submit.disabled = true;
+      if (type === 'manual') submit.textContent = '添加中…';
+      await save(data, close);
+      close();
+    } catch (error) {
+      if (!signal.aborted) alert.textContent = type === 'deal' && ['NETWORK_ERROR', 'REQUEST_TIMEOUT'].includes(error.code)
+        ? error.message + ' 登记结果未确认，请保留此表单并重试。' : error.message;
+    } finally {
+      if (type === 'manual') submit.textContent = submitLabel;
+      controls.disabled = cancel.disabled = submit.disabled = false;
+    }
+  });
+  dialog.showModal();
+}
+
+
 const followupKinds = Object.freeze({ call: '回电', paper: '发资料', message: '发消息', check: '核实' });
 const followupBuckets = Object.freeze({
   active: '我的待办', late: '超时待核', soon: '近 60 分钟', later: '今天稍后', free: '未定时',
@@ -3127,6 +3536,18 @@ function createShotJobs({ schedule = setTimeout, cancel = clearTimeout, isHidden
       publish([]);
     },
     items: () => items,
+    // 删除客资后立即撤下该户托盘项，忽略删除前已发出的查询结果。
+    forgetCustomer(id) {
+      if (inflight) changed = true;
+      const removed = items.filter(item => item.customerId === id);
+      if (!removed.length) return;
+      for (const item of removed) {
+        originals.delete(item.pendingBatchId);
+        if (item.pendingBatchId === want) want = '';
+      }
+      items = items.filter(item => item.customerId !== id);
+      for (const listener of [...listeners]) listener(items);
+    },
     subscribe(listener) {
       listeners.add(listener);
       listener(items);
@@ -3218,13 +3639,14 @@ function customerCard(card) {
   line2.append(dot, element('p', description, 'row-description'));
   body.append(heading, line2);
 
-  // 严格降噪：最多展示 2 枚高优先级微标，避免徽章堆积。
+  // 最多展示 3 枚微标，优先保留只读与联系限制。
   const badges = element('div', undefined, 'badges');
   const pushMicro = (text, cls = '') => {
     if (badges.childElementCount < 3) badges.append(element('span', text, cls));
   };
   if (card.readOnly || card.canEdit === false) pushMicro((card.ownerName || '同事') + ' · 只读', 'tag-mini');
   if (card.contactRestricted) pushMicro('限制联系', 'attention');
+  if (card.manualEntry === true) pushMicro('手动添加', 'tag-mini');
   if (card.grade?.reviewDue) pushMicro('待复核', 'attention');
   else if (card.gradeSuggestion || card.aiPendingSuggestion) pushMicro('AI 建议', 'attention');
   const uploadHint = lastUploadHint(card);
@@ -3366,6 +3788,19 @@ function customersPage({ request, signal, show, logout, navigate, bossViewer = f
     filters.planBucket = 'all'; filters.scope = 'mine';
   }
   const scopeBar = element('div',undefined,'fu-scope');
+  function addCustomer() {
+    if (signal.aborted || bossViewer || filters.ownerId) return;
+    customerEditor({
+      type: 'manual', signal,
+      async save(json, close) {
+        const created = await request('/customers', { method: 'POST', json, signal });
+        if (signal.aborted) return;
+        close();
+        toast(created.feishuNotice?.queued ? '已添加客资，正在同步飞书播报' : '已添加客资');
+        navigate(homePath + 'c/' + encodeURIComponent(created.customer.id));
+      },
+    });
+  }
   function drawScope() {
     scopeBar.replaceChildren();
     if (fromBoss || filters.ownerId) { scopeBar.hidden = true; return; }
@@ -3384,6 +3819,9 @@ function customersPage({ request, signal, show, logout, navigate, bossViewer = f
         filters.bucket=''; filters.planBucket='all'; filters.scope='mine'; reset();
       }));
     } else if (!filters.planBucket) scopeBar.append(element('small','按原客户状态分组'));
+    const add = actionButton('+ 添加客资', addCustomer);
+    add.classList.add('primary', 'add-customer');
+    scopeBar.append(add);
   }
 
   const search = element('input');
@@ -4627,9 +5065,9 @@ function evidenceSide(direction) {
   return direction === 'incoming' ? 'customer' : direction === 'outgoing' ? 'sales' : 'unknown';
 }
 
-/** 只有企微客户（WECOM- 开头）有聊天记录和截图上传；其他客户（导入、本地）没有入口。与后端 isWeComCustomerId 一致。 */
+/** 工作台聊天证据入口。截图仍需核对操作权限，不能用此判断识别企微外部联系人。 */
 function hasWeComEvidence(customerId) {
-  return typeof customerId === 'string' && /^WECOM-[a-f0-9]{24}$/.test(customerId);
+  return typeof customerId === 'string' && /^(?:WECOM|MANUAL)-[a-f0-9]{24}$/.test(customerId);
 }
 
 function evidencePath(customerId, cursor) {
@@ -4690,392 +5128,6 @@ function createEvidenceList(request, customerId, signal) {
     Object.assign(state, { messages: [], recordings: [], nextCursor: null, coverage: null, loaded: false, loading: false });
   }
   return { state, load, reset };
-}
-
-
-const svgNs = 'http://www.w3.org/2000/svg';
-
-function svgElement(tag, attrs = {}) {
-  const node = typeof document.createElementNS === 'function'
-    ? document.createElementNS(svgNs, tag)
-    : document.createElement(tag);
-  for (const [key, value] of Object.entries(attrs)) {
-    if (value !== undefined && value !== null) node.setAttribute(key, String(value));
-  }
-  return node;
-}
-
-function segmentedTabs({ items, activeKey, onChange, ariaLabel = '切换视图' }) {
-  const nav = element('div', undefined, 'segmented-tabs');
-  nav.setAttribute('role', 'tablist');
-  nav.setAttribute('aria-label', ariaLabel);
-  for (const item of items) {
-    const btn = element('button', undefined, 'seg-tab');
-    btn.type = 'button';
-    btn.setAttribute('role', 'tab');
-    const selected = item.key === activeKey;
-    btn.setAttribute('aria-selected', String(selected));
-    if (selected) btn.classList.add('is-active');
-    btn.append(element('span', item.label));
-    if (item.count !== undefined && item.count !== null && item.count !== '') {
-      btn.append(element('small', String(item.count), 'seg-count'));
-    }
-    btn.addEventListener('click', () => {
-      if (item.key !== activeKey) onChange?.(item.key);
-    });
-    nav.append(btn);
-  }
-  return nav;
-}
-
-function ringGauge({ percent = 0, valueText, label, sublabel = '', tone = 'green', size = 48 }) {
-  const card = element('div', undefined, 'ring-gauge');
-  card.dataset.tone = tone;
-  const clamped = Math.max(0, Math.min(100, Number(percent) || 0));
-  const strokeWidth = 4.5;
-  const r = (size - strokeWidth) / 2;
-  const c = 2 * Math.PI * r;
-  const offset = c * (1 - clamped / 100);
-
-  const wrap = element('div', undefined, 'ring-svg-wrap');
-  if (wrap.style) {
-    wrap.style.width = size + 'px';
-    wrap.style.height = size + 'px';
-  }
-
-  const svg = svgElement('svg', { viewBox: '0 0 ' + size + ' ' + size, width: size, height: size, class: 'ring-svg', 'aria-hidden': 'true' });
-  const center = size / 2;
-  svg.append(svgElement('circle', { cx: center, cy: center, r, fill: 'none', 'stroke-width': strokeWidth, class: 'ring-track' }));
-  if (clamped > 0) {
-    svg.append(svgElement('circle', {
-      cx: center, cy: center, r, fill: 'none', 'stroke-width': strokeWidth,
-      'stroke-linecap': 'round', 'stroke-dasharray': c.toFixed(2), 'stroke-dashoffset': offset.toFixed(2),
-      transform: 'rotate(-90 ' + center + ' ' + center + ')',
-      class: 'ring-arc', 'data-tone': tone,
-    }));
-  }
-  const centerLabel = element('span', valueText ?? (Math.round(clamped) + '%'), 'ring-val');
-  wrap.append(svg, centerLabel);
-
-  const meta = element('div', undefined, 'ring-meta');
-  meta.append(element('strong', label));
-  if (sublabel) meta.append(element('small', sublabel));
-  card.append(wrap, meta);
-  return card;
-}
-
-function quickDateChips({ input, baseDate, minDate, onPick }) {
-  const base = baseDate || shanghaiDay();
-  const earliest = minDate || nextBusinessDay();
-  const nextBiz = nextBusinessDay();
-  const plus3Biz = addBusinessDays(base, 3);
-  const plus7Days = shiftBusinessDate(base, 7);
-  const presets = [
-    { label: '明天', value: nextBiz >= earliest ? nextBiz : earliest },
-    { label: '+3 工作日', value: plus3Biz >= earliest ? plus3Biz : earliest },
-    { label: '+7 天', value: plus7Days >= earliest ? plus7Days : earliest },
-  ];
-  const bar = element('div', undefined, 'quick-chips');
-  const buttons = [];
-  function syncActive() {
-    for (const { button, value } of buttons) {
-      button.setAttribute('aria-pressed', String(input.value === value));
-    }
-  }
-  for (const preset of presets) {
-    const btn = actionButton(preset.label, () => {
-      input.value = preset.value;
-      syncActive();
-      onPick?.(preset.value);
-    });
-    btn.classList.add('quick-chip');
-    btn.setAttribute('aria-pressed', String(input.value === preset.value));
-    buttons.push({ button: btn, value: preset.value });
-    bar.append(btn);
-  }
-  input.addEventListener('change', syncActive);
-  input.addEventListener('input', syncActive);
-  return bar;
-}
-
-function tagPillBar({ systemTags = [], productTags = [], customTags = [], suggestions = null, readOnly = false, onSave }) {
-  const wrap = element('div', undefined, 'tag-bar-wrap');
-  const pills = element('div', undefined, 'tag-pills');
-
-  for (const label of systemTags) {
-    pills.append(element('span', label, 'tag-pill is-system'));
-  }
-  for (const label of productTags) {
-    const chip = element('span', undefined, 'tag-pill is-product');
-    chip.append(element('span', label));
-    if (!readOnly && onSave) {
-      const rm = element('button', '×', 'tag-remove');
-      rm.type = 'button';
-      rm.setAttribute('aria-label', '移除产品标签 ' + label);
-      rm.addEventListener('click', () => {
-        const nextProducts = productTags.filter(item => item !== label);
-        void commitTags(customTags, nextProducts);
-      });
-      chip.append(rm);
-    }
-    pills.append(chip);
-  }
-  for (const label of customTags) {
-    const chip = element('span', undefined, 'tag-pill is-custom');
-    chip.append(element('span', label));
-    if (!readOnly && onSave) {
-      const rm = element('button', '×', 'tag-remove');
-      rm.type = 'button';
-      rm.setAttribute('aria-label', '删除自定义标签 ' + label);
-      rm.addEventListener('click', () => {
-        const nextCustom = customTags.filter(item => item !== label);
-        void commitTags(nextCustom, productTags);
-      });
-      chip.append(rm);
-    }
-    pills.append(chip);
-  }
-
-  let saving = false;
-  let editorOpen = false;
-  const editor = element('div', undefined, 'tag-inline-editor glass-well');
-  editor.hidden = true;
-
-  async function commitTags(nextCustom, nextProducts) {
-    if (saving || readOnly || !onSave) return;
-    saving = true;
-    wrap.classList.add('is-busy');
-    try {
-      await onSave({ customTags: nextCustom, productTags: nextProducts });
-    } finally {
-      saving = false;
-      wrap.classList.remove('is-busy');
-    }
-  }
-
-  if (!readOnly && onSave) {
-    const addBtn = element('button', '+ 标签', 'tag-pill tag-add-trigger');
-    addBtn.type = 'button';
-    addBtn.setAttribute('aria-expanded', 'false');
-    addBtn.addEventListener('click', () => {
-      editorOpen = !editorOpen;
-      editor.hidden = !editorOpen;
-      addBtn.setAttribute('aria-expanded', String(editorOpen));
-      if (editorOpen) input.focus();
-    });
-    pills.append(addBtn);
-
-    const inputRow = element('form', undefined, 'tag-input-row');
-    const input = element('input');
-    input.type = 'text';
-    input.placeholder = '输入自定义标签（≤20字，最多15个）';
-    input.maxLength = 20;
-    input.setAttribute('aria-label', '自定义标签名');
-    const submitBtn = element('button', '添加', 'action primary');
-    submitBtn.type = 'submit';
-    inputRow.append(input, submitBtn);
-
-    function submitNewTag() {
-      const normalized = input.value.normalize('NFKC').trim();
-      if (!normalized) return;
-      if (Array.from(normalized).length > 20) return toast('单个标签最多 20 个字');
-      const exists = customTags.some(item => item.normalize('NFKC').toLowerCase() === normalized.toLowerCase());
-      if (exists) { input.value = ''; return toast('已有相同标签'); }
-      if (customTags.length >= 15) return toast('每位客户最多 15 个自定义标签');
-      input.value = '';
-      void commitTags([...customTags, normalized], productTags);
-    }
-    inputRow.addEventListener('submit', event => {
-      event.preventDefault();
-      submitNewTag();
-    });
-    editor.append(inputRow);
-
-    const hotList = (suggestions?.customHot || []).filter(item => {
-      const word = String(item?.tag || '').trim();
-      return word && !customTags.some(existing => existing.toLowerCase() === word.toLowerCase());
-    });
-    if (hotList.length) {
-      const hotGroup = element('div', undefined, 'tag-suggest-group');
-      hotGroup.append(element('small', '团队常用（点击即加）'));
-      const hotRow = element('div', undefined, 'tag-suggest-chips');
-      for (const item of hotList.slice(0, 12)) {
-        const chip = element('button', '+ ' + item.tag, 'tag-suggest-chip');
-        chip.type = 'button';
-        chip.addEventListener('click', () => {
-          if (customTags.length >= 15) return toast('每位客户最多 15 个自定义标签');
-          void commitTags([...customTags, item.tag], productTags);
-        });
-        hotRow.append(chip);
-      }
-      hotGroup.append(hotRow);
-      editor.append(hotGroup);
-    }
-
-    const availProducts = (suggestions?.productTags || []).filter(p => !productTags.includes(p));
-    if (availProducts.length) {
-      const prodGroup = element('div', undefined, 'tag-suggest-group');
-      prodGroup.append(element('small', '意向产品'));
-      const prodRow = element('div', undefined, 'tag-suggest-chips');
-      for (const prod of availProducts) {
-        const chip = element('button', '+ ' + prod, 'tag-suggest-chip is-product');
-        chip.type = 'button';
-        chip.addEventListener('click', () => void commitTags(customTags, [...productTags, prod]));
-        prodRow.append(chip);
-      }
-      prodGroup.append(prodRow);
-      editor.append(prodGroup);
-    }
-  }
-
-  wrap.append(pills);
-  if (!readOnly && onSave) wrap.append(editor);
-  return wrap;
-}
-
-
-function formInput(type, value, options = {}) {
-  const input = element('input');
-  Object.assign(input, { type, value: value ?? '' }, options);
-  return input;
-}
-
-function field(parent, label, control) {
-  const wrap = element('label', label);
-  wrap.append(control);
-  parent.append(wrap);
-  return control;
-}
-
-const wakeInput = value => formInput('date', value, { min: nextBusinessDay(), required: true });
-
-function editStage(parent, card, submit) {
-  const stage = field(parent, '客户阶段', choiceSelect(stageLabels, card.stage));
-  const extra = element('div');
-  parent.append(extra);
-  let value;
-  function selectStage() {
-    extra.replaceChildren();
-    value = null;
-    const required = stageRequirement(stage.value);
-    submit.textContent = required === 'deal' ? '去登记成交' : '保存';
-    if (required === 'terminalReason') {
-      value = field(extra, '结束原因', choiceSelect(endReasons, card.terminalReason, '请选择原因'));
-      value.required = true;
-    } else if (required === 'wakeAt') {
-      const initialWake = card.wakeAt && card.wakeAt >= nextBusinessDay() ? card.wakeAt : nextBusinessDay();
-      value = field(extra, '唤醒日（默认下一工作日，可手动修改）', wakeInput(initialWake));
-      value.parentNode.append(quickDateChips({ input: value, minDate: nextBusinessDay() }));
-    }
-  }
-  stage.addEventListener('change', selectStage);
-  selectStage();
-  return () => stage.value === 'won' ? { openDeal: true } : { patch: stagePatch(stage.value, value?.value, card) };
-}
-
-function editTags(parent, card) {
-  const tags = (card.tags || []).map(({ kind, value }) => ({ kind, value }));
-  const list = element('ul', undefined, 'tag-editor');
-  parent.append(list);
-  const kind = field(parent, '标签类型', choiceSelect({ custom: '自定义', ...tagKinds }, 'custom'));
-  const value = field(parent, '标签内容', formInput('text', '', { maxLength: 60 }));
-  function draw() {
-    list.replaceChildren();
-    tags.forEach((tag, index) => {
-      const li = element('li');
-      const remove = actionButton('移除', () => { tags.splice(index, 1); draw(); });
-      remove.setAttribute('aria-label', '移除标签 ' + tag.value);
-      li.append(element('span', tagCaption(tag.kind) + ' · ' + tag.value), remove);
-      list.append(li);
-    });
-  }
-  function add() {
-    if (!value.value.trim()) return;
-    if (tags.length >= 30) throw new Error('最多保留 30 个标签。');
-    if (!tags.some(tag => tag.kind === kind.value && tag.value === value.value.trim())) tags.push({ kind: kind.value, value: value.value.trim() });
-    value.value = '';
-    draw();
-  }
-  parent.append(actionButton('添加标签', () => {
-    try { add(); } catch (error) { value.setCustomValidity(error.message); value.reportValidity(); value.setCustomValidity(''); }
-  }));
-  draw();
-  return () => { add(); return { patch: { tags } }; };
-}
-
-function editFields(type, parent, card, suggestion, submit) {
-  if (type === 'stage') return editStage(parent, card, submit);
-  if (type === 'tags') return editTags(parent, card);
-  if (type === 'plan') {
-    const date = field(parent, '下次跟进日', formInput('date', card.nextFollowAt));
-    date.parentNode.append(quickDateChips({ input: date, minDate: shanghaiDay() }));
-    const step = field(parent, '下一步', formInput('text', card.nextStep, { maxLength: 200 }));
-    parent.append(actionButton('清空计划', () => { date.value = ''; step.value = ''; }));
-    return () => ({ patch: { nextFollowAt: date.value || null, nextStep: step.value.trim() || null } });
-  }
-  if (type === 'grade') {
-    const grade = field(parent, '评级', choiceSelect({ S: 'S', A: 'A', B: 'B', C: 'C' }, card.grade.grade, '请选择'));
-    grade.required = true;
-    const reason = field(parent, '理由（选填）', formInput('text', ''));
-    return () => ({ patch: { sabcGrade: grade.value, gradeReason: reason.value.trim() } });
-  }
-  if (type === 'wake') {
-    const date = field(parent, '确认唤醒日', wakeInput(suggestion.wakeAt >= nextBusinessDay() ? suggestion.wakeAt : nextBusinessDay()));
-    date.parentNode.append(quickDateChips({ input: date, minDate: nextBusinessDay() }));
-    return () => ({ wakeAt: stagePatch('sleeping', date.value, card).wakeAt });
-  }
-  const requestId = crypto.randomUUID();
-  const amount = field(parent, '成交金额（元）', formInput('number', suggestion?.amount, { required: true, min: '0.01', step: '0.01' }));
-  const paid = field(parent, '已付金额（元）', formInput('number', '', { min: '0', step: '0.01' }));
-  const today = shanghaiDay();
-  const date = field(parent, '成交日期', formInput('date', today, { required: true, max: today }));
-  const product = field(parent, '产品（选填）', formInput('text', suggestion?.product, { maxLength: 40 }));
-  return () => {
-    if (Number(paid.value) > amount.valueAsNumber) throw new Error('已付金额不能超过成交金额。');
-    return { requestId, amount: amount.valueAsNumber, paid: Number(paid.value), date: date.value, product: product.value.trim() };
-  };
-}
-
-const editorTitles = Object.freeze({ stage: '改阶段', plan: '跟进日与下一步', grade: '评级', tags: '标签', deal: '登记成交', wake: '采纳休眠建议' });
-
-function customerEditor({ type, card, suggestion, signal, save }) {
-  const dialog = element('dialog', undefined, 'customer-editor');
-  const title = editorTitles[type];
-  dialog.setAttribute('aria-label', title);
-  const form = element('form');
-  const controls = element('fieldset');
-  const actions = element('div', undefined, 'editor-actions');
-  const cancel = actionButton('取消', () => dialog.close());
-  const submit = element('button', type === 'deal' ? '确认登记' : '保存', 'action primary');
-  submit.type = 'submit';
-  const alert = element('p', '', 'form-error');
-  alert.setAttribute('role', 'alert');
-  const read = editFields(type, controls, card, suggestion, submit);
-  actions.append(cancel, submit);
-  form.append(controls, alert, actions);
-  dialog.append(element('h2', title), form);
-  document.body.append(dialog);
-  const close = () => { if (dialog.open) dialog.close(); };
-  signal.addEventListener('abort', close, { once: true });
-  dialog.addEventListener('close', () => { signal.removeEventListener('abort', close); dialog.remove(); }, { once: true });
-  dialog.addEventListener('cancel', event => { if (submit.disabled) event.preventDefault(); });
-  form.addEventListener('submit', async event => {
-    event.preventDefault();
-    if (submit.disabled) return;
-    alert.textContent = '';
-    try {
-      const data = read();
-      controls.disabled = cancel.disabled = submit.disabled = true;
-      await save(data, close);
-      close();
-    } catch (error) {
-      if (!signal.aborted) alert.textContent = type === 'deal' && ['NETWORK_ERROR', 'REQUEST_TIMEOUT'].includes(error.code)
-        ? error.message + ' 登记结果未确认，请保留此表单并重试。' : error.message;
-    } finally {
-      controls.disabled = cancel.disabled = submit.disabled = false;
-    }
-  });
-  dialog.showModal();
 }
 
 
@@ -5211,6 +5263,15 @@ function chatPlanSummary(data) {
   const reviews = tasks.filter(task => task.state === 'review').length;
   return short.join(' → ') + (reviews ? ' · 待确认 ' + reviews : '') +
     (tasks.length > 2 && !reviews ? ' +' + (tasks.length - 2) : '');
+}
+
+function manualCustomerOverview(customer) {
+  if (customer.manualEntry !== true) return null;
+  const fields = element('dl', undefined, 'chat-profile manual-overview');
+  for (const [key, label] of [['organization', '机构名称'], ['contact', '联系方式'], ['sourceNote', '来源备注']]) {
+    if (customer[key]) fields.append(detailRow(label, customer[key]));
+  }
+  return fields.childElementCount ? fields : null;
 }
 
 function chatProfileCard(data, customer, inspect, onFact) {
@@ -7792,7 +7853,7 @@ function chatComposer({ id, noteDrafts, customerName, signal, request, wecom, ca
     if (busy) return toast('请等待上一批材料处理完成');
     if (!files.length) return;
     const images = files.filter(file => /^image\//i.test(file.type) || /\.(png|jpe?g|webp)$/i.test(file.name));
-    if (images.length === files.length) return wecom ? upload.upload(images) : toast('仅企微客户支持上传聊天截图');
+    if (images.length === files.length) return wecom ? upload.upload(images) : toast('当前客户暂不可上传聊天截图');
     if (images.length) return toast('图片和录音请分两批添加，可多选同类文件');
     void sendAudio(files);
   }
@@ -9742,6 +9803,48 @@ function customerPage({ id, noteDrafts, request, signal: pageSignal, show, back,
       !customer.readOnly && customer.canEdit !== false;
   }
 
+  function canDeleteManualCustomer() {
+    const detail = model.detail;
+    return canWriteCustomer() && detail.customer.id === id && detail.customer.manualEntry === true &&
+      detail.access?.actions?.deleteManualCustomer === true && Number.isSafeInteger(detail.version) && detail.version >= 0;
+  }
+
+  let deleteButton;
+  async function deleteManualCustomer() {
+    if (signal.aborted || busy || deleteButton.disabled || !canDeleteManualCustomer()) return;
+    const { customer, version } = model.detail;
+    deleteButton.disabled = true;
+    try {
+      const confirmed = await pageConfirm('确定删除「' + customer.name + '」吗？删除后不可恢复。若有有效成交需先撤销成交。',
+        { title: '删除手动客资', okLabel: '确认删除', signal });
+      if (!confirmed || signal.aborted) return;
+      rail.close();
+      if (busy || !canDeleteManualCustomer() || model.detail.version !== version) {
+        toast('客户状态已变化，请重新核对后再删除。');
+        return;
+      }
+      const result = await request('/customers/' + encodeURIComponent(id) + '?version=' + encodeURIComponent(version),
+        { method: 'DELETE', signal });
+      if (signal.aborted) return;
+      if (result?.deleted !== true || result.id !== id) return toast('未能确认删除结果，请刷新后核对。');
+      scope.abort();
+      noteDrafts?.delete(id);
+      shotJobs.forgetCustomer(id);
+      toast('已删除手动客资');
+      back();
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error.code === 'VERSION_CONFLICT') {
+        toast('客户已更新，正在刷新，请重新核对后再删除。');
+        await refreshDetail();
+      } else {
+        toast(error.message || '删除失败，请稍后重试。');
+      }
+    } finally {
+      deleteButton.disabled = false;
+    }
+  }
+
   function inspect(entry, name) {
     const sheet = chatSheet(name || '客户原话', signal);
     sheet.body.append(element('p', entry.excerpt || entry.quote || '暂无可查看的原文', 'pre-line'));
@@ -10006,7 +10109,7 @@ function customerPage({ id, noteDrafts, request, signal: pageSignal, show, back,
       gradeHintSlot.replaceChildren(...(hintNode ? [hintNode] : []));
       gradeHintSlot.hidden = !hintNode;
     }
-    if (metaLine) metaLine.textContent = [customer.wecomAccountName || data?.wecomAccountName, owner,
+    if (metaLine) metaLine.textContent = [customer.manualEntry === true && '手动添加', customer.wecomAccountName || data?.wecomAccountName, owner,
       data?.profile?.city ?? portraitData?.fields?.city?.value, ...(data?.profileTopics || [portraitData?.fields?.scale?.value])].filter(Boolean).join(' · ');
     const ordered = chatPlanOrder(data?.items || []).filter(item => ['open','review','retry'].includes(item.state));
     const copy = data ? chatPlanSummary(data) : customer.nextStep || '查看画像与计划';
@@ -10022,6 +10125,8 @@ function customerPage({ id, noteDrafts, request, signal: pageSignal, show, back,
     chain.setAttribute('aria-label', '画像与计划 · ' + copy);
     if (composer) composer.render(canWriteCustomer() ? data : null);
     const blocks = [];
+    const manual = manualCustomerOverview(customer);
+    if (manual) blocks.push(manual);
     if (profileMode === 'facts' && factsProfile) {
       const canAsk = !readOnly && may('coach') && !customer.contactRestricted && !['stop', 'closed', 'wait'].includes(data?.restriction);
       blocks.push(renderFactsProfilePanel({
@@ -10296,6 +10401,11 @@ function customerPage({ id, noteDrafts, request, signal: pageSignal, show, back,
         setting.prepend(toggle);
         notes.append(setting);
       }
+    }
+    if (canDeleteManualCustomer()) {
+      deleteButton ??= actionButton('删除客资', deleteManualCustomer);
+      deleteButton.classList.add('danger-outline');
+      notes.append(deleteButton);
     }
     profilePlan = plans.mount(bossViewer ? { ...model.detail, readOnly: true } : model.detail);
     const canRecord = may('uploadRecording');

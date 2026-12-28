@@ -542,9 +542,11 @@
 
     function VisualConversation({ id, card, editable, actions, feed, setFeed, heading, children, evidenceRevision,
       draftStore, shotDrafts, quickShotPicker, onSaved, onSubmitNote, onDraftChange, onDraftPlan, onTranscript, jump, quickActions, legacyActions, hasNoteTags = false }) {
-      const wecom = wecomCustomerId(id);
-      const canShot = wecom && actions?.uploadScreenshot !== false && actions?.confirmScreenshot !== false;
-      const canRecord = actions?.uploadRecording !== false;
+      const workbench = workbenchCustomerId(id);
+      // 旧企微详情可能没有 actions。手动客资始终需要服务端明确放行。
+      const allowed = key => actions?.[key] === true || (!actions && wecomCustomerId(id));
+      const canShot = workbench && allowed('uploadScreenshot') && allowed('confirmScreenshot');
+      const canRecord = workbench && allowed('uploadRecording');
       const materialReviewUi = useV2UiFlag('materialReviewUi');
       const mdBatch = useV2UiFlag('mdBatch');
       const mdQueue = useRef(null);
@@ -773,7 +775,7 @@
             ...draft.files.map(item => h('div', { key: item.key, className: 'card line v-archive-file' },
               h('span', { className: 'grow cut' }, item.name), h('small', null, item.text || '未上传'),
               h('button', { type: 'button', onClick: () => setLocal(item) }, '预览')))),
-          ['chat', 'files'].includes(feed) && (wecom
+          ['chat', 'files'].includes(feed) && (workbench
             ? h(CrmEvidence, { key: id + ':' + evidenceRevision, id, defaultOpen: true, bare: true,
               visual: { card, id, canPosition:!readOnly && canRecord, clearDrag:()=>setDragging(false), onCallSaved:()=>onSaved('audio'), filesOnly, flow, jump, onTranscript } })
             : h('div', { className: 'v-note' }, '非企微客户暂不支持聊天原图证据流，可使用内部跟进记录。'))),
@@ -804,7 +806,7 @@
                 } }),
               h('div', { className: 'composeFoot' },
                 h('input', { type: 'file', hidden: true, multiple: true, ref: allPicker,
-                  accept: wecom ? visualImageAccept + ',' + visualAudioAccept : visualAudioAccept, onChange: onPick }),
+                  accept: canShot ? visualImageAccept + ',' + visualAudioAccept : visualAudioAccept, onChange: onPick }),
                 canShot && h('input', { type: 'file', hidden: true, multiple: true, ref: imagePicker, accept: visualImageAccept, onChange: onPick }),
                 h('input', { type: 'file', hidden: true, multiple: true, ref: audioPicker, accept: visualAudioAccept, onChange: onPick }),
                 canRecord && canShot && choose(allPicker, 'plus', '添加截图和录音'),

@@ -343,7 +343,7 @@
     }
 
     function VisualList({ page, items, selected, summaries, drafts, filters, search, loading, error,
-      focusOwner, focusRevision,
+      focusOwner, focusRevision, onAddCustomer,
       onSearch, onChange, onOpen, more, showFilters, showAgenda, agendaCount = null, legacy, onRetryGrouping, currentLabel, now,
       account = '', accounts = [], onAccount = null, onShotJob = null, onPendingCall = null, receptionState, onReception }) {
       const totals = !legacy && page?.planCounts;
@@ -372,8 +372,9 @@
           h('div', { className: 'seg' },
             visButton('我的客户', () => scope('mine'), filters.scope === 'mine' ? 'on' : '', null, pressed(filters.scope === 'mine')),
             visButton(legacy ? '可见客户' : '全部客户', () => scope('all'), filters.scope !== 'mine' ? 'on' : '', null, pressed(filters.scope !== 'mine'))),
-          (accounts.length > 0 || (!focus && (onShotJob || onPendingCall)) ||
+          (onAddCustomer || accounts.length > 0 || (!focus && (onShotJob || onPendingCall)) ||
             (focus && receptionState && receptionState !== 'exempt' && onReception)) && h('div', { className: 'v-list-tools' },
+            onAddCustomer && visButton('添加客资', onAddCustomer, 'v-add-customer', 'plus'),
             receptionState && receptionState !== 'exempt' && onReception && visButton(
               receptionState === 'missing' ? '核验接待号' : receptionState === 'conflict' ? '接待号待复核' :
               accounts.some(a => a.canEditRestriction && a.restriction?.reminder) ? '限加提醒' : '接待与交接',

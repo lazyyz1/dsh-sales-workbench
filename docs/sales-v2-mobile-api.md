@@ -156,6 +156,28 @@ A 版顶部横卡只用于电脑客户档案，保留原到期提醒和“我的
 - 获客按原进线获客人分组，另计 `unassigned`、换主责的 `transferredOut`、当前已不在该范围的 `transferredOutOfScope`。处理按现有效主责分组，另计原获客人不同的 `transferredIn` 和原获客人不在该范围的 `transferredInFromOutside`。组内转交也计换人。各组独立判断是否跨组。无公司总计、他组余数、个人或客户明细、私评、处置备注及下钻。
 - 关闭或名单未放行返回 404，非法、重复、未知参数或正文返回 400 `INVALID_ARGUMENT`，非 GET 返回 405 `METHOD_NOT_ALLOWED`。越权或范围变化返回 403 `FORBIDDEN_SCOPE`，失效会话和撤权沿用原 401 或 403 错误。目录或服务异常导致无法核验时返回 503，不带批次。
 
+## 手动客资（阶段 1 本地候选）
+
+| 接口 | 请求 | 成功响应 |
+|---|---|---|
+| `POST /sales/m-api/customers` | JSON `{name, organization?, contact?, sourceNote?, idempotencyKey?}`，不接受查询参数或其他字段 | 201，`Detail` 另带 `feishuNotice: {queued, chatConfigured}` |
+| `DELETE /sales/m-api/customers/:id` | 可无请求体，或传 `?version=N`、JSON `{version}` 二者之一。版本为非负安全整数 | 200，`{deleted: true, id}` |
+
+- 仅同一租户当前有销售读写资格的 `sales_pc`、`sales_wecom`、`sales_feishu` 会话可操作。老板会话不可创建或删除。创建人即初始负责人，编号由服务端生成，为 `MANUAL-` 加 24 位小写十六进制。手动编号不可作为企微外部联系人凭据。
+- 称呼必填，去首尾空白后 1–60 个字符。机构、联系方式、来源备注均为可选字符串，去首尾空白后分别最多 80、80、300 个字符。每员工每分钟最多创建 20 户。可选幂等键为 1–128 个字符，同租户同员工重提交相同内容返回同一户，重验权限，不重复创建或播报。响应中 `queued` 仅表示播报已排队，`chatConfigured` 表示有目标群，均不保证飞书已收件。
+- 列表和详情客户卡的 `manualEntry` 是布尔值。手动客资按实际填写返回 `organization`、`contact`、`sourceNote`，普通列表和计划列表的 `q` 也匹配这三项。截图上传及确认仍要求有效工作号绑定。
+- `access.actions.deleteManualCustomer` 仅在当前本人可编辑且服务端认定为手动客资时为真。同事、老板、未迁移卡、系统客资均为假。服务端在事务中重验主责、来源、成交和版本。删除后详情返回 404，列表不再包含此户，飞书总表删行异步执行。
+
+| 状态 | 错误码 | 说明 |
+|---|---|---|
+| 400 | `INVALID_ARGUMENT` | 字段、长度或版本格式错误 |
+| 403 | `READ_ONLY` / `MOBILE_SESSION_KIND_FORBIDDEN` | 会话或当前写权限不足 |
+| 404 | `CUSTOMER_NOT_FOUND` | 客户不存在、越租户、无法证明归属或删除时已撤权。无效票据及过期票据仍按会话契约拒绝 |
+| 403 | `MANUAL_CUSTOMER_ONLY` | 仅手动添加的客资支持删除，企微或系统同步客资不可删除 |
+| 409 | `ACTIVE_DEAL_BLOCKS_DELETE` | 该客户已有有效成交记录，请先撤销成交后再删除 |
+| 409 | `VERSION_CONFLICT` / `IDEMPOTENCY_KEY_REUSED` | 版本不符时附当前版本，或幂等键已用于其他内容 |
+| 429 | `RATE_LIMITED` | 创建过于频繁 |
+
 ## 列表与翻页
 
 证据分页使用独立游标，见下方「证据、截图与红线」。
@@ -183,7 +205,7 @@ V4 第三阶段在已授权的客户详情中增加可选字段 `customer.transf
 
 `Card` 沿用 `crmCardView`，字段包括 `id, name, ownerId, stage, terminalType, terminalReason, wakeAt, nextFollowAt, nextStep, grade, tags, contactRestricted, aiPendingSuggestion, actionBucket`。`grade` 包含展示等级、降级原因、待复核和回流等标记。`actionBucket` 含 `bucket, reason, dueDate, touchedToday, evidenceCoverage`，限制联系时另有 `contactRestricted: true`。完整 reason 和优先级以 `sales-inbox/modules/crm-v2/view.mjs` 为准。列表卡片另带 `version, canEdit, readOnly, access, ownerName, wecomAccountName`。
 
-`Detail` 结构为 `{version, canEdit, readOnly, access, capabilities, portraitSummary, customer, evidenceCoverage}`。`access` 为 `{relation: owner|colleague, readOnlyReason, ownerName, wecomAccountName, actions}`，前端按 `actions` 里的 `quickNote, portrait, crm, uploadScreenshot, confirmScreenshot, uploadRecording, coach, handoffSave` 决定显示哪些操作。`capabilities.quickNoteAction: 1` 表示速记支持 `action: note|attempt|connected` 和 `idempotencyKey`。查看他人客户会写查看记录。`customer` 在卡片字段上增加 `source, enteredAt, wecom: {corpId, externalId}, events`。`events` 取按 `at` 倒序的最近 20 条有效、未撤销时间线，每条仅含 `type, at, text, actor`，文本沿用现有联系方式脱敏规则。`evidenceCoverage` 沿用分组证据口径，有聊天为 `chat`，无聊天为 `none`。
+`Detail` 结构为 `{version, canEdit, readOnly, access, capabilities, portraitSummary, customer, evidenceCoverage}`。`access` 为 `{relation: owner|colleague, readOnlyReason, ownerName, wecomAccountName, actions}`，前端按 `actions` 里的 `quickNote, portrait, crm, uploadScreenshot, confirmScreenshot, uploadRecording, coach, handoffSave, deleteManualCustomer` 决定显示哪些操作。`capabilities.quickNoteAction: 1` 表示速记支持 `action: note|attempt|connected` 和 `idempotencyKey`。查看他人客户会写查看记录。`customer` 在卡片字段上增加 `source, enteredAt, wecom: {corpId, externalId}, events`。`events` 取按 `at` 倒序的最近 20 条有效、未撤销时间线，每条仅含 `type, at, text, actor`，文本沿用现有联系方式脱敏规则。`evidenceCoverage` 沿用分组证据口径，有聊天为 `chat`，无聊天为 `none`。
 
 ## 本次无需上传（P2-A 本地候选）
 

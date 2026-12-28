@@ -306,7 +306,8 @@
       const label = [running && '识别中 ' + running, ready && '待核对 ' + ready].filter(Boolean).join(' · ');
       return h(Fragment, null,
         visButton(h(Fragment, null, visIcon('photo'), h('span', null, '截图 ' + label)),
-          () => setOpen(true), 'plain v-shot-tray' + (ready ? ' ready' : ''), null, { 'aria-label': '截图识别：' + label }),
+          () => setOpen(true), 'plain v-shot-tray' + (ready ? ' ready' : ''), null,
+          { 'aria-label': '截图识别：' + label, title: '截图识别：' + label }),
         open && h(Modal, { title: '截图识别', onClose: () => setOpen(false) },
           h('div', { className: 'line' }, h('h2', null, '截图识别'), h(CloseButton, { onClose: () => setOpen(false) })),
           caption('识别在后台进行，可以先处理别的客户。识别好的批次保留 24 小时，过期未核对会自动放弃。', { className: 'sales-muted' }),

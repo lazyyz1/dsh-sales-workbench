@@ -159,7 +159,7 @@ export function chatComposer({ id, noteDrafts, customerName, signal, request, we
     if (busy) return toast('请等待上一批材料处理完成');
     if (!files.length) return;
     const images = files.filter(file => /^image\//i.test(file.type) || /\.(png|jpe?g|webp)$/i.test(file.name));
-    if (images.length === files.length) return wecom ? upload.upload(images) : toast('仅企微客户支持上传聊天截图');
+    if (images.length === files.length) return wecom ? upload.upload(images) : toast('当前客户暂不可上传聊天截图');
     if (images.length) return toast('图片和录音请分两批添加，可多选同类文件');
     void sendAudio(files);
   }

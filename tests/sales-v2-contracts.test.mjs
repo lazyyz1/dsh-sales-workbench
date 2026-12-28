@@ -40,7 +40,8 @@ test('18 API groups expose the exact method/path pairs, owners, authentication a
     ['feishuOAuth', 'B', ['GET /sales/m-api/auth/feishu/start public', 'GET /sales/m-api/auth/feishu/callback feishu_oauth_state']],
     ['mobileSession', 'B', ['POST /sales/m-api/auth/exchange exchange_code', 'POST /sales/m-api/auth/logout mobile_bearer']],
     ['wecomJsSdk', 'A', ['GET /sales/m-api/wecom/jssdk-sign sales_wecom']],
-    ['customers', 'B', ['GET /sales/m-api/customers mobile_bearer', 'GET /sales/m-api/customers/cohort-review/mine mobile_bearer', 'GET /sales/m-api/view-audit settings:manage']],
+    ['customers', 'B', ['GET /sales/m-api/customers mobile_bearer', 'POST /sales/m-api/customers mobile_bearer',
+      'DELETE /sales/m-api/customers/:id mobile_bearer', 'GET /sales/m-api/customers/cohort-review/mine mobile_bearer', 'GET /sales/m-api/view-audit settings:manage']],
     ['teamCohort', 'B', ['GET /sales/m-api/team-cohort/history mobile_bearer']],
     ['readTools', 'B', [
       'GET /sales/m-api/read-tools mobile_bearer',
@@ -144,7 +145,7 @@ test('published vocabulary, limits and nested contract records are immutable', (
   assert.deepEqual(contracts.SESSION_KINDS, { SALES_WECOM: 'sales_wecom', SALES_FEISHU: 'sales_feishu', BOSS_FEISHU: 'boss_feishu', SALES_PC: 'sales_pc' });
   const errors = [
     'UNAUTHORIZED', 'SESSION_REVOKED', 'BINDING_REQUIRED', 'BINDING_UNVERIFIED', 'FORBIDDEN_SCOPE',
-    'READ_ONLY', 'RATE_LIMITED',
+    'READ_ONLY', 'MANUAL_CUSTOMER_ONLY', 'ACTIVE_DEAL_BLOCKS_DELETE', 'RATE_LIMITED',
     'VERSION_CONFLICT', 'PAYLOAD_TOO_LARGE', 'BODY_TOO_LARGE', 'VLM_UNCONFIGURED', 'VLM_CONFIG_INVALID',
     'WECOM_AGENT_CHANGED', 'SCREENSHOT_MISMATCH', 'SCREENSHOT_QUEUE_FULL', 'INVALID_ROW_MAPPING', 'AMBIGUOUS_ROW_MAPPING', 'EVIDENCE_REVOKED',
     'DIRECTION_REQUIRED', 'HIGH_RISK_REVIEW_REQUIRED',

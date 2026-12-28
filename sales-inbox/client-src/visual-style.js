@@ -1,5 +1,30 @@
     // UI v4 · 2026-12-12 可视化工作台。仅作用于销售工作台，不向宿主、日报和其它插件注入通用规则。
     const visualWorkbenchStyles = `
+      .sales-visual .v-list-tools .v-add-customer {
+        flex:none; gap:3px; padding-inline:6px; color:var(--focus); border-color:var(--blue-stroke);
+      }
+      .sales-visual .v-add-customer ~ .plain { padding-inline:3px; gap:3px; flex:none; }
+      .sales-visual .v-add-customer ~ select { min-width:0; }
+      .sales-visual .v-list-tools:has(.v-add-customer):has(.v-shot-tray) { gap:2px; }
+      .sales-visual .v-add-customer ~ .v-shot-tray span,
+      .sales-visual .v-add-customer + .plain:has(~ .v-shot-tray) svg { display:none; }
+      .sales-visual .v-add-customer ~ .ico { width:24px; }
+      .sales-visual .person .v-person-body .v-manual-tag { font-size:10.5px; padding:0 3px; line-height:16px; color:var(--muted); }
+      .sales-visual .person .v-entered:has(.v-manual-tag) .v-added { font-size:10.5px; }
+      .sales-visual .chatTop .row.v-manual-meta { gap:5px; }
+      .sales-visual .v-manual-meta .cut { max-width:24%; }
+      .sales-visual .v-manual-meta .cut:first-child { flex:none; }
+      .sales-visual .v-manual-notice {
+        position:absolute; z-index:20; bottom:128px; left:50%; transform:translateX(-50%); pointer-events:none;
+        padding:7px 14px; border-radius:9px; background:var(--bg); border:1px solid var(--line); box-shadow:var(--modal-shadow);
+      }
+      .sales-visual .sales-modal-box[data-variant="manual-customer"] {
+        width:min(440px,calc(100vw - 32px)); background:var(--bg); overflow-wrap:anywhere;
+      }
+      .sales-visual .sales-modal-box[data-variant="manual-customer"] textarea { resize:vertical; }
+      .sales-visual .v-more .v-delete-customer { color:var(--err); }
+      .sales-visual .sales-button.v-delete-customer { color:var(--err); border-color:var(--red-stroke); }
+      .sales-visual .sales-button.v-delete-customer:hover:not(:disabled) { background:var(--red-soft); }
       .sales-visual .v-upload-split { padding:6px 14px 0; color:var(--muted); font-size:12px; }
       .sales-visual .v-disposition { margin-top:8px; padding:8px 12px; border:1px solid var(--line);
         background:var(--bg); border-radius:8px; font-size:12px; flex-wrap:wrap; gap:8px; }

@@ -3,6 +3,8 @@ import { sabcGrades, sabcGradeView } from '../crm-v2/legacy-mapping.mjs';
 import { timestampMs } from '../shared/contracts.mjs';
 import { addConflicts, comparePlans, projectPlans } from './followup-plan-logic.mjs';
 import { fingerprint, planInputs } from './followup-plan-store.mjs';
+import { filterFinancial } from '../../customer-finance.mjs';
+import { manualFields } from '../crm-v2/view.mjs';
 import { organization } from './followup-plan-profile.mjs';
 import { correctedOrganizations } from './plan-profile-edit.mjs';
 
@@ -145,9 +147,10 @@ export function customerPlanList(storage, identity, rows, at, q, planBucket, rat
       for (const item of items) runs.get(owner).push(item);
     }
     if (!row.matchesFilters) continue;
-    const org = corrections.get(lead.id) ?? organization(lead);
+    const manual = filterFinancial(manualFields(lead), access);
+    const org = corrections.get(lead.id) ?? manual.organization ?? organization(lead);
     const work = accountKey(lead);
-    if (q && ![lead.name, lead.wecom.name, lead.wecom.remark, lead.owner?.name, org, access.access.wecomAccountName, work,
+    if (q && ![lead.name, manual.organization, manual.contact, manual.sourceNote, lead.wecom.name, lead.wecom.remark, lead.owner?.name, org, access.access.wecomAccountName, work,
       stages[lead.crmV2.stage], ...items.map(item => item.title)].some(value => normalize(value).includes(q))) continue;
     matched.push({ row, items, restriction, org, work, group: taskGroup(items, restriction, today) });
   }

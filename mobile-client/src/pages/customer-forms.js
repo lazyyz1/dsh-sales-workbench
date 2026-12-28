@@ -71,7 +71,25 @@ function editTags(parent, card) {
   return () => { add(); return { patch: { tags } }; };
 }
 
+function manualCustomerFields(parent) {
+  const name = field(parent, '客户称呼（必填）', formInput('text', '', { required: true, maxLength: 60 }));
+  const organization = field(parent, '机构名称（选填）', formInput('text', '', { maxLength: 80 }));
+  const contact = field(parent, '联系方式（选填）', formInput('text', '', { maxLength: 80, placeholder: '微信号或手机号' }));
+  const sourceNote = field(parent, '来源备注（选填）', element('textarea'));
+  sourceNote.maxLength = 300;
+  sourceNote.rows = 3;
+  parent.append(element('p', '保存后归属我的客户，自动发飞书新客播报并同步客户总表。'));
+  let idempotencyKey = crypto.randomUUID();
+  parent.addEventListener('input', () => { idempotencyKey = crypto.randomUUID(); });
+  return () => {
+    if (!name.value.trim()) { name.focus(); throw new Error('请填写客户称呼。'); }
+    return { name: name.value.trim(), organization: organization.value.trim(), contact: contact.value.trim(),
+      sourceNote: sourceNote.value.trim(), idempotencyKey };
+  };
+}
+
 function editFields(type, parent, card, suggestion, submit) {
+  if (type === 'manual') return manualCustomerFields(parent);
   if (type === 'stage') return editStage(parent, card, submit);
   if (type === 'tags') return editTags(parent, card);
   if (type === 'plan') {
@@ -104,7 +122,7 @@ function editFields(type, parent, card, suggestion, submit) {
   };
 }
 
-export const editorTitles = Object.freeze({ stage: '改阶段', plan: '跟进日与下一步', grade: '评级', tags: '标签', deal: '登记成交', wake: '采纳休眠建议' });
+export const editorTitles = Object.freeze({ manual: '手动添加客资', stage: '改阶段', plan: '跟进日与下一步', grade: '评级', tags: '标签', deal: '登记成交', wake: '采纳休眠建议' });
 
 export function customerEditor({ type, card, suggestion, signal, save }) {
   const dialog = element('dialog', undefined, 'customer-editor');
@@ -114,7 +132,8 @@ export function customerEditor({ type, card, suggestion, signal, save }) {
   const controls = element('fieldset');
   const actions = element('div', undefined, 'editor-actions');
   const cancel = actionButton('取消', () => dialog.close());
-  const submit = element('button', type === 'deal' ? '确认登记' : '保存', 'action primary');
+  const submitLabel = type === 'deal' ? '确认登记' : type === 'manual' ? '添加客资' : '保存';
+  const submit = element('button', submitLabel, 'action primary');
   submit.type = 'submit';
   const alert = element('p', '', 'form-error');
   alert.setAttribute('role', 'alert');
@@ -129,17 +148,19 @@ export function customerEditor({ type, card, suggestion, signal, save }) {
   dialog.addEventListener('cancel', event => { if (submit.disabled) event.preventDefault(); });
   form.addEventListener('submit', async event => {
     event.preventDefault();
-    if (submit.disabled) return;
+    if (submit.disabled || signal.aborted || !dialog.open) return;
     alert.textContent = '';
     try {
       const data = read();
       controls.disabled = cancel.disabled = submit.disabled = true;
+      if (type === 'manual') submit.textContent = '添加中…';
       await save(data, close);
       close();
     } catch (error) {
       if (!signal.aborted) alert.textContent = type === 'deal' && ['NETWORK_ERROR', 'REQUEST_TIMEOUT'].includes(error.code)
         ? error.message + ' 登记结果未确认，请保留此表单并重试。' : error.message;
     } finally {
+      if (type === 'manual') submit.textContent = submitLabel;
       controls.disabled = cancel.disabled = submit.disabled = false;
     }
   });

@@ -4,7 +4,7 @@ import { crmBusinessDate, dateInTimezone, instantForDate, shiftBusinessDate } fr
 import { isMasterCustomer } from '../customer-master.mjs';
 import { boardScreenshotStats, dailyWindow, dealRegistrationTime, effectiveCommunications, windowRecordings } from '../daily-metrics.mjs';
 import { businessOwnerAt, communicationMember } from '../business-ownership.mjs';
-import { validWeComId, weComCustomerId } from '../customer-keys.mjs';
+import { isManualCustomer, validWeComId, weComCustomerId } from '../customer-keys.mjs';
 import { summarizeConfirmedDeals } from '../customer-deals.mjs';
 import { sabcGradeView } from '../modules/crm-v2/legacy-mapping.mjs';
 import { actionBucket, isPipelineProspect, screenshotUploadStatus } from '../modules/crm-v2/view.mjs';
@@ -134,7 +134,7 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
     const cards = tables.has('customers') && sales.size ? storage.listCustomers({ ownerIds: authorizedIds }) : [];
     const inPool = followupPool(storage);
     for (const { body: lead } of cards) {
-      if (!inPool(lead)) continue;
+      if (!inPool(lead) || (cohortOnly && isManualCustomer(lead))) continue;
       const owner = lead.owner?.id;
       if (!sales.has(owner) || !isMasterCustomer(lead) || (lead.tenantKey && lead.tenantKey !== tenantKey)) continue;
       const wecom = lead.wecom;
@@ -234,6 +234,8 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
       const confirmed = [];
       let dailyCommunications = 0;
       for (const lead of candidates.values()) {
+        // Manual additions count in reports but are not consumed M1 cohort facts.
+        if (cohortOnly && isManualCustomer(lead)) continue;
         if (!isMasterCustomer(lead) || lead.tenantKey && lead.tenantKey !== tenantKey) continue;
         const corp = lead.wecom?.corpId;
         const conflict = conflicts.has(lead.id);

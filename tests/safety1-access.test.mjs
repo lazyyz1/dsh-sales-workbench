@@ -12,7 +12,7 @@ import { fixture } from './fixtures/b1-mobile.mjs';
 
 const origin = 'https://offline.example';
 const actions = ['quickNote', 'portrait', 'crm', 'uploadScreenshot', 'confirmScreenshot', 'uploadRecording', 'coach', 'handoffSave'];
-const permissions = value => Object.fromEntries(actions.map(action => [action, value]));
+const permissions = value => ({ ...Object.fromEntries(actions.map(action => [action, value])), deleteManualCustomer: false });
 const tokenFor = (f, person) => f.sessions.issue(person.id,
   { sessionKind: 'sales_wecom', corpId: f.corp, userId: person.name }).token;
 function request(f, path, { token, cookie, body, headers, method = body === undefined ? 'GET' : 'POST' } = {}) {

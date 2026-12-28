@@ -1,3 +1,4 @@
+import { isManualCustomer } from '../../customer-keys.mjs';
 import { customerCompany } from './customer-company.mjs';
 import { RequestError } from '../../core/request-error.mjs';
 import { can, canWriteOwner } from '../../platform/authorization.mjs';
@@ -26,8 +27,8 @@ export function createCustomerAccess({ storage, configuredCorps = () => [], expl
       const proof = companyProof(lead);
       // Historical proposals stay offline until explicitly approved and applied.
       if (proof.decision !== 'keep') return null;
-      const corp = lead.wecom.corpId;
-      const account = accountFor(corp, lead.wecom.memberId);
+      const corp = lead.wecom?.corpId;
+      const account = accountFor(corp, lead.wecom?.memberId);
       const self = account?.owner_key !== actor.realActorId && lead.owner?.id === actor.realActorId;
       const writable = self && session.sessionKind !== 'boss_feishu' && canWriteOwner(actor, lead.owner.id);
       const canEdit = writable && Boolean(lead.crmV2);
@@ -35,10 +36,10 @@ export function createCustomerAccess({ storage, configuredCorps = () => [], expl
       return { financial:self || explicitBoss(actor.realActorId), writable, canEdit, readOnly: !canEdit, audited: !self, access: {
         relation: self ? 'owner' : 'colleague', readOnlyReason: !self ? 'not_owner' : canEdit ? null : 'restricted',
         ownerName: ownerName(lead.owner),
-        wecomAccountName: account?.display_name || account?.name || lead.wecom.memberId || '',
-        actions: { quickNote: canEdit, portrait: canEdit, crm: canEdit, uploadScreenshot: screenshots,
+        wecomAccountName: account?.display_name || account?.name || lead.wecom?.memberId || '',
+        actions: { deleteManualCustomer: Boolean(canEdit && isManualCustomer(lead)), quickNote: canEdit, portrait: canEdit, crm: canEdit, uploadScreenshot: screenshots,
           confirmScreenshot: screenshots, uploadRecording: canEdit,
-          coach: canEdit && !lead.wecom.removed && !lead.crmV2.contactRestricted,
+          coach: canEdit && !lead.wecom?.removed && !lead.crmV2.contactRestricted,
           handoffSave: canEdit && lead.crmV2.terminalType === 'won' },
       } };
     }
@@ -57,6 +58,8 @@ export function createCustomerAccess({ storage, configuredCorps = () => [], expl
     if (result.writable) {
       // 处置独立存表，不写客户 CRM，未迁移客户仍须通过本人写权核验。
       if (operation === '/disposition') return;
+      // 旧卡只通过主责核验，交给删除入口明确拒绝其来源。
+      if (operation === 'deleteManualCustomer' && !isManualCustomer(lead)) return;
       throw new RequestError(409, '客户数据还没升级，请稍后再试', { code: 'CRM_NOT_MIGRATED' });
     }
     throw Object.assign(readOnly(), { customerFlags: customerFlags(result) });

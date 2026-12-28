@@ -19,7 +19,7 @@ export function planStore(storage, tenant, lead, actorId, body) {
     save(plans, item, at) {
       // 原话随证据权限和撤回即时失效，不复制到持久化计划中。
       doc.set(key, plans.map(({ quote, timeQuote, ...plan }) => plan));
-      receipts.set(requestKey, { digest, id: item.id, version: item.version, action: body.action,
+      receipts.set(requestKey, { customerId: lead.id, digest, id: item.id, version: item.version, action: body.action,
         ...(body.result && { result: body.result }), actorId, at });
     },
   };

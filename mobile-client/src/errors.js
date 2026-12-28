@@ -69,6 +69,8 @@ export const errorMessages = Object.freeze({
   TRANSCRIPT_CHANGED: '转写已更新，请重新打开。',
   BATCH_NOT_CONFIRMED: '请先确认截图与客户匹配。',
   CUSTOMER_ACCESS_REVOKED: '客户访问权限已变更。',
+  MANUAL_CUSTOMER_ONLY: '仅手动添加的客资支持删除，企微或系统同步客资不可删除',
+  ACTIVE_DEAL_BLOCKS_DELETE: '该客户已有有效成交记录，请先撤销成交后再删除',
   READ_ONLY: '当前为只读模式，无法保存修改。',
   WECOM_ACCOUNT_NOT_FOUND: '企微工作号不存在，已刷新列表。',
   CUSTOMER_CLOSED: '客户已结案，不能安排新的跟进日期。',

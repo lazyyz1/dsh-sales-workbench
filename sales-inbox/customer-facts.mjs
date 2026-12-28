@@ -1,6 +1,6 @@
 import { dateInTimezone } from './business-clock.mjs';
 import { followupPool } from './followup-pool.mjs';
-import { isWeComCustomerId, isLocalWeComCustomerId } from './wecom-leads.mjs';
+import { isWorkbenchCustomerId, isLocalWeComCustomerId } from './wecom-leads.mjs';
 import { factBackfillPrefix } from './modules/dossier-queue.mjs';
 import { randomUUID } from 'node:crypto';
 import { contextHash } from './customer-ai-context.mjs';
@@ -200,7 +200,7 @@ export function createCustomerFacts({storage, config={}, tenantFor, readMessages
   function backfillList() {
     const {customers,perDay}=config.backfill ?? {};
     if (!['shadow','on'].includes(config.mode) || !Number.isSafeInteger(perDay) || perDay<1 ||
-        !Array.isArray(customers) || !customers.every(id=>isWeComCustomerId(id) ||
+        !Array.isArray(customers) || !customers.every(id=>isWorkbenchCustomerId(id) ||
           isLocalWeComCustomerId(id) && /^local-wecom-[\w.-]{1,116}$/.test(id))) return [];
     return [...new Set(customers)];
   }

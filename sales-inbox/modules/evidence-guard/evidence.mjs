@@ -8,7 +8,7 @@ import { projectionValue } from '../../store/projection.mjs';
 import { immediate } from '../../store/schema.mjs';
 import { confirmedImages, screenshotMediaRefSql } from './screenshot-media.mjs';
 import { DEFAULT_LIMITS, EVIDENCE_COVERAGE, EVIDENCE_SOURCES, MOBILE_ERROR_CODES,
-  isWeComCustomerId, normalizeBindingId, validWeComId, weComCustomerId } from '../shared/contracts.mjs';
+  isWorkbenchCustomerId, normalizeBindingId, validWeComId, weComCustomerId } from '../shared/contracts.mjs';
 
 const [covered, , none] = EVIDENCE_COVERAGE;
 const scope = 'tenant_key=? AND corp_id=? AND customer_id=?';
@@ -122,7 +122,7 @@ function evidenceTenant({ tenantId, tenantKey }) {
 }
 
 export function checkEvidenceScope(tenantKey, corpId, customerId) {
-  if (!hasText(tenantKey) || !validWeComId(corpId) || !isWeComCustomerId(customerId)) {
+  if (!hasText(tenantKey) || !validWeComId(corpId) || !isWorkbenchCustomerId(customerId)) {
     throw new RequestError(400, '无效的证据归属');
   }
 }

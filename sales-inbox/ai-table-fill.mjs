@@ -6,7 +6,7 @@ import { workbenchFor } from './store/index.mjs';
 import { transferText } from './customer-transfers.mjs';
 import { followStatusLabels } from './follow-status.mjs';
 import { reviewDueText } from './modules/crm-v2/grade-review.mjs';
-import { isWeComCustomerId } from './wecom-leads.mjs';
+import { isManualCustomer, isManualCustomerId, isWeComCustomerId } from './wecom-leads.mjs';
 
 // 企微新客由 M1 建行，已绑定当前档案的老客可在保护期后补行。
 export const workbenchCreatesRow = (id, rowsByIntake = false) => !(rowsByIntake && isWeComCustomerId(id));
@@ -42,6 +42,10 @@ function stableHash(input) {
 const fingerprint = (recordId, fields) => stableHash([recordId, fields]);
 const fingerprintTarget = ({ tenantKey, base, table, fieldMap }) => stableHash([tenantKey, base, table, fieldMap || {}]);
 
+const customerName = lead => isManualCustomer(lead)
+  ? [lead.name, lead.manualEntry.organization].filter(Boolean).join(' · ') : clip(lead.name, 100) || lead.id;
+const manualSource = lead => ['手动添加', lead.manualEntry.sourceNote].filter(Boolean).join(' · ');
+
 const protectedFields = new Set(['客户编号', '负责销售', '接待企微账号', '客户来源', '从哪来', '渠道活码', '渠道来源', '加微时间', '加好友时间']);
 const clearableFields = new Set(['成交日期', '成交金额', '已收金额', '最新跟进', '下一步', '销售定的下一步',
   '下次跟进日期', '客户最后回复', '几天没回', '我们最后发消息']);
@@ -64,6 +68,7 @@ export function createAiTableFill({ folder, storage = workbenchFor(folder), isMa
   logger = console, deferred = () => false, settings = () => aiTableDefaults, gradeView = null, rowsByIntake = false }) {
   const protectedRow = (lead, config) => isWeComCustomerId(lead.id) && (rowsByIntake || isManagedByIntakeMaster(lead, config));
   function mayCreate(lead, config, docs, updateOnly = false) {
+    if (isManualCustomer(lead)) return !updateOnly;
     if (workbenchCreatesRow(lead.id, rowsByIntake)) return !updateOnly && !isManagedByIntakeMaster(lead, config);
     const dates = [lead.enteredAt, lead.wecom?.addedAt].filter(Boolean);
     return Boolean(docs.get(lead.id) && dates.length && dates.every(at => Date.parse(at) <= now() - 10 * 60_000));
@@ -206,7 +211,7 @@ export function createAiTableFill({ folder, storage = workbenchFor(folder), isMa
     const interests = products.filter(([, pattern]) => pattern.test(interestText)).map(([name]) => name);
     const concerns = (portrait.objections || []).map(item => typeof item === 'string' ? item : item?.text).filter(Boolean);
     const fields = {
-      客户: clip(lead.name, 100) || lead.id,
+      客户: customerName(lead),
       负责销售: clip(lead.owner?.name, 50),
       等级: /^[SABC]$/.test(grade) || ['待回复', '待评估'].includes(grade) ? grade : '还没定',
       热度: heat,
@@ -215,7 +220,7 @@ export function createAiTableFill({ folder, storage = workbenchFor(folder), isMa
       教学科目: clip(card.subject, 50),
       所在城市: clip(card.city, 50),
       学员规模: clip(card.students, 50),
-      从哪来: clip(card.source, 120),
+      从哪来: isManualCustomer(lead) ? manualSource(lead) : clip(card.source, 120),
       想要什么: clip(card.want, 300),
       感兴趣的: interests,
       还没回答的问题: questions.filter(item => !item.answered).map(item => '· ' + clip(item.q, 120)).join('\n'),
@@ -552,7 +557,7 @@ export function createAiTableFill({ folder, storage = workbenchFor(folder), isMa
           // 尚无可用沟通内容，只更新基本信息。
           report.skipped++;
           // 没聊天的客户也刷新等级：没采到聊天显示「待评估」，不再停在导入时的「还没定」
-          if (!analysisOnly) prepared.push({ lead, id: lead.id, updateOnly: true, fields: { 客户: clip(lead.name, 100) || lead.id, 负责销售: clip(lead.owner?.name, 50),
+          if (!analysisOnly) prepared.push({ lead, id: lead.id, updateOnly: true, fields: { 客户: customerName(lead), 负责销售: clip(lead.owner?.name, 50),
             ...(gradeView && { 等级: basicGrade(lead) }),
             移交记录: transferText(lead), ...messageTimes(messages), ...statusFields(lead) } });
           continue;
@@ -730,7 +735,7 @@ export function createAiTableFill({ folder, storage = workbenchFor(folder), isMa
       if (!leads.length) return;
       const marks = new Map(leads.map(lead => [lead.id, ownerMark(lead)]));
       const moved = ownerMarks ? leads.filter(lead => ownerMarks.has(lead.id) && ownerMarks.get(lead.id) !== marks.get(lead.id)) : [];
-      if (!moved.length && !rowsByIntake && leads.every(lead => isManagedByIntakeMaster(lead, config))) {
+      if (!moved.length && !rowsByIntake && leads.every(lead => !isManualCustomer(lead) && isManagedByIntakeMaster(lead, config))) {
         ownerMarks = onlyId ? new Map([...(ownerMarks || []), ...marks]) : marks;
         return;
       }
@@ -760,8 +765,10 @@ export function createAiTableFill({ folder, storage = workbenchFor(folder), isMa
       for (let index = 0; index < missing.length && !cancelled(); index += 100) {
         const batch = missing.slice(index, index + 100);
         const records = batch.map(lead => ({ fields: Object.fromEntries(Object.entries({
-          客户: clip(lead.name, 100) || lead.id, 负责销售: clip(lead.owner?.name, 50), 等级: basicGrade(lead),
-          从哪来: clip(lead.source, 120), 客户编号: lead.id, 加好友时间: stamp(lead.enteredAt),
+          客户: customerName(lead), 负责销售: clip(lead.owner?.name, 50), 等级: basicGrade(lead),
+          从哪来: isManualCustomer(lead) ? manualSource(lead) : clip(lead.source, 120),
+          ...(isManualCustomer(lead) && { 跟进状态: statusFields(lead).跟进状态 || followStatusLabels.first }),
+          客户编号: lead.id, 加好友时间: stamp(lead.enteredAt),
           移交记录: transferText(lead),
         }).filter(([, value]) => value !== null && value !== '')) }));
         written += await writeBatch(app, config, 'batch_create', records, cancelled);
@@ -795,7 +802,43 @@ export function createAiTableFill({ folder, storage = workbenchFor(folder), isMa
     });
   }
 
-  return { tick, basics, sync, run, recordUrl, lookupUrl, status: () => {
+  // Serialize with batch_create, including a row whose receipt arrives after local deletion.
+  function deleteRow(id, stopped = () => false) {
+    if (!isManualCustomerId(id) || stopped()) return;
+    const config = settings();
+    if (!config) return;
+    return withRows(async () => {
+      const app = feishu();
+      if (!app || guard(app, config, stopped)()) return;
+      const key = indexKey(config);
+      const recordId = new Map(stateDoc.get(key)?.rows).get(id);
+      if (!recordId) return;
+      try {
+        const result = await app.authorized(`/bitable/v1/apps/${config.base}/tables/${config.table}/records/${encodeURIComponent(recordId)}`,
+          { method: 'DELETE', retryLimit: 0 });
+        if (result?.data?.deleted !== true) throw new Error('飞书总表删除未确认');
+      } finally {
+        storage.transaction(() => {
+          stateDoc.update(key, index => {
+            if (!index) return;
+            return { ...index, rows: index.rows.filter(([customer]) => customer !== id),
+              recentCreates: (index.recentCreates ?? []).filter(([customer]) => customer !== id) };
+          });
+          updateState(state => {
+            if (state.fingerprints) delete state.fingerprints[id];
+            if (state.pendingWrites) release(state, pendingKey(config), [id]);
+          });
+        });
+        if (recordIds.key === targetKey(config)) {
+          recordIds.rows.delete(id);
+          recordIds.missing.delete(id);
+          ownerMarks?.delete(id);
+        }
+      }
+    });
+  }
+
+  return { tick, basics, sync, run, deleteRow, recordUrl, lookupUrl, status: () => {
     const config = settings();
     if (!config) return { ...unconfigured, running: false, incremental: emptyIncremental() };
     const { last, lastReportTarget, lastRunDate, lastTarget, lastWrite, lastWriteTarget, incremental, incrementalTarget } = readState();

@@ -429,7 +429,8 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       const oauthProvider = oauthRoute.exec(url.pathname)?.[1];
       if (!(callbackEnabled && req.method === 'GET') &&
           !salesPaths.get(url.pathname)?.includes(req.method) && !spa && !mobileRoute) return reply(res, 404, '找不到此操作');
-      const writing = req.method === 'POST' || req.method === 'PATCH';
+      const writing = req.method === 'POST' || req.method === 'PATCH' || req.method === 'DELETE';
+      const emptyDelete = req.method === 'DELETE' && !req.headers['transfer-encoding'] && !Number(req.headers['content-length']);
       if (req.headers['sec-fetch-site'] === 'cross-site' && writing) return reply(res, 403, '请在销售工作台内操作');
       const origin = req.headers.origin;
       // 旧桌面客户端可能不带 Origin，仍拒绝显式跨站请求。
@@ -506,6 +507,8 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
         }
         requestHeaders.set('origin', upstream);
         body = uploadStream(req);
+      } else if (emptyDelete) {
+        requestHeaders.set('origin', upstream);
       } else if (writing) {
         if (!readTools && !req.headers['content-type']?.startsWith('application/json')) return reply(res, 415, '提交格式有误');
         requestHeaders.set('content-type', url.pathname === '/sales/team-api/pc-mobile-session'

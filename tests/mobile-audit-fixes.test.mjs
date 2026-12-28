@@ -98,8 +98,13 @@ test('聊天记录：加载中再次调用拿到同一个结果，重绘后的�
   assert.equal(count, 1);
 });
 
-test('只有企微客户有聊天记录和问军师入口', () => {
-  assert.equal(hasWeComEvidence('WECOM-' + '0123456789abcdef01234567'), true);
+test('工作台聊天证据入口只接受企微或手动客资的完整编号', () => {
+  for (const prefix of ['WECOM-', 'MANUAL-']) {
+    assert.equal(hasWeComEvidence(prefix + '0123456789abcdef01234567'), true);
+    for (const suffix of ['a'.repeat(23), 'b'.repeat(25), 'A'.repeat(24), 'z'.repeat(24)]) {
+      assert.equal(hasWeComEvidence(prefix + suffix), false);
+    }
+  }
   for (const id of ['local-wecom-1', 'C1', 'WECOM-XYZ', 'WECOM-' + 'A'.repeat(24), '', undefined]) assert.equal(hasWeComEvidence(id), false, String(id));
 });
 

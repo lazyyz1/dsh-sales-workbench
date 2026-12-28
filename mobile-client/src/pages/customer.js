@@ -8,9 +8,10 @@ import { quickDateChips, tagPillBar } from '../components.js';
 import { actionButton, actionLink, choiceSelect, detailRow, element, emptyState, iconSvg, loading, pageBack, readOnlyBanner, toast } from '../ui.js';
 import { homePath } from '../router.js';
 import { pageConfirm } from '../page-dialog.js';
+import { shotJobs } from '../shot-jobs.js';
 import { customerEditor, editorTitles } from './customer-forms.js';
 import { customerFollowups } from './followup-panel.js';
-import { chatHeader, chatIcon, chatInteractionCard, chatPlanOrder, chatPlanSummary, chatProfileCard, chatSheet, mobileAgenda } from './chat-workspace.js';
+import { chatHeader, chatIcon, chatInteractionCard, chatPlanOrder, chatPlanSummary, chatProfileCard, chatSheet, manualCustomerOverview, mobileAgenda } from './chat-workspace.js';
 import { chatComposer } from './chat-composer.js';
 import { screenshotCoachEligible } from '../coach-logic.js';
 import { chatFiles, renderChatTimeline } from './chat-timeline.js';
@@ -751,6 +752,48 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
       !customer.readOnly && customer.canEdit !== false;
   }
 
+  function canDeleteManualCustomer() {
+    const detail = model.detail;
+    return canWriteCustomer() && detail.customer.id === id && detail.customer.manualEntry === true &&
+      detail.access?.actions?.deleteManualCustomer === true && Number.isSafeInteger(detail.version) && detail.version >= 0;
+  }
+
+  let deleteButton;
+  async function deleteManualCustomer() {
+    if (signal.aborted || busy || deleteButton.disabled || !canDeleteManualCustomer()) return;
+    const { customer, version } = model.detail;
+    deleteButton.disabled = true;
+    try {
+      const confirmed = await pageConfirm('确定删除「' + customer.name + '」吗？删除后不可恢复。若有有效成交需先撤销成交。',
+        { title: '删除手动客资', okLabel: '确认删除', signal });
+      if (!confirmed || signal.aborted) return;
+      rail.close();
+      if (busy || !canDeleteManualCustomer() || model.detail.version !== version) {
+        toast('客户状态已变化，请重新核对后再删除。');
+        return;
+      }
+      const result = await request('/customers/' + encodeURIComponent(id) + '?version=' + encodeURIComponent(version),
+        { method: 'DELETE', signal });
+      if (signal.aborted) return;
+      if (result?.deleted !== true || result.id !== id) return toast('未能确认删除结果，请刷新后核对。');
+      scope.abort();
+      noteDrafts?.delete(id);
+      shotJobs.forgetCustomer(id);
+      toast('已删除手动客资');
+      back();
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error.code === 'VERSION_CONFLICT') {
+        toast('客户已更新，正在刷新，请重新核对后再删除。');
+        await refreshDetail();
+      } else {
+        toast(error.message || '删除失败，请稍后重试。');
+      }
+    } finally {
+      deleteButton.disabled = false;
+    }
+  }
+
   function inspect(entry, name) {
     const sheet = chatSheet(name || '客户原话', signal);
     sheet.body.append(element('p', entry.excerpt || entry.quote || '暂无可查看的原文', 'pre-line'));
@@ -1015,7 +1058,7 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
       gradeHintSlot.replaceChildren(...(hintNode ? [hintNode] : []));
       gradeHintSlot.hidden = !hintNode;
     }
-    if (metaLine) metaLine.textContent = [customer.wecomAccountName || data?.wecomAccountName, owner,
+    if (metaLine) metaLine.textContent = [customer.manualEntry === true && '手动添加', customer.wecomAccountName || data?.wecomAccountName, owner,
       data?.profile?.city ?? portraitData?.fields?.city?.value, ...(data?.profileTopics || [portraitData?.fields?.scale?.value])].filter(Boolean).join(' · ');
     const ordered = chatPlanOrder(data?.items || []).filter(item => ['open','review','retry'].includes(item.state));
     const copy = data ? chatPlanSummary(data) : customer.nextStep || '查看画像与计划';
@@ -1031,6 +1074,8 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
     chain.setAttribute('aria-label', '画像与计划 · ' + copy);
     if (composer) composer.render(canWriteCustomer() ? data : null);
     const blocks = [];
+    const manual = manualCustomerOverview(customer);
+    if (manual) blocks.push(manual);
     if (profileMode === 'facts' && factsProfile) {
       const canAsk = !readOnly && may('coach') && !customer.contactRestricted && !['stop', 'closed', 'wait'].includes(data?.restriction);
       blocks.push(renderFactsProfilePanel({
@@ -1305,6 +1350,11 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
         setting.prepend(toggle);
         notes.append(setting);
       }
+    }
+    if (canDeleteManualCustomer()) {
+      deleteButton ??= actionButton('删除客资', deleteManualCustomer);
+      deleteButton.classList.add('danger-outline');
+      notes.append(deleteButton);
     }
     profilePlan = plans.mount(bossViewer ? { ...model.detail, readOnly: true } : model.detail);
     const canRecord = may('uploadRecording');

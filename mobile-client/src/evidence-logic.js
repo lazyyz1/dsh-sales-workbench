@@ -29,9 +29,9 @@ export function evidenceSide(direction) {
   return direction === 'incoming' ? 'customer' : direction === 'outgoing' ? 'sales' : 'unknown';
 }
 
-/** 只有企微客户（WECOM- 开头）有聊天记录和截图上传；其他客户（导入、本地）没有入口。与后端 isWeComCustomerId 一致。 */
+/** 工作台聊天证据入口。截图仍需核对操作权限，不能用此判断识别企微外部联系人。 */
 export function hasWeComEvidence(customerId) {
-  return typeof customerId === 'string' && /^WECOM-[a-f0-9]{24}$/.test(customerId);
+  return typeof customerId === 'string' && /^(?:WECOM|MANUAL)-[a-f0-9]{24}$/.test(customerId);
 }
 
 export function evidencePath(customerId, cursor) {

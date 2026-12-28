@@ -1,4 +1,4 @@
-import { actionButton, element, iconSvg, themeToggleButton } from '../ui.js';
+import { actionButton, detailRow, element, iconSvg, themeToggleButton } from '../ui.js';
 import { followupKinds } from '../followups.js';
 import { businessTimestamp, shanghaiDay } from '../customer-logic.js';
 import { followupQueue } from './followup-queue.js';
@@ -135,6 +135,15 @@ export function chatPlanSummary(data) {
   const reviews = tasks.filter(task => task.state === 'review').length;
   return short.join(' → ') + (reviews ? ' · 待确认 ' + reviews : '') +
     (tasks.length > 2 && !reviews ? ' +' + (tasks.length - 2) : '');
+}
+
+export function manualCustomerOverview(customer) {
+  if (customer.manualEntry !== true) return null;
+  const fields = element('dl', undefined, 'chat-profile manual-overview');
+  for (const [key, label] of [['organization', '机构名称'], ['contact', '联系方式'], ['sourceNote', '来源备注']]) {
+    if (customer[key]) fields.append(detailRow(label, customer[key]));
+  }
+  return fields.childElementCount ? fields : null;
 }
 
 export function chatProfileCard(data, customer, inspect, onFact) {
