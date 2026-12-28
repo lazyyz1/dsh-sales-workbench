@@ -64,7 +64,10 @@ function authorizeRead(action,name,arg) {
   return sqlite.SQLITE_OK;
 }
 
-export async function verifyBoss4aCopy({dbPath, allowReadonlyCopy = false, ...context}) {
+// Shared by the offline 4A and 4B verifiers. Neither loads the running service.
+export { requireCopy, fingerprint, checkReadOnly, authorizeRead, inspectIntake, resolveRoster, evidenceReaders };
+
+export function readonlyCopyPath(dbPath, allowReadonlyCopy = false) {
   requireCopy(dbPath);
   const path = realpathSync(dbPath);
   requireCopy(path);
@@ -77,6 +80,11 @@ export async function verifyBoss4aCopy({dbPath, allowReadonlyCopy = false, ...co
     if (readSync(fd,header) !== 20 || header.toString('ascii',0,16) !== 'SQLite format 3\0' ||
         header[18] !== 1 || header[19] !== 1) throw new Error('COPY_REQUIRED');
   } finally { closeSync(fd); }
+  return {path,before};
+}
+
+export async function verifyBoss4aCopy({dbPath, allowReadonlyCopy = false, ...context}) {
+  const {path,before} = readonlyCopyPath(dbPath,allowReadonlyCopy);
   const db = new DatabaseSync(path,{readOnly:true});
   try {
     db.exec('PRAGMA query_only=ON; BEGIN');

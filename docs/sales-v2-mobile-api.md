@@ -107,7 +107,7 @@ A 版顶部横卡只用于电脑客户档案，保留原到期提醒和“我的
 - `actionableRuleVersion` 为 `legacy-v1` 时保留原 actionable 与 items，同时给出 `shadowActionable`，即原名单去掉有效标记后的户数，介于 0 与 actionable 之间。
 - `actionableRuleVersion` 为 `disposition-v1` 时 actionable 和 items 已排除有效标记，省略 shadowActionable。两种版本均与老板同批汇总采用相同的逐户判定，名单不带处置原因或备注。
 
-## 4B 电脑管理只读工具（F1 本地候选，默认关闭）
+## 4B 电脑管理只读工具（F1–F5 本地候选，默认关闭）
 
 采用[电脑派生票与父会话双重核验](sales-v2-mobile-auth.md)。仅下列字面路径可用，均不接受 URL 参数。目录不接收请求体。调用使用 JSON 对象，最多 16384 字节，未声明字段一律拒绝。身份、租户、范围和观察时间由服务端确定。响应一律带 `Cache-Control: private, no-store` 和 `X-Content-Type-Options: nosniff`。
 
@@ -119,9 +119,28 @@ A 版顶部横卡只用于电脑客户档案，保留原到期提醒和“我的
 | `POST /sales/m-api/read-tools/sales.focusCustomers.v1` | 仅支持分组和团队选择，拒绝 `grades` 与 `stages` |
 | `POST /sales/m-api/read-tools/sales.workItems.v1` | 支持分组。可传 `categories`，必须是 `materialPending, scheduledPlans, cohortReview, ownershipAndIntake, complianceAndRisk` 的非空无重复子集。团队省略公司归属池 |
 
-支持分组的工具接受 `groupBy` 为 `none`（默认）或 `sales`。四项工具均可选单个 `teamId`，仅在团队模式开放时生效，限 1 至 64 位英文字母、数字、下划线或短横线。公司同批继承老板 4A 审批，团队同批继承主管历史批次审批。工作事项的同批分类未获相应审批时为 null 且 `coverage.cohort` 为 `disabled`。
+支持分组的工具接受 `groupBy` 为 `none`（默认）或 `sales`。四项工具均可选单个 `teamId`，限 1 至 64 位英文字母、数字、下划线或短横线。团队省略 `ownershipAndIntake`，显式请求该分类返回 403。
 
-调用返回 `schemaVersion, tool, metricVersion, asOf, timezone, status, scope, coverage, semantics, data`。范围只有 `level` 和不透明的 `scopeVersion`。北京时间 22 点切日，零模型调用，禁止原文和客户级输出。F1 仅提供接口和鉴权，四项计算均返回 `unavailable` 和空值，不能解读为业务零值。
+**范围与开关**　[总开关、显式员工名单和对应单工具开关](../sales-inbox/modules/read-tools/policy.mjs)须同时放行。公司范围限有销售资格及两项全公司看板权限的显式老板。团队范围还须 DSH\_SALES\_READ\_TOOL\_TEAM\_SCOPE 为字符串 `1`，主管只查获准团队。公司同批继承 `bossCohortEnabled`，团队同批继承 `teamCohortEnabled`。工作事项独立检查同批来源审批，不依赖独立同批工具的开关。来源未放行时，独立同批工具不可用，工作事项中请求的 `cohortReview` 为 null，`coverage.cohort` 为 `disabled`。
+
+**统一信封**　调用返回 `schemaVersion: 1`、`tool`、`metricVersion`、UTC 观察时刻 `asOf`、`timezone: Asia/Shanghai`、`status`、`scope`、`coverage`、`semantics` 和 `data`。`scope` 只含 `level`（`ALL` 或 `TEAM`）及不透明的 `scopeVersion`。`semantics` 含 `businessCutoff: 22:00`、`modelCalls: 0`、`noRawContent: true` 与 `caveats`。仅返回聚合，无客户标识、原文、预算或私评。未上传材料不能推断未联系。
+
+`status` 为 `ok`、`partial` 或 `unavailable`。`coverage` 逐来源标记这三态或 `disabled`（未启用或未授权）。只在有依据时返回 0，无法确定的数值为 null。部分覆盖可保留已观察到的分项，不能当作完整总量。
+
+| 工具 | coverage 来源 | data 核心字段与口径 |
+|---|---|---|
+| 经营汇总 | `acquisitions, communications, calls, deals` | `period.businessWindows` 给出各业务日左闭右开毫秒窗口。`flow` 含 `newCustomers, effectiveComm, phoneCalls, dealsConfirmed, paymentCount, deletedByCustomer, singleDeleteRate`。`currentStock` 含持有、七阶段分布、结案、`saPipeline, saOverdue`。`rollingWindows` 含 `uploadWeekDone, screenshotSuggested7d`。公司另有 `acquisitions`，团队该项为 null。`breakdown` 按销售或工作号分组，工作号仅用 `accountRef` 代称 |
+| 同批客资 | `intake, disposition` | 公司 `companyCohort` 含 `date, window, status`、四态和 `first, unknownFirst, restricted, closed, outOfPool, transferred, unassigned, actionable`。团队 `teamCohort.batches[]` 按日返回 `businessDate, window, status, observedAt, batchVersion`、原获客 `acquisitionAttribution`、现处理 `handlingAttribution` 及可选 `byTeam`。先全公司同户去重，再按两种归属统计 |
+| 重点客户 | `pipeline, screenshots, materials` | `totalPipeline, byGrade, byStage, signals, bySales`。仅活跃 S/A，阶段无法配平时 `byStage` 为 null。信号含 `screenshotSuggested7d, uploadedMaterialCount, overduePipelineCount, nonManualGradeCount, reviewDueOrDowngradedCount, textOnlyLimitCount` |
+| 工作事项 | `materials, callSlots, gradeBlockingLongAudio, plans, cohort, ownership, compliance, accountHealth` | 仅返回所选分类及对应覆盖。材料按元数据统计待核、高风险、识别中截图及多人录音、MD 主讲人待核数。`pendingCallSlots, gradeBlockingLongAudioReviews` 固定为 null，对应来源不可用。计划按户逾期优先，含 `overduePlans, dueTodayPlans`。同批含 `businessDate, status, actionableCount, waivedCount`。公司归属池含 `takeoverHeld, unclaimedHeld, conflictHeld, pendingAcquisitions`。风险含 `redlineOpen, p0RedlineOpen, riskyWecomAccounts`。可按销售返回 `bySales`，不分摊公司归属池 |
+
+**同批重算与降级**　`recomputedFromCurrentEvidence: true` 表示按观察时刻已有证据重算。覆盖完整时 `total = followed + timePending + attemptOnly + noEvidence`。缺检查点、超过 90 秒、回执不连续或窗口覆盖不足时，同批按可见事实降为部分或不可用，工作事项的同批来源非 `ok` 时两项计数均为 null。
+
+- `dispositionMode=off` 沿用原可核数，规则 `actionableRuleVersion=legacy-v1`，不返回处置数。
+- `shadow` 保留原可核数和原版本，另报 `waived, shadowActionable`。缺处置表时这两项为 null。
+- `apply` 优先于影子模式，规则为 `disposition-v1`，从可核名单排除有效处置，另报 `waived`。缺处置表时 `actionable, waived` 均为 null。两种启用模式缺表时 `coverage.disposition` 为 `unavailable`。
+
+**离线对账**　[核验脚本](../scripts/verify-sales-4b-tools.mjs)只读取独立 SQLite 副本和指定配置。用 `node scripts/verify-sales-4b-tools.mjs --db snapshot.sqlite --config core.json --json`，或以 `--tenant <tenantKey> --office-json <path>` 替代配置。多个合资格老板时指定 `--boss-id`。默认按副本消费状态更新时间观察，无状态时取运行时刻并降级。可用 `--at <ISO>` 指定观察时刻，`--disposition-mode off|shadow|apply` 默认 `apply`。`--allow-readonly-copy` 只豁免文件名标记。公司同批标记 `observationMode: offline_readonly_copy`。退出码 0 表示支持的核心来源对账通过，2 表示覆盖不足，1 表示拒绝或核验失败。离线模拟开关不改变运行配置。
 
 参数错误返回 400 `INVALID_ARGUMENT`，会话失效沿用原 401 或 403，越权或范围变化返回 403 `FORBIDDEN_SCOPE`，未放行或路径不存在返回 404，方法错误返回 405 `METHOD_NOT_ALLOWED`，超限返回 413 `BODY_TOO_LARGE`。授权或数据无法核验时返回脱敏 503。
 
