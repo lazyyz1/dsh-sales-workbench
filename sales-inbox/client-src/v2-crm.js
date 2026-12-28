@@ -622,13 +622,18 @@
       button(saving ? '存' : '保存', { type: 'submit', className: 'sales-button sales-primary', style: { height: '30px', padding: '0 10px' }, disabled: saving }),
       quietButton('取消', { disabled: saving, onClick: () => { setEditing(null); setNotice(null); } }));
 
-      return h('div', { className: 'sales-facts-wrap', 'aria-label': '客户画像' },
-        h('div', { className: 'sales-facts-head' },
+      return h('div', { className: compactMissing ? 'sales-facts-wrap v-facts-flat' : 'sales-facts-wrap', 'aria-label': '客户画像' },
+        !compactMissing && h('div', { className: 'sales-facts-head' },
           h('strong', { style: { fontSize: '13px', color: 'var(--heading)' } }, '客户画像'),
           h('div', { className: 'sales-facts-progress' },
             prog.organizeText && h('span', { className: 'sales-pill', 'data-tone': prog.complete ? 'green' : 'blue' }, prog.organizeText),
             prog.failedText && h('span', { className: 'sales-pill', 'data-tone': 'red' }, prog.failedText),
             prog.reviewText && h('span', { className: 'sales-pill', 'data-tone': 'orange' }, prog.reviewText))),
+
+        compactMissing && (prog.organizeText || prog.failedText || prog.reviewText) && h('div', { className: 'v-facts-meta' },
+          prog.organizeText && h('span', { className: 'v-facts-meta-tag', 'data-tone': prog.complete ? 'green' : 'blue' }, prog.organizeText),
+          prog.failedText && h('span', { className: 'v-facts-meta-tag', 'data-tone': 'red' }, prog.failedText),
+          prog.reviewText && h('span', { className: 'v-facts-meta-tag', 'data-tone': 'orange' }, prog.reviewText)),
 
         notice && h('div', { className: 'sales-actions', style: { flexWrap: 'wrap' } },
           caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error }),
@@ -674,6 +679,26 @@
                     ? h('p', { className: 'sales-facts-restricted' }, '仅负责人和老板可见')
                     : isEditing
                       ? renderEditForm(fv.key, fv.portraitKey, fv.label)
+                      : compactMissing
+                        ? h('div', { className: 'v-fact-entries' },
+                          ...visibleEntries.map(entry => h('div', { key: entry.id, className: 'v-fact-line', 'data-kind': entry.kind },
+                            h('div', { className: 'v-fact-main' },
+                              entry.kind === 'candidate' && h('span', { className: 'v-fact-dot orange', title: entry.badge }),
+                              entry.kind === 'withdrawn' && h('span', { className: 'v-fact-dot red', title: entry.badge }),
+                              h('span', { className: 'v-fact-val' }, entry.value || '—'),
+                              entry.mentions > 1 && h('small', { className: 'v-fact-count' }, '×' + entry.mentions)),
+                            h('div', { className: 'v-fact-links' },
+                              entry.item?.evidenceId && h(ProfileOriginal, { profile, item: entry.item }),
+                              entry.item && !entry.item.evidenceId && quietButton('依据', {
+                                'aria-label': '查看' + fv.label + '依据',
+                                onClick: () => setInspecting({ fieldView: fv, focusEntry: entry }),
+                              }),
+                              !readOnly && entry.kind === 'candidate' && !entry.item?.tentative && entry.item?.id && h(Fragment, null,
+                                quietButton('确认', { disabled: saving, onClick: () => void reviewCandidate(entry.item, 'accept') }),
+                                quietButton('不对', { disabled: saving, onClick: () => void reviewCandidate(entry.item, 'reject') }))))),
+                          fv.entries.length > shown && quietButton(
+                            isExpanded ? '收起' : '展开其余 ' + (fv.entries.length - shown) + ' 条',
+                            { 'aria-expanded': isExpanded, onClick: () => setExpandedFields(cur => ({ ...cur, [fv.key]: !cur[fv.key] })) }))
                       : h('div', { className: 'sales-facts-entries' },
                         ...visibleEntries.map(entry => h('div', { key: entry.id, className: 'sales-facts-entry', 'data-kind': entry.kind },
                           h('div', { className: 'sales-facts-entry-top' },
@@ -961,18 +986,34 @@
         catch { message = '请手动复制'; }
         if (current.current === shown) { shown.feedback = { id:draft.id, message }; redraw(); }
       }
-      return h('details', { ref:root, className:'private-review', open:true },
-        h('summary', null, '私人复盘 · 仅本人可见'),
-        h('p', { className:'fine' }, payload.disclaimer),
-        h('p', null, payload.summary),
-        ...(payload.observations || []).map((o,i) => h('p', { key:i }, o.backgroundOnly ? '背景待核 · ' : '· ', o.text)),
-        h('p', null, h('strong', null, '下一步关注 '), payload.nextFocus),
-        ...(status === 'ready' && payload.draftsEnabled ? payload.drafts || [] : []).slice(0,2).map(draft =>
-          h('div', { key:draft.id, className:'private-review-draft' },
-            h('p', null, draft.text),
-            reviewDraftCopyable(draft)
-              ? quietButton(shown.feedback?.id === draft.id ? shown.feedback.message : '复制话术', { onClick:() => copy(draft) })
-              : h('small', null, '含［待核价］，请先核对官方报价，不可一键复制'))));
+      const observations = Array.isArray(payload.observations) ? payload.observations : [];
+      const drafts = (status === 'ready' && payload.draftsEnabled ? payload.drafts || [] : []).slice(0, 2);
+      return h('details', { ref: root, className: 'private-review', open: true },
+        h('summary', null,
+          h('span', { className: 'pr-title' }, visIcon('sparkles', 14), '私人复盘'),
+          h('span', { className: 'pr-lock' }, '仅本人')),
+        h('div', { className: 'pr-body' },
+          payload.summary && h('p', { className: 'pr-summary' }, payload.summary),
+          payload.nextFocus && h('div', { className: 'pr-focus' },
+            h('span', { className: 'pr-focus-k' }, '下一步推进'),
+            h('p', { className: 'pr-focus-v' }, payload.nextFocus)),
+          drafts.length > 0 && h('div', { className: 'pr-drafts' },
+            h('div', { className: 'pr-section-k' }, '针对性跟进话术'),
+            ...drafts.map((draft, idx) => {
+              const copyable = reviewDraftCopyable(draft);
+              return h('div', { key: draft.id || idx, className: 'private-review-draft' + (copyable ? '' : ' is-guarded') },
+                h('p', null, draft.text),
+                h('div', { className: 'pr-draft-foot' },
+                  copyable
+                    ? h('button', { type: 'button', className: 'pr-copy-btn', onClick: () => copy(draft) },
+                      shown.feedback?.id === draft.id ? shown.feedback.message : '复制话术')
+                    : h('small', { className: 'pr-guard-tip' }, '含［待核价］，请先核对官方报价，不可一键复制')));
+            })),
+          observations.length > 0 && h('details', { className: 'pr-caveats' },
+            h('summary', null, '注意事项与核对要点（' + observations.length + '）'),
+            h('ul', { className: 'pr-caveat-list' },
+              ...observations.map((o, i) => h('li', { key: i }, o.backgroundOnly ? '背景待核 · ' : '', o.text)))),
+          payload.disclaimer && h('p', { className: 'fine pr-disclaimer' }, payload.disclaimer)));
     }
 
     // Two independent, fixed hook slots in VisualList. Neither flag grants the other read.
@@ -2586,39 +2627,29 @@
         contacting: '已有沟通材料入档，自动进入跟进中',
         new: '新进线，暂未上传沟通材料',
       };
-      const stageSourceLabel = card.stageSource === 'deal' ? '成交单确认'
+      const stageSourceLabel = card.stageSource === 'deal' ? '成交确认'
         : card.stageSource === 'manual' ? '人工纠偏'
         : card.stageSource === 'system' ? '系统同步'
-        : '入档自动更新';
-      const autoStageBasis = (card.stageBasis && String(card.stageBasis).trim()) || defaultStageBasis[card.stage] || '按最新已核实沟通材料自动研判';
+        : '自动研判';
+      const rawStageBasis = (card.stageBasis && String(card.stageBasis).trim()) || defaultStageBasis[card.stage] || '按最新已核实沟通材料判断';
+      const autoStageBasis = rawStageBasis.replace(/[，,]?\s*自动进入[^，。]+$/, '').trim() || rawStageBasis;
       const gradeCode = card.grade?.grade;
-      const gradeLabel = (crmGrades[gradeCode] || '待评估') + (card.grade?.decayed ? ' · 已降级' : '');
-      const gradeBasis = /^[SABC]$/.test(gradeCode || '') && card.grade?.reason ? card.grade.reason : '';
-      const autoJudgeCard = h('div', { className: 'v-auto-judge', 'aria-label': 'AI 自动研判状态' },
-        h('div', { className: 'v-auto-judge-head' },
-          h('span', { className: 'v-auto-badge' }, visIcon('sparkles', 12), stageSourceLabel),
-          card.disposition?.status === 'waived'
-            ? visPill('无需上传 · ' + (dispositionReasons[card.disposition.reasonCode] || '已确认'))
-            : card.contactRestricted
-              ? visPill('勿扰', 'red')
-              : card.uploadState === 'uploaded'
-                ? visPill('已上传', 'green')
-                : card.uploadState === 'unuploaded'
-                  ? visPill('未上传', 'orange')
-                  : null),
-        h('div', { className: 'v-auto-judge-grid' },
-          h('div', { className: 'v-auto-judge-cell' },
-            h('span', { className: 'v-auto-judge-k' }, '自动阶段'),
-            h('strong', { className: 'v-auto-judge-v' }, crmStages[card.stage] || card.stage || '新客户')),
-          h('div', { className: 'v-auto-judge-cell' },
-            h('span', { className: 'v-auto-judge-k' }, '意向评级'),
-            h('strong', { className: 'v-auto-judge-v' }, gradeLabel))),
-        h('p', { className: 'v-auto-judge-basis' }, autoStageBasis),
-        gradeBasis && h('p', { className: 'v-auto-judge-basis' }, '评级依据：', gradeBasis),
+      const gradeTone = ({ S: 'gold', A: 'red', B: 'blue' })[gradeCode] || '';
+      const gradeLabel = (/^[SABC]$/.test(gradeCode || '') ? gradeCode + ' 级' : '待评估') + (card.grade?.decayed ? ' · 已降级' : '');
+      const gradeMarks = crmGradeMarks(card.grade);
+      const autoJudgeStrip = h('section', { className: 'v-judge-strip', 'aria-label': 'AI 自动研判状态' },
+        h('div', { className: 'v-judge-top' },
+          h('div', { className: 'v-judge-main' },
+            visPill(crmStages[card.stage] || card.stage || '新客户', card.stage === 'won' ? 'green' : card.stage === 'appointed' ? 'gold' : 'blue'),
+            visPill(gradeLabel, gradeTone),
+            card.disposition?.status === 'waived' && visPill('无需上传 · ' + (dispositionReasons[card.disposition.reasonCode] || '已确认')),
+            card.contactRestricted && visPill('勿扰', 'red')),
+          h('span', { className: 'v-judge-src' }, stageSourceLabel)),
+        h('p', { className: 'v-judge-basis' }, autoStageBasis),
         gradeReviewHintButton,
-        card.terminalReason && h('div', { className: 'v-auto-judge-status' },
-          visPill('结案：' + (crmEndReasons[card.terminalReason] || crmLegacyEnd[card.terminalReason] || card.terminalReason))),
-        crmGradeMarks(card.grade).length > 0 && h('div', { className: 'v-auto-judge-status' }, ...crmGradeMarks(card.grade)));
+        (card.terminalReason || gradeMarks.length > 0) && h('div', { className: 'v-judge-tags' },
+          card.terminalReason && visPill('结案：' + (crmEndReasons[card.terminalReason] || crmLegacyEnd[card.terminalReason] || card.terminalReason)),
+          ...gradeMarks));
       const hasMeaningfulPlan = Boolean(
         plan.items.length > 0 ||
         plan.data?.items?.some(it => !['done', 'cancel'].includes(it.state)) ||
@@ -2682,14 +2713,12 @@
             setDrawer && visTool('x', '收起情报栏', () => setDrawer(typeof window !== 'undefined' && window.innerWidth <= 1160 ? '' : 'hideR'), 'plain'))),
         h('div', { className: 'scroll dos-scroll' },
           privateCard,
-          h('section', { className: 'dos-block' },
-            h('div', { className: 'dos-label' }, h('span', null, h('i', { className: 'dos-dot accent' }), 'AI 自动研判')),
-            autoJudgeCard),
+          autoJudgeStrip,
           centerFeed !== 'profile' && hasMeaningfulPlan && h('section', { className: 'dos-block' },
             h('div', { className: 'dos-label' }, h('span', null, h('i', { className: 'dos-dot accent' }), '跟进计划')),
             h(VisualTasks, { plan, onManage: openPlans, onEvidence: inspectPlanSource,
               onMaterial: item => openPopup({ title: '准备资料', material: item }) })),
-          centerFeed !== 'profile' && h('section', { className: 'dos-block' },
+          centerFeed !== 'profile' && h('section', { className: 'dos-block dos-facts-block' },
             h('div', { className: 'dos-label' }, h('span', null, h('i', { className: 'dos-dot ai' }), '关键客户事实')),
             renderProfileSection(false, true))));
       const modal = (title, contents) => popup?.recording

@@ -35,28 +35,79 @@
       .sales-visual .v-material-items span { font-size:12px; color:var(--blue); }
       .sales-visual .private-review {
         box-sizing: border-box; flex: none; width: 100%; max-width: 100%; min-width: 0; margin: 0;
-        display: block; color: var(--heading); font-size: 12.5px; line-height: 1.58; overflow-wrap: anywhere;
-        padding: 12px 14px; border-radius: var(--ui-r-card, 12px);
+        display: block; color: var(--heading); font-size: 12.5px; line-height: 1.55; overflow-wrap: anywhere;
+        padding: 12px 13px; border-radius: var(--ui-r-card, 12px);
         border: 1px solid var(--blue-stroke);
-        background: var(--surface);
-        background: color-mix(in srgb, var(--blue-soft) 52%, var(--bg));
+        background: var(--bg);
+        background: linear-gradient(180deg, color-mix(in srgb, var(--blue-soft) 52%, var(--bg)) 0%, var(--bg) 52%);
       }
-      .sales-visual .private-review summary {
-        cursor: pointer; font-weight: 600; font-size: 13px; line-height: 1.45;
-        color: var(--heading); list-style-position: inside; padding: 0;
+      .sales-visual .private-review > summary {
+        cursor: pointer; list-style: none; padding: 0;
+        display: flex; align-items: center; justify-content: space-between; gap: 8px;
+        font-weight: 650; font-size: 13px; line-height: 1.4; color: var(--heading);
       }
-      .sales-visual .private-review summary::marker { color: var(--focus); }
-      .sales-visual .private-review > .fine {
-        margin: 6px 0 0; font-size: 11.5px; line-height: 1.5; color: var(--muted);
+      .sales-visual .private-review > summary::-webkit-details-marker { display: none; }
+      .sales-visual .pr-title { display: inline-flex; align-items: center; gap: 6px; }
+      .sales-visual .pr-title svg { color: var(--focus); flex: none; }
+      .sales-visual .pr-lock {
+        font-size: 10.5px; font-weight: 500; color: var(--muted);
+        padding: 1px 6px; border-radius: 999px; background: var(--surface); border: 1px solid var(--line);
       }
-      .sales-visual .private-review p { margin: 7px 0 0; padding: 0; }
-      .sales-visual .private-review p strong { color: var(--heading); }
+      .sales-visual .pr-body { display: flex; flex-direction: column; gap: 9px; margin-top: 9px; }
+      .sales-visual .pr-summary {
+        margin: 0; font-size: 12.8px; font-weight: 500; line-height: 1.58; color: var(--heading);
+      }
+      .sales-visual .pr-focus {
+        display: flex; flex-direction: column; gap: 3px;
+        padding: 8px 10px; border-radius: 9px;
+        background: color-mix(in srgb, var(--blue-soft) 72%, var(--bg));
+        border-left: 3px solid var(--focus);
+      }
+      .sales-visual .pr-focus-k {
+        font-size: 10.5px; font-weight: 650; color: var(--focus); letter-spacing: .02em;
+      }
+      .sales-visual .pr-focus-v {
+        margin: 0; font-size: 12.5px; font-weight: 600; line-height: 1.5; color: var(--heading);
+      }
+      .sales-visual .pr-drafts { display: flex; flex-direction: column; gap: 7px; }
+      .sales-visual .pr-section-k {
+        font-size: 11px; font-weight: 600; color: var(--muted); letter-spacing: .01em;
+      }
       .sales-visual .private-review-draft {
-        margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--line);
-        display: flex; flex-direction: column; align-items: flex-start; gap: 6px;
+        margin: 0; padding: 9px 10px; border-radius: 9px;
+        border: 1px solid var(--line); background: var(--bg);
+        display: flex; flex-direction: column; gap: 7px;
       }
-      .sales-visual .private-review-draft p { margin: 0; }
-      .sales-visual .private-review-draft small { color: var(--muted); font-size: 11.5px; line-height: 1.45; }
+      .sales-visual .private-review-draft.is-guarded {
+        background: color-mix(in srgb, var(--orange-soft) 32%, var(--bg));
+        border-color: var(--orange-stroke);
+      }
+      .sales-visual .private-review-draft p { margin: 0; font-size: 12.5px; line-height: 1.55; color: var(--ink); }
+      .sales-visual .pr-draft-foot { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+      .sales-visual .pr-copy-btn {
+        min-height: 24px; padding: 2px 10px; border-radius: 7px;
+        font-size: 11.5px; font-weight: 600;
+        color: var(--focus); background: var(--blue-soft); border: 1px solid var(--blue-stroke);
+      }
+      .sales-visual .pr-copy-btn:hover { background: color-mix(in srgb, var(--focus) 16%, var(--bg)); }
+      .sales-visual .pr-guard-tip {
+        width: 100%; font-size: 11px; line-height: 1.4; color: var(--warn);
+      }
+      .sales-visual .pr-caveats {
+        border-top: 1px dashed var(--line); padding-top: 7px;
+      }
+      .sales-visual .pr-caveats > summary {
+        cursor: pointer; font-size: 11.5px; font-weight: 500; color: var(--muted);
+        list-style-position: inside; user-select: none; padding: 2px 0;
+      }
+      .sales-visual .pr-caveats > summary:hover { color: var(--heading); }
+      .sales-visual .pr-caveat-list {
+        margin: 6px 0 0; padding: 0 0 0 15px; display: flex; flex-direction: column; gap: 5px;
+        font-size: 11.8px; line-height: 1.5; color: var(--muted);
+      }
+      .sales-visual .pr-disclaimer {
+        margin: 0; font-size: 10.5px; line-height: 1.4; color: var(--subtle);
+      }
       .sales-visual .private-review[hidden] { display:none; }
       ${v10Ui ? `
 
@@ -1431,70 +1482,89 @@
         .sales-visual .composeFoot .ico, .sales-visual .box .composeFoot .ico { width: 28px; }
         .sales-visual .rowTime { font-size: 11px; }
       }
-      /* V10 Upload-First · AI 自动研判只读卡、精简快捷栏与低调补全入口 */
-      .sales-visual .v-auto-judge {
+      /* V10 Upload-First · 扁平单层研判条、极简关键事实行、精简快捷栏 */
+      .sales-visual .v-judge-strip {
         box-sizing: border-box;
-        display: flex; flex-direction: column; gap: 9px;
+        display: flex; flex-direction: column; gap: 6px;
         padding: 10px 12px;
-        border-radius: 10px;
+        border-radius: var(--ui-r-card, 12px);
         border: 1px solid var(--line);
-        background: var(--bg);
-        background: color-mix(in srgb, var(--blue-soft) 24%, var(--bg));
+        background: var(--surface);
       }
-      .sales-visual .v-auto-judge-head {
+      .sales-visual .v-judge-top {
         display: flex; align-items: center; justify-content: space-between;
-        gap: 6px; flex-wrap: wrap; min-width: 0;
+        gap: 6px; flex-wrap: wrap;
       }
-      .sales-visual .v-auto-judge-head small,
-      .sales-visual .v-auto-judge-head .minor {
-        font-size: 11px; line-height: 1.4; color: var(--muted); font-weight: 500;
-      }
-      .sales-visual .v-auto-badge {
-        display: inline-flex; align-items: center; gap: 4px;
-        font-size: 11px; font-weight: 600; line-height: 1.4;
-        color: var(--muted); letter-spacing: .01em;
-      }
-      .sales-visual .v-auto-badge svg { width: 12px; height: 12px; color: var(--focus); }
-      .sales-visual .v-auto-judge-grid {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 7px;
-      }
-      .sales-visual .v-auto-judge-cell {
-        display: flex; flex-direction: column; align-items: flex-start; gap: 3px;
-        min-width: 0; padding: 7px 9px;
-        border-radius: 8px;
-        border: 1px solid var(--line);
-        background: var(--bg);
-      }
-      .sales-visual .v-auto-judge-k,
-      .sales-visual .v-auto-judge-cell > small {
-        font-size: 11px; line-height: 1.35; color: var(--muted); font-weight: 500;
-      }
-      .sales-visual .v-auto-judge-v,
-      .sales-visual .v-auto-judge-cell > strong,
-      .sales-visual .v-auto-judge-cell > b {
+      .sales-visual .v-judge-main {
         display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap;
-        font-size: 13px; line-height: 1.35; font-weight: 600; color: var(--heading);
-        max-width: 100%; overflow-wrap: anywhere;
       }
-      .sales-visual .v-auto-judge-basis {
-        margin: 0;
-        padding: 2px 0 2px 9px;
-        border-left: 2px solid var(--blue-stroke);
-        font-size: 12px; line-height: 1.5; color: var(--muted);
-        overflow-wrap: anywhere;
+      .sales-visual .v-judge-main .pill {
+        font-weight: 600; font-size: 12px; padding: 2px 8px; border-radius: 6px;
       }
-      .sales-visual .v-auto-judge-basis svg {
-        width: 13px; height: 13px; vertical-align: -2px; margin-right: 4px; color: var(--subtle);
+      .sales-visual .v-judge-src {
+        font-size: 11px; font-weight: 500; color: var(--subtle); white-space: nowrap;
       }
-      .sales-visual .v-auto-judge-status {
-        display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
-        padding-top: 2px;
+      .sales-visual .v-judge-basis {
+        margin: 0; font-size: 12px; line-height: 1.48; color: var(--muted); overflow-wrap: anywhere;
       }
-      .sales-visual .v-auto-judge-status .pill {
-        border-radius: 999px; padding: 1px 8px; font-size: 11px; line-height: 17px;
+      .sales-visual .v-judge-tags {
+        display: flex; align-items: center; gap: 5px; flex-wrap: wrap;
       }
+      .sales-visual .dos-facts-block { gap: 6px; padding: 10px 12px; }
+      .sales-visual .v-facts-flat { gap: 6px; }
+      .sales-visual .v-facts-meta { display: flex; flex-wrap: wrap; gap: 5px; }
+      .sales-visual .v-facts-meta-tag {
+        font-size: 10.5px; font-weight: 500; color: var(--muted);
+        padding: 1px 6px; border-radius: 999px; background: var(--bg); border: 1px solid var(--line);
+      }
+      .sales-visual .v-facts-meta-tag[data-tone="green"] { color: var(--ok); border-color: var(--green-stroke); background: var(--green-soft); }
+      .sales-visual .v-facts-meta-tag[data-tone="orange"] { color: var(--warn); border-color: var(--orange-stroke); background: var(--orange-soft); }
+      .sales-visual .v-facts-meta-tag[data-tone="red"] { color: var(--err); border-color: var(--red-stroke); background: var(--red-soft); }
+      .sales-visual .v-facts-flat .sales-facts-groups { display: flex; flex-direction: column; gap: 8px; }
+      .sales-visual .v-facts-flat .sales-facts-group {
+        padding: 0; border: 0; background: transparent; gap: 2px;
+      }
+      .sales-visual .v-facts-flat .sales-facts-group-title {
+        margin: 0 0 2px; padding: 0; font-size: 11px; font-weight: 600; color: var(--subtle);
+      }
+      .sales-visual .v-facts-flat .sales-facts-fields { display: flex; flex-direction: column; gap: 0; }
+      .sales-visual .v-facts-flat .sales-facts-field {
+        padding: 6px 0; border: 0; border-top: 1px solid var(--line); border-radius: 0; background: transparent;
+        gap: 3px;
+      }
+      .sales-visual .v-facts-flat .sales-facts-field:first-child { border-top: 0; padding-top: 2px; }
+      .sales-visual .v-facts-flat .sales-facts-field-head {
+        display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      }
+      .sales-visual .v-facts-flat .sales-facts-field-label {
+        font-size: 11.5px; font-weight: 500; color: var(--muted);
+      }
+      .sales-visual .v-facts-flat .sales-facts-field-head button {
+        min-height: 20px; padding: 0 5px; font-size: 11px; color: var(--subtle); border: 0; background: transparent;
+      }
+      .sales-visual .v-facts-flat .sales-facts-field-head button:hover { color: var(--heading); background: var(--surface-hover); }
+      .sales-visual .v-fact-entries { display: flex; flex-direction: column; gap: 4px; }
+      .sales-visual .v-fact-line {
+        display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+      }
+      .sales-visual .v-fact-main {
+        display: inline-flex; align-items: center; gap: 5px; min-width: 0; flex: 1 1 auto;
+      }
+      .sales-visual .v-fact-val {
+        font-size: 13px; font-weight: 600; color: var(--heading); line-height: 1.45; overflow-wrap: anywhere;
+      }
+      .sales-visual .v-fact-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; }
+      .sales-visual .v-fact-dot.orange { background: var(--orange); }
+      .sales-visual .v-fact-dot.red { background: var(--red); }
+      .sales-visual .v-fact-count { font-size: 11px; color: var(--subtle); }
+      .sales-visual .v-fact-links {
+        display: inline-flex; align-items: center; gap: 4px; flex: none;
+      }
+      .sales-visual .v-fact-links button {
+        min-height: 20px; padding: 0 5px; font-size: 11px; font-weight: 500;
+        color: var(--muted); border: 0; background: transparent; border-radius: 4px;
+      }
+      .sales-visual .v-fact-links button:hover { color: var(--focus); background: var(--blue-soft); }
       .sales-visual .v-quick-compact {
         display: flex; align-items: center; justify-content: space-between;
         gap: 8px; padding: 2px 0 6px; flex-wrap: wrap;

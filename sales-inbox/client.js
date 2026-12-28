@@ -3989,28 +3989,79 @@ function screenshotDraftImages(item, localFiles) {
       .sales-visual .v-material-items span { font-size:12px; color:var(--blue); }
       .sales-visual .private-review {
         box-sizing: border-box; flex: none; width: 100%; max-width: 100%; min-width: 0; margin: 0;
-        display: block; color: var(--heading); font-size: 12.5px; line-height: 1.58; overflow-wrap: anywhere;
-        padding: 12px 14px; border-radius: var(--ui-r-card, 12px);
+        display: block; color: var(--heading); font-size: 12.5px; line-height: 1.55; overflow-wrap: anywhere;
+        padding: 12px 13px; border-radius: var(--ui-r-card, 12px);
         border: 1px solid var(--blue-stroke);
-        background: var(--surface);
-        background: color-mix(in srgb, var(--blue-soft) 52%, var(--bg));
+        background: var(--bg);
+        background: linear-gradient(180deg, color-mix(in srgb, var(--blue-soft) 52%, var(--bg)) 0%, var(--bg) 52%);
       }
-      .sales-visual .private-review summary {
-        cursor: pointer; font-weight: 600; font-size: 13px; line-height: 1.45;
-        color: var(--heading); list-style-position: inside; padding: 0;
+      .sales-visual .private-review > summary {
+        cursor: pointer; list-style: none; padding: 0;
+        display: flex; align-items: center; justify-content: space-between; gap: 8px;
+        font-weight: 650; font-size: 13px; line-height: 1.4; color: var(--heading);
       }
-      .sales-visual .private-review summary::marker { color: var(--focus); }
-      .sales-visual .private-review > .fine {
-        margin: 6px 0 0; font-size: 11.5px; line-height: 1.5; color: var(--muted);
+      .sales-visual .private-review > summary::-webkit-details-marker { display: none; }
+      .sales-visual .pr-title { display: inline-flex; align-items: center; gap: 6px; }
+      .sales-visual .pr-title svg { color: var(--focus); flex: none; }
+      .sales-visual .pr-lock {
+        font-size: 10.5px; font-weight: 500; color: var(--muted);
+        padding: 1px 6px; border-radius: 999px; background: var(--surface); border: 1px solid var(--line);
       }
-      .sales-visual .private-review p { margin: 7px 0 0; padding: 0; }
-      .sales-visual .private-review p strong { color: var(--heading); }
+      .sales-visual .pr-body { display: flex; flex-direction: column; gap: 9px; margin-top: 9px; }
+      .sales-visual .pr-summary {
+        margin: 0; font-size: 12.8px; font-weight: 500; line-height: 1.58; color: var(--heading);
+      }
+      .sales-visual .pr-focus {
+        display: flex; flex-direction: column; gap: 3px;
+        padding: 8px 10px; border-radius: 9px;
+        background: color-mix(in srgb, var(--blue-soft) 72%, var(--bg));
+        border-left: 3px solid var(--focus);
+      }
+      .sales-visual .pr-focus-k {
+        font-size: 10.5px; font-weight: 650; color: var(--focus); letter-spacing: .02em;
+      }
+      .sales-visual .pr-focus-v {
+        margin: 0; font-size: 12.5px; font-weight: 600; line-height: 1.5; color: var(--heading);
+      }
+      .sales-visual .pr-drafts { display: flex; flex-direction: column; gap: 7px; }
+      .sales-visual .pr-section-k {
+        font-size: 11px; font-weight: 600; color: var(--muted); letter-spacing: .01em;
+      }
       .sales-visual .private-review-draft {
-        margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--line);
-        display: flex; flex-direction: column; align-items: flex-start; gap: 6px;
+        margin: 0; padding: 9px 10px; border-radius: 9px;
+        border: 1px solid var(--line); background: var(--bg);
+        display: flex; flex-direction: column; gap: 7px;
       }
-      .sales-visual .private-review-draft p { margin: 0; }
-      .sales-visual .private-review-draft small { color: var(--muted); font-size: 11.5px; line-height: 1.45; }
+      .sales-visual .private-review-draft.is-guarded {
+        background: color-mix(in srgb, var(--orange-soft) 32%, var(--bg));
+        border-color: var(--orange-stroke);
+      }
+      .sales-visual .private-review-draft p { margin: 0; font-size: 12.5px; line-height: 1.55; color: var(--ink); }
+      .sales-visual .pr-draft-foot { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+      .sales-visual .pr-copy-btn {
+        min-height: 24px; padding: 2px 10px; border-radius: 7px;
+        font-size: 11.5px; font-weight: 600;
+        color: var(--focus); background: var(--blue-soft); border: 1px solid var(--blue-stroke);
+      }
+      .sales-visual .pr-copy-btn:hover { background: color-mix(in srgb, var(--focus) 16%, var(--bg)); }
+      .sales-visual .pr-guard-tip {
+        width: 100%; font-size: 11px; line-height: 1.4; color: var(--warn);
+      }
+      .sales-visual .pr-caveats {
+        border-top: 1px dashed var(--line); padding-top: 7px;
+      }
+      .sales-visual .pr-caveats > summary {
+        cursor: pointer; font-size: 11.5px; font-weight: 500; color: var(--muted);
+        list-style-position: inside; user-select: none; padding: 2px 0;
+      }
+      .sales-visual .pr-caveats > summary:hover { color: var(--heading); }
+      .sales-visual .pr-caveat-list {
+        margin: 6px 0 0; padding: 0 0 0 15px; display: flex; flex-direction: column; gap: 5px;
+        font-size: 11.8px; line-height: 1.5; color: var(--muted);
+      }
+      .sales-visual .pr-disclaimer {
+        margin: 0; font-size: 10.5px; line-height: 1.4; color: var(--subtle);
+      }
       .sales-visual .private-review[hidden] { display:none; }
       ${v10Ui ? `
 
@@ -5385,70 +5436,89 @@ function screenshotDraftImages(item, localFiles) {
         .sales-visual .composeFoot .ico, .sales-visual .box .composeFoot .ico { width: 28px; }
         .sales-visual .rowTime { font-size: 11px; }
       }
-      /* V10 Upload-First · AI 自动研判只读卡、精简快捷栏与低调补全入口 */
-      .sales-visual .v-auto-judge {
+      /* V10 Upload-First · 扁平单层研判条、极简关键事实行、精简快捷栏 */
+      .sales-visual .v-judge-strip {
         box-sizing: border-box;
-        display: flex; flex-direction: column; gap: 9px;
+        display: flex; flex-direction: column; gap: 6px;
         padding: 10px 12px;
-        border-radius: 10px;
+        border-radius: var(--ui-r-card, 12px);
         border: 1px solid var(--line);
-        background: var(--bg);
-        background: color-mix(in srgb, var(--blue-soft) 24%, var(--bg));
+        background: var(--surface);
       }
-      .sales-visual .v-auto-judge-head {
+      .sales-visual .v-judge-top {
         display: flex; align-items: center; justify-content: space-between;
-        gap: 6px; flex-wrap: wrap; min-width: 0;
+        gap: 6px; flex-wrap: wrap;
       }
-      .sales-visual .v-auto-judge-head small,
-      .sales-visual .v-auto-judge-head .minor {
-        font-size: 11px; line-height: 1.4; color: var(--muted); font-weight: 500;
-      }
-      .sales-visual .v-auto-badge {
-        display: inline-flex; align-items: center; gap: 4px;
-        font-size: 11px; font-weight: 600; line-height: 1.4;
-        color: var(--muted); letter-spacing: .01em;
-      }
-      .sales-visual .v-auto-badge svg { width: 12px; height: 12px; color: var(--focus); }
-      .sales-visual .v-auto-judge-grid {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 7px;
-      }
-      .sales-visual .v-auto-judge-cell {
-        display: flex; flex-direction: column; align-items: flex-start; gap: 3px;
-        min-width: 0; padding: 7px 9px;
-        border-radius: 8px;
-        border: 1px solid var(--line);
-        background: var(--bg);
-      }
-      .sales-visual .v-auto-judge-k,
-      .sales-visual .v-auto-judge-cell > small {
-        font-size: 11px; line-height: 1.35; color: var(--muted); font-weight: 500;
-      }
-      .sales-visual .v-auto-judge-v,
-      .sales-visual .v-auto-judge-cell > strong,
-      .sales-visual .v-auto-judge-cell > b {
+      .sales-visual .v-judge-main {
         display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap;
-        font-size: 13px; line-height: 1.35; font-weight: 600; color: var(--heading);
-        max-width: 100%; overflow-wrap: anywhere;
       }
-      .sales-visual .v-auto-judge-basis {
-        margin: 0;
-        padding: 2px 0 2px 9px;
-        border-left: 2px solid var(--blue-stroke);
-        font-size: 12px; line-height: 1.5; color: var(--muted);
-        overflow-wrap: anywhere;
+      .sales-visual .v-judge-main .pill {
+        font-weight: 600; font-size: 12px; padding: 2px 8px; border-radius: 6px;
       }
-      .sales-visual .v-auto-judge-basis svg {
-        width: 13px; height: 13px; vertical-align: -2px; margin-right: 4px; color: var(--subtle);
+      .sales-visual .v-judge-src {
+        font-size: 11px; font-weight: 500; color: var(--subtle); white-space: nowrap;
       }
-      .sales-visual .v-auto-judge-status {
-        display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
-        padding-top: 2px;
+      .sales-visual .v-judge-basis {
+        margin: 0; font-size: 12px; line-height: 1.48; color: var(--muted); overflow-wrap: anywhere;
       }
-      .sales-visual .v-auto-judge-status .pill {
-        border-radius: 999px; padding: 1px 8px; font-size: 11px; line-height: 17px;
+      .sales-visual .v-judge-tags {
+        display: flex; align-items: center; gap: 5px; flex-wrap: wrap;
       }
+      .sales-visual .dos-facts-block { gap: 6px; padding: 10px 12px; }
+      .sales-visual .v-facts-flat { gap: 6px; }
+      .sales-visual .v-facts-meta { display: flex; flex-wrap: wrap; gap: 5px; }
+      .sales-visual .v-facts-meta-tag {
+        font-size: 10.5px; font-weight: 500; color: var(--muted);
+        padding: 1px 6px; border-radius: 999px; background: var(--bg); border: 1px solid var(--line);
+      }
+      .sales-visual .v-facts-meta-tag[data-tone="green"] { color: var(--ok); border-color: var(--green-stroke); background: var(--green-soft); }
+      .sales-visual .v-facts-meta-tag[data-tone="orange"] { color: var(--warn); border-color: var(--orange-stroke); background: var(--orange-soft); }
+      .sales-visual .v-facts-meta-tag[data-tone="red"] { color: var(--err); border-color: var(--red-stroke); background: var(--red-soft); }
+      .sales-visual .v-facts-flat .sales-facts-groups { display: flex; flex-direction: column; gap: 8px; }
+      .sales-visual .v-facts-flat .sales-facts-group {
+        padding: 0; border: 0; background: transparent; gap: 2px;
+      }
+      .sales-visual .v-facts-flat .sales-facts-group-title {
+        margin: 0 0 2px; padding: 0; font-size: 11px; font-weight: 600; color: var(--subtle);
+      }
+      .sales-visual .v-facts-flat .sales-facts-fields { display: flex; flex-direction: column; gap: 0; }
+      .sales-visual .v-facts-flat .sales-facts-field {
+        padding: 6px 0; border: 0; border-top: 1px solid var(--line); border-radius: 0; background: transparent;
+        gap: 3px;
+      }
+      .sales-visual .v-facts-flat .sales-facts-field:first-child { border-top: 0; padding-top: 2px; }
+      .sales-visual .v-facts-flat .sales-facts-field-head {
+        display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      }
+      .sales-visual .v-facts-flat .sales-facts-field-label {
+        font-size: 11.5px; font-weight: 500; color: var(--muted);
+      }
+      .sales-visual .v-facts-flat .sales-facts-field-head button {
+        min-height: 20px; padding: 0 5px; font-size: 11px; color: var(--subtle); border: 0; background: transparent;
+      }
+      .sales-visual .v-facts-flat .sales-facts-field-head button:hover { color: var(--heading); background: var(--surface-hover); }
+      .sales-visual .v-fact-entries { display: flex; flex-direction: column; gap: 4px; }
+      .sales-visual .v-fact-line {
+        display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+      }
+      .sales-visual .v-fact-main {
+        display: inline-flex; align-items: center; gap: 5px; min-width: 0; flex: 1 1 auto;
+      }
+      .sales-visual .v-fact-val {
+        font-size: 13px; font-weight: 600; color: var(--heading); line-height: 1.45; overflow-wrap: anywhere;
+      }
+      .sales-visual .v-fact-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; }
+      .sales-visual .v-fact-dot.orange { background: var(--orange); }
+      .sales-visual .v-fact-dot.red { background: var(--red); }
+      .sales-visual .v-fact-count { font-size: 11px; color: var(--subtle); }
+      .sales-visual .v-fact-links {
+        display: inline-flex; align-items: center; gap: 4px; flex: none;
+      }
+      .sales-visual .v-fact-links button {
+        min-height: 20px; padding: 0 5px; font-size: 11px; font-weight: 500;
+        color: var(--muted); border: 0; background: transparent; border-radius: 4px;
+      }
+      .sales-visual .v-fact-links button:hover { color: var(--focus); background: var(--blue-soft); }
       .sales-visual .v-quick-compact {
         display: flex; align-items: center; justify-content: space-between;
         gap: 8px; padding: 2px 0 6px; flex-wrap: wrap;
@@ -13533,13 +13603,18 @@ function screenshotDraftImages(item, localFiles) {
       button(saving ? '存' : '保存', { type: 'submit', className: 'sales-button sales-primary', style: { height: '30px', padding: '0 10px' }, disabled: saving }),
       quietButton('取消', { disabled: saving, onClick: () => { setEditing(null); setNotice(null); } }));
 
-      return h('div', { className: 'sales-facts-wrap', 'aria-label': '客户画像' },
-        h('div', { className: 'sales-facts-head' },
+      return h('div', { className: compactMissing ? 'sales-facts-wrap v-facts-flat' : 'sales-facts-wrap', 'aria-label': '客户画像' },
+        !compactMissing && h('div', { className: 'sales-facts-head' },
           h('strong', { style: { fontSize: '13px', color: 'var(--heading)' } }, '客户画像'),
           h('div', { className: 'sales-facts-progress' },
             prog.organizeText && h('span', { className: 'sales-pill', 'data-tone': prog.complete ? 'green' : 'blue' }, prog.organizeText),
             prog.failedText && h('span', { className: 'sales-pill', 'data-tone': 'red' }, prog.failedText),
             prog.reviewText && h('span', { className: 'sales-pill', 'data-tone': 'orange' }, prog.reviewText))),
+
+        compactMissing && (prog.organizeText || prog.failedText || prog.reviewText) && h('div', { className: 'v-facts-meta' },
+          prog.organizeText && h('span', { className: 'v-facts-meta-tag', 'data-tone': prog.complete ? 'green' : 'blue' }, prog.organizeText),
+          prog.failedText && h('span', { className: 'v-facts-meta-tag', 'data-tone': 'red' }, prog.failedText),
+          prog.reviewText && h('span', { className: 'v-facts-meta-tag', 'data-tone': 'orange' }, prog.reviewText)),
 
         notice && h('div', { className: 'sales-actions', style: { flexWrap: 'wrap' } },
           caption(notice.text, { role: notice.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': notice.error }),
@@ -13585,6 +13660,26 @@ function screenshotDraftImages(item, localFiles) {
                     ? h('p', { className: 'sales-facts-restricted' }, '仅负责人和老板可见')
                     : isEditing
                       ? renderEditForm(fv.key, fv.portraitKey, fv.label)
+                      : compactMissing
+                        ? h('div', { className: 'v-fact-entries' },
+                          ...visibleEntries.map(entry => h('div', { key: entry.id, className: 'v-fact-line', 'data-kind': entry.kind },
+                            h('div', { className: 'v-fact-main' },
+                              entry.kind === 'candidate' && h('span', { className: 'v-fact-dot orange', title: entry.badge }),
+                              entry.kind === 'withdrawn' && h('span', { className: 'v-fact-dot red', title: entry.badge }),
+                              h('span', { className: 'v-fact-val' }, entry.value || '—'),
+                              entry.mentions > 1 && h('small', { className: 'v-fact-count' }, '×' + entry.mentions)),
+                            h('div', { className: 'v-fact-links' },
+                              entry.item?.evidenceId && h(ProfileOriginal, { profile, item: entry.item }),
+                              entry.item && !entry.item.evidenceId && quietButton('依据', {
+                                'aria-label': '查看' + fv.label + '依据',
+                                onClick: () => setInspecting({ fieldView: fv, focusEntry: entry }),
+                              }),
+                              !readOnly && entry.kind === 'candidate' && !entry.item?.tentative && entry.item?.id && h(Fragment, null,
+                                quietButton('确认', { disabled: saving, onClick: () => void reviewCandidate(entry.item, 'accept') }),
+                                quietButton('不对', { disabled: saving, onClick: () => void reviewCandidate(entry.item, 'reject') }))))),
+                          fv.entries.length > shown && quietButton(
+                            isExpanded ? '收起' : '展开其余 ' + (fv.entries.length - shown) + ' 条',
+                            { 'aria-expanded': isExpanded, onClick: () => setExpandedFields(cur => ({ ...cur, [fv.key]: !cur[fv.key] })) }))
                       : h('div', { className: 'sales-facts-entries' },
                         ...visibleEntries.map(entry => h('div', { key: entry.id, className: 'sales-facts-entry', 'data-kind': entry.kind },
                           h('div', { className: 'sales-facts-entry-top' },
@@ -13872,18 +13967,34 @@ function screenshotDraftImages(item, localFiles) {
         catch { message = '请手动复制'; }
         if (current.current === shown) { shown.feedback = { id:draft.id, message }; redraw(); }
       }
-      return h('details', { ref:root, className:'private-review', open:true },
-        h('summary', null, '私人复盘 · 仅本人可见'),
-        h('p', { className:'fine' }, payload.disclaimer),
-        h('p', null, payload.summary),
-        ...(payload.observations || []).map((o,i) => h('p', { key:i }, o.backgroundOnly ? '背景待核 · ' : '· ', o.text)),
-        h('p', null, h('strong', null, '下一步关注 '), payload.nextFocus),
-        ...(status === 'ready' && payload.draftsEnabled ? payload.drafts || [] : []).slice(0,2).map(draft =>
-          h('div', { key:draft.id, className:'private-review-draft' },
-            h('p', null, draft.text),
-            reviewDraftCopyable(draft)
-              ? quietButton(shown.feedback?.id === draft.id ? shown.feedback.message : '复制话术', { onClick:() => copy(draft) })
-              : h('small', null, '含［待核价］，请先核对官方报价，不可一键复制'))));
+      const observations = Array.isArray(payload.observations) ? payload.observations : [];
+      const drafts = (status === 'ready' && payload.draftsEnabled ? payload.drafts || [] : []).slice(0, 2);
+      return h('details', { ref: root, className: 'private-review', open: true },
+        h('summary', null,
+          h('span', { className: 'pr-title' }, visIcon('sparkles', 14), '私人复盘'),
+          h('span', { className: 'pr-lock' }, '仅本人')),
+        h('div', { className: 'pr-body' },
+          payload.summary && h('p', { className: 'pr-summary' }, payload.summary),
+          payload.nextFocus && h('div', { className: 'pr-focus' },
+            h('span', { className: 'pr-focus-k' }, '下一步推进'),
+            h('p', { className: 'pr-focus-v' }, payload.nextFocus)),
+          drafts.length > 0 && h('div', { className: 'pr-drafts' },
+            h('div', { className: 'pr-section-k' }, '针对性跟进话术'),
+            ...drafts.map((draft, idx) => {
+              const copyable = reviewDraftCopyable(draft);
+              return h('div', { key: draft.id || idx, className: 'private-review-draft' + (copyable ? '' : ' is-guarded') },
+                h('p', null, draft.text),
+                h('div', { className: 'pr-draft-foot' },
+                  copyable
+                    ? h('button', { type: 'button', className: 'pr-copy-btn', onClick: () => copy(draft) },
+                      shown.feedback?.id === draft.id ? shown.feedback.message : '复制话术')
+                    : h('small', { className: 'pr-guard-tip' }, '含［待核价］，请先核对官方报价，不可一键复制')));
+            })),
+          observations.length > 0 && h('details', { className: 'pr-caveats' },
+            h('summary', null, '注意事项与核对要点（' + observations.length + '）'),
+            h('ul', { className: 'pr-caveat-list' },
+              ...observations.map((o, i) => h('li', { key: i }, o.backgroundOnly ? '背景待核 · ' : '', o.text)))),
+          payload.disclaimer && h('p', { className: 'fine pr-disclaimer' }, payload.disclaimer)));
     }
 
     // Two independent, fixed hook slots in VisualList. Neither flag grants the other read.
@@ -15497,39 +15608,29 @@ function screenshotDraftImages(item, localFiles) {
         contacting: '已有沟通材料入档，自动进入跟进中',
         new: '新进线，暂未上传沟通材料',
       };
-      const stageSourceLabel = card.stageSource === 'deal' ? '成交单确认'
+      const stageSourceLabel = card.stageSource === 'deal' ? '成交确认'
         : card.stageSource === 'manual' ? '人工纠偏'
         : card.stageSource === 'system' ? '系统同步'
-        : '入档自动更新';
-      const autoStageBasis = (card.stageBasis && String(card.stageBasis).trim()) || defaultStageBasis[card.stage] || '按最新已核实沟通材料自动研判';
+        : '自动研判';
+      const rawStageBasis = (card.stageBasis && String(card.stageBasis).trim()) || defaultStageBasis[card.stage] || '按最新已核实沟通材料判断';
+      const autoStageBasis = rawStageBasis.replace(/[，,]?\s*自动进入[^，。]+$/, '').trim() || rawStageBasis;
       const gradeCode = card.grade?.grade;
-      const gradeLabel = (crmGrades[gradeCode] || '待评估') + (card.grade?.decayed ? ' · 已降级' : '');
-      const gradeBasis = /^[SABC]$/.test(gradeCode || '') && card.grade?.reason ? card.grade.reason : '';
-      const autoJudgeCard = h('div', { className: 'v-auto-judge', 'aria-label': 'AI 自动研判状态' },
-        h('div', { className: 'v-auto-judge-head' },
-          h('span', { className: 'v-auto-badge' }, visIcon('sparkles', 12), stageSourceLabel),
-          card.disposition?.status === 'waived'
-            ? visPill('无需上传 · ' + (dispositionReasons[card.disposition.reasonCode] || '已确认'))
-            : card.contactRestricted
-              ? visPill('勿扰', 'red')
-              : card.uploadState === 'uploaded'
-                ? visPill('已上传', 'green')
-                : card.uploadState === 'unuploaded'
-                  ? visPill('未上传', 'orange')
-                  : null),
-        h('div', { className: 'v-auto-judge-grid' },
-          h('div', { className: 'v-auto-judge-cell' },
-            h('span', { className: 'v-auto-judge-k' }, '自动阶段'),
-            h('strong', { className: 'v-auto-judge-v' }, crmStages[card.stage] || card.stage || '新客户')),
-          h('div', { className: 'v-auto-judge-cell' },
-            h('span', { className: 'v-auto-judge-k' }, '意向评级'),
-            h('strong', { className: 'v-auto-judge-v' }, gradeLabel))),
-        h('p', { className: 'v-auto-judge-basis' }, autoStageBasis),
-        gradeBasis && h('p', { className: 'v-auto-judge-basis' }, '评级依据：', gradeBasis),
+      const gradeTone = ({ S: 'gold', A: 'red', B: 'blue' })[gradeCode] || '';
+      const gradeLabel = (/^[SABC]$/.test(gradeCode || '') ? gradeCode + ' 级' : '待评估') + (card.grade?.decayed ? ' · 已降级' : '');
+      const gradeMarks = crmGradeMarks(card.grade);
+      const autoJudgeStrip = h('section', { className: 'v-judge-strip', 'aria-label': 'AI 自动研判状态' },
+        h('div', { className: 'v-judge-top' },
+          h('div', { className: 'v-judge-main' },
+            visPill(crmStages[card.stage] || card.stage || '新客户', card.stage === 'won' ? 'green' : card.stage === 'appointed' ? 'gold' : 'blue'),
+            visPill(gradeLabel, gradeTone),
+            card.disposition?.status === 'waived' && visPill('无需上传 · ' + (dispositionReasons[card.disposition.reasonCode] || '已确认')),
+            card.contactRestricted && visPill('勿扰', 'red')),
+          h('span', { className: 'v-judge-src' }, stageSourceLabel)),
+        h('p', { className: 'v-judge-basis' }, autoStageBasis),
         gradeReviewHintButton,
-        card.terminalReason && h('div', { className: 'v-auto-judge-status' },
-          visPill('结案：' + (crmEndReasons[card.terminalReason] || crmLegacyEnd[card.terminalReason] || card.terminalReason))),
-        crmGradeMarks(card.grade).length > 0 && h('div', { className: 'v-auto-judge-status' }, ...crmGradeMarks(card.grade)));
+        (card.terminalReason || gradeMarks.length > 0) && h('div', { className: 'v-judge-tags' },
+          card.terminalReason && visPill('结案：' + (crmEndReasons[card.terminalReason] || crmLegacyEnd[card.terminalReason] || card.terminalReason)),
+          ...gradeMarks));
       const hasMeaningfulPlan = Boolean(
         plan.items.length > 0 ||
         plan.data?.items?.some(it => !['done', 'cancel'].includes(it.state)) ||
@@ -15593,14 +15694,12 @@ function screenshotDraftImages(item, localFiles) {
             setDrawer && visTool('x', '收起情报栏', () => setDrawer(typeof window !== 'undefined' && window.innerWidth <= 1160 ? '' : 'hideR'), 'plain'))),
         h('div', { className: 'scroll dos-scroll' },
           privateCard,
-          h('section', { className: 'dos-block' },
-            h('div', { className: 'dos-label' }, h('span', null, h('i', { className: 'dos-dot accent' }), 'AI 自动研判')),
-            autoJudgeCard),
+          autoJudgeStrip,
           centerFeed !== 'profile' && hasMeaningfulPlan && h('section', { className: 'dos-block' },
             h('div', { className: 'dos-label' }, h('span', null, h('i', { className: 'dos-dot accent' }), '跟进计划')),
             h(VisualTasks, { plan, onManage: openPlans, onEvidence: inspectPlanSource,
               onMaterial: item => openPopup({ title: '准备资料', material: item }) })),
-          centerFeed !== 'profile' && h('section', { className: 'dos-block' },
+          centerFeed !== 'profile' && h('section', { className: 'dos-block dos-facts-block' },
             h('div', { className: 'dos-label' }, h('span', null, h('i', { className: 'dos-dot ai' }), '关键客户事实')),
             renderProfileSection(false, true))));
       const modal = (title, contents) => popup?.recording
