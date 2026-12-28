@@ -6,15 +6,17 @@
 
 沿用 `POST /sales/team-api/pc-mobile-session`。仅当签发电脑销售会话且员工命中[本人查询开关及名单](sales-v4-accounts.md)时，响应附带可选字段 `cohortReviewFor`，值为本次登录的工作台员工编号。老板会话、关闭和未放行时省略。提示仅用于控制渲染和发起查询，不能作为授权。未返回或与当前页面身份不一致时隐藏卡片，不请求名单。续票再次核对，当前登录与父会话不一致时不得重用旧名单。不会向查询传入员工编号。
 
+以下五项开关在代码中默认关闭，线上已随 `0b13a4b` 启用。服务端仍按各项权限分别签发提示。
+
 独立的[电脑端材料核对](sales-sop-rules.md)开启时，同一接口仅对 `sales_pc`、`sales_wecom` 附加 `materialReviewUi: true`。关闭或签发老板会话时省略。客户端按最新票据刷新提示，登出、撤权或重置时清除。该字段不授予读写权限。
 
-同一签发接口仅在[多份 MD 顺序核对](sales-sop-rules.md)开启时给 `sales_pc`、`sales_wecom` 附加 `mdBatch: true`。默认关闭，关闭或老板会话省略该字段。此提示独立于 `cohortReviewFor` 和 `materialReviewUi`，不授予权限。续票以新值为准，登出、撤权或重置会话时清除并中止本批。每份文档仍独立走[发言人核对](sales-v2-mobile-api.md)的预览与人工确认。
+同一签发接口仅在[多份 MD 顺序核对](sales-sop-rules.md)开启时给 `sales_pc`、`sales_wecom` 附加 `mdBatch: true`。关闭或老板会话省略该字段。此提示独立于 `cohortReviewFor` 和 `materialReviewUi`，不授予权限。续票以新值为准，登出、撤权或重置会话时清除并中止本批。每份文档仍独立走[发言人核对](sales-v2-mobile-api.md)的预览与人工确认。
 
-同一签发接口仅对获准使用[今日材料待核](sales-sop-rules.md)的电脑销售会话（`sales_pc` 或已绑定的 `sales_wecom`）附带 `materialFocus: true`。默认关闭，未放行或老板会话省略。该提示独立于 `cohortReviewFor`、`materialReviewUi` 和 `mdBatch`，仅控制入口和查询。服务端逐次复验。切换账号、登出、撤权或重置时清空旧名单，续票以新提示为准。
+同一签发接口仅对获准使用[今日材料待核](sales-sop-rules.md)的电脑销售会话（`sales_pc` 或已绑定的 `sales_wecom`）附带 `materialFocus: true`。未放行或老板会话省略。该提示独立于 `cohortReviewFor`、`materialReviewUi` 和 `mdBatch`，仅控制入口和查询。服务端逐次复验。切换账号、登出、撤权或重置时清空旧名单，续票以新提示为准。
 
-`issuePcSession` 仅对获准使用[私人复盘](sales-sop-rules.md)的 `sales_pc` 或已绑定的电脑 `sales_wecom` 附带 `privateReview: true`。默认关闭，老板或未放行会话省略。提示独立于上述四项，仅允许客户端尝试查询本人可写客户。服务端仍核对父会话、派生票和当前主责。切换客户、只读、撤权、换号、登出、续票关闭和离页时清空私评并中止请求，不缓存正文。
+`issuePcSession` 仅对获准使用[私人复盘](sales-sop-rules.md)的 `sales_pc` 或已绑定的电脑 `sales_wecom` 附带 `privateReview: true`。老板或未放行会话省略。提示独立于上述四项，仅允许客户端尝试查询本人可写客户。服务端仍核对父会话、派生票和当前主责。切换客户、只读、撤权、换号、登出、续票关闭和离页时清空私评并中止请求，不缓存正文。
 
-同一 `issuePcSession` 仅为获准使用[隔夜重点复盘](sales-sop-rules.md)的电脑销售派生票（`sales_pc` 或有效绑定的 `sales_wecom`）附带可选提示 `overnightCard: true`。默认关闭，老板及未放行会话省略。该提示独立于私人复盘等其他提示，只控制入口及查询。读前和返回前复验父会话、本人、租户及销售读写资格。切号、失权、重置、登出、离页或续票关闭即丢弃旧结果和在途响应。
+同一 `issuePcSession` 仅为获准使用[隔夜重点复盘](sales-sop-rules.md)的电脑销售派生票（`sales_pc` 或有效绑定的 `sales_wecom`）附带可选提示 `overnightCard: true`。老板及未放行会话省略。该提示独立于私人复盘等其他提示，只控制入口及查询。读前和返回前复验父会话、本人、租户及销售读写资格。切号、失权、重置、登出、离页或续票关闭即丢弃旧结果和在途响应。
 
 ## 手机 HTTP 契约
 
@@ -103,7 +105,9 @@
 
 后续路由根据 `session.sessionKind` 限定入口，再用 `canReadOwner(actor, ownerId)` 或 `canWriteOwner(actor, ownerId)` 核对目标。Actor 由现有 `actorContext` 创建，含员工、租户、角色、权限、数据范围、团队和 `assertCurrent()`。异步操作恢复后可再次调用 `actor.assertCurrent()`，使用 `withBrowserWrite` 时存储层在写事务内自动调用它。看板入口按 PC 看板的岗位映射计算 actor。
 
-## 4B 电脑管理只读工具（F1 本地候选，默认关闭）
+## 4B 电脑管理只读工具（F1 已部署并对指定名单启用）
+
+据[线上现状](CURRENT-STATUS.md)，4B 四项只读工具随 `3dc45be` 部署，代码默认关闭。`9a15d54` 已对名单内 4 位显式老板启用公司范围查询。团队范围（`TEAM`）已部署，默认关闭，线上仍未启用。
 
 仅适用于[五条查询路径](sales-v2-mobile-api.md)。办公网关灰度预检、独立销售代理、电脑父会话检查和 Core 均只读核验同一个 `sales_workbench` Cookie，不续期。重复 Cookie 拒绝。原登录入口和其他业务请求仍按原规则续期。
 
