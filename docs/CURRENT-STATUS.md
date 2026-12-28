@@ -1,13 +1,13 @@
 # 线上现状
 
 > 开发、排查或上线前先读这份。线上状态以这里记录的部署为准。每次部署或切换开关后都要更新。
-> 2026-12-25 19:06 复核。主工作台运行 `4715280`，独立进线运行 `92f417f`。两套程序独立发布，夜间备份使用单独的服务覆盖配置。
+> 2026-12-28 11:08 复核。主工作台运行 `0b13a4b`，独立进线运行 `92f417f`。两套程序独立发布，夜间备份使用单独的服务覆盖配置。
 
 ## 一、线上版本与服务
 
 | 服务 | 目录 / 单元 | 线上版本 | 说明 |
 |---|---|---|---|
-| 主工作台（电脑、手机 H5、企微侧栏、老板看板、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`、`dsh-office-gateway.service` | **`4715280`**（2026-12-25 19:06，融合云端 `b4b38a3` 截图独立核验/通话机构事实提取，并上线电脑端极简双行客户卡与未上传/等级排序 `d8bbee3`，延续 7 账号独立销售入口、V10 与待核对卡） | 四组客户画像已上线并全员开启（`customerFacts`）。电脑端 AI 军师页已按定稿改版。电脑、手机与企微侧栏对话式军师、知识库全库检索和默认七款产品目录已上线。沿用 V3.1：保留 06 现行目录独立查重、提交即建档、人工列保护及跨负责人续办。总表增量状态已对账至 SQLite |
+| 主工作台（电脑、手机 H5、企微侧栏、老板看板、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`、`dsh-office-gateway.service` | **`0b13a4b`**（2026-12-28 11:08，全量上线交付包 2~5、入档自动推进阶段与 V10 右侧情报栏重构，并通过独立 drop-in `zz-sales-v2-rollout-0b13a4b.conf` 为既有 7 个飞书账号全员开启 P0.5/P1/P1.5/P2 确认开关；P2-E 团队回溯保持关闭） | 四组客户画像全员开启（`customerFacts`）。已启用上传终态反馈、7 人截图免确认入档、7 人通话机构事实自动提取（仅处理切服后新录音）、多图核对与批量 MD 队列、0 Token 待补充/隔夜重点卡、受限独立额度本人私人复盘与 5 守卫话术、官方报价白名单与精选案例话术库、本次无需上传处置（生效模式）、老板 4A 队列核算、入档零额外 LLM 成本自动推进阶段及扁平化 V10 右侧情报栏。沿用 V3.1 与 7 账号独立销售入口 |
 | 夜间备份 | `dsh-sales-backup.timer` 和 `dsh-sales-backup.service` | 12 月 23 日起使用[只报告模式](../deploy/linux/backup/README.md) | 独立保留历史归档，观察期暂停自动到期删除。 |
 | 独立企微进线（M1） | `/opt/dsh-sales-intake` · `dsh-sales-intake.service`（`127.0.0.1:8091`） | `92f417f`（2026-12-18 切表） | 负责企微客户联系轮询、接待核验和进线事件供给。发布目标与发布权已切至新客户总表（`XTgub7EhgaV1UNsmOxbcC4qlnFe` / `tblZCYUw01caeJ7P`） |
 | Work Pulse | `plugins/dsh-work-pulse/` · `dsh-work-pulse-core.service` 等 | `da3cca2`（**2026-12-22 12:36 已停用**） | 员工工作脉搏与日报。近期不使用，已停止并取消开机自启，数据和配置保留。恢复前先看下方停用记录 |
@@ -16,7 +16,7 @@
 
 ### 集成版本与分阶段启用范围
 
-本次先部署已验收提交，再同步 GitHub。`main` 对齐主工作台实装提交 `4715280`，`integration/sales-rebuild` 另含发布记录更新。运行版本以主机实际程序、开关和部署记录为准。独立 M1 保持 `92f417f`，事件消费开关独立管理。
+本次先部署已验收提交，再同步 GitHub。`main` 对齐主工作台实装提交 `0b13a4b`，`integration/sales-rebuild` 另含发布记录更新。运行版本以主机实际程序、开关和部署记录为准。独立 M1 保持 `92f417f`，事件消费开关独立管理。
 
 | 范围 | 当前能力 | 下一步核对 |
 |---|---|---|
@@ -26,6 +26,27 @@
 | 登录与媒体 | 保留移动端同页回跳和大录音上传 | 在手机及电脑的已登录会话核对上传、重复提交、外部转写、回放和撤权 |
 
 ## 二、上线记录
+
+### 2026-12-28 11:08 · 主工作台 0b13a4b，全量上线交付包 2~5、入档自动阶段推进、V10 右侧情报栏重构及 7 人确认开关
+
+- **版本与内容**：生产程序由 `47152808b4a8293341bb537ce73e1b95c5876b34` 切至 `0b13a4bc98b44ce13f0070a9326f12408f91de0f`（共推进 26 个提交），包含：
+  - **交付包 2（`P0.5-A~E`）**：上传终态反馈与自动刷新、截图免确认自动入档（保留原图 + 事务冲突保护 + 员工白名单）、通话机构事实自动提取（按员工白名单与 `SINCE` 生效时间防历史回跑）、截图热点核对与拆分 UI、批量 MD 逐份核对队列；
+  - **交付包 3（`P1-A~E`）**：0 Token 待补充材料清单、私人复盘底座（10 点仅本人鉴权 + 独立额度上限 + 换人/勿扰/撤权/离职自动清理）、权威总结型私人复盘与 5 守卫防核价越权话术、0 Token 隔夜重点复盘卡（按 22:00 切日）；
+  - **交付包 4（`P1.5-A~D`）**：官方报价源白名单与 AI 四路上下文隔离、SQLite 精选成单案例/话术库与审批流、私人复盘与 AI 军师自动检索话术库；
+  - **交付包 5（`P2-A~E`）**：「本次无需上传」处置流（含 shadow/apply 口径一致性）、老板 4A 队列核算与只读对账 CLI（`scripts/verify-boss-4a-cohort.mjs`，并在 `0b13a4b` 中补齐旧库只读副本缺少 `sales_customer_dispositions` 表时的兼容保护）；`P2-E` 主管历史队列回溯代码已合入但默认关闭；
+  - **上传优先自动阶段推进与 V10 右侧情报栏重构（`41f4845`、`46323eb`）**：入档事件驱动 0 额外 LLM 成本自动推进阶段（`auto-stage.mjs` / `stage-signals.mjs`）并实时触发意向重评、人工改阶段仅锁定当前证据至下次新证据入档解锁；V10 右侧情报栏扁平化（私人复盘结论 + 醒目「下一步推进」+ 气泡话术 + 可折叠「注意事项与核对要点」、单层两行 AI 自动研判带、极简细线客户画像键值行），底部精简为「未接通」+ 可展开「＋ 补记标签 / 约下次」，顶部核对卡默认折叠为浮顶胶囊。
+- **开关落地（独立可逆 drop-in）**：新增 `/etc/systemd/system/dsh-sales-core.service.d/zz-sales-v2-rollout-0b13a4b.conf`（同步留档于 `/backup/sales-release-0b13a4b/zz-sales-v2-rollout-0b13a4b.conf`），按字母序覆写生效，原有 `core.json`、`core.env`、`Caddyfile`、`sales-entrance-14038fd.json`、`v10-ui.json` 与既有 drop-in 均逐字节未改动。经确认，全员 7 个既有飞书账号（取自 `/etc/dsh-sales/sales-entrance-14038fd.json`，4 名显式老板 + 3 名普通销售）一次开启以下 17 个开关：
+  - **开启（`=1`）**：`DSH_SALES_UPLOAD_FEEDBACK`、`DSH_AUTO_SCREENSHOTS`（+7 人白名单）、`DSH_AUTO_CALL_FACTS`（+7 人白名单、`DSH_AUTO_CALL_FACTS_SINCE=2026-12-28T11:07:33+08:00`，不回跑历史录音）、`DSH_SALES_MATERIAL_REVIEW_UI`、`DSH_SALES_MD_BATCH`、`DSH_SALES_MATERIAL_FOCUS`、`DSH_SALES_PRIVATE_REVIEW`、`DSH_SALES_PRIVATE_REVIEW_GENERATE`、`DSH_SALES_PRIVATE_REVIEW_DRAFTS`（额度 `DAILY_LIMIT=12`、`CUSTOMER_DAILY_LIMIT=3`、`DEBOUNCE_MS=45000`）、`DSH_SALES_OVERNIGHT_CARD`、`DSH_SALES_PRICING_SOURCE_GUARD`、`DSH_SALES_TACTIC_LIBRARY`、`DSH_SALES_REVIEW_TACTICS`、`DSH_SALES_COACH_TACTICS`、`DSH_SALES_DISPOSITION`、`DSH_SALES_DISPOSITION_APPLY`、`DSH_SALES_COHORT`。
+  - **保持关闭**：`DSH_SALES_TEAM_COHORT`（`P2-E` 团队主管多天队列回溯，待后续配置正式 `teamIds` 分组再评估开启）；独立老板入口 `/api/boss-board/v1/summary?range=today` 保持未开放（404）。
+- **维护窗口与备份恢复点**：北京时间 11:07:41 通过空闲复检并进入停写窗口，11:08:05 完成切换与公网/进程全检，总耗时 **23.19 秒**。仅重启 `dsh-sales-core` 与 `dsh-office-gateway`，M1（`92f417f`）与 Caddy 未重启。切换恢复点为 `/backup/dsh-sales/20261228-110741`（5 库 + 静态归档 `sales-static-1223-v1`，`verify_set` 与 `deleted=0` 均通过）。旧程序留存于 `/opt/dsh-sales-workbench-prev-4715280-0b13a4b`，发布包留档于 `/backup/sales-release-0b13a4b`。
+- **预检与上线后验收**：
+  - **云端 Linux Node 24.18.0（`dsh-sales`）**：候选目录完成 4 项构建 `--check`、`verify.mjs --checks`、ESM 模块导入、22 套全量功能回归 **331/331 全绿**（0 失败、0 跳过）及 `0b13a4b` 增量 72/72 全绿。
+  - **老板 4A 只读对账**：在最新备份副本 `20261228-033736` 上运行 `scripts/verify-boss-4a-cohort.mjs --json --allow-readonly-copy`，覆盖完整（`lastSeq=859`、`receipts=859`、`continuous=true`），**6 项不变量全为 `true`**（`daily`、`uploadCounts`、`projections`、`privacy`、`stableBatch`、`parity`），`readOnly=true`、`fileUnchanged=true`。2026-12-27 批次共 8 户（已跟进 0、未上传 8，其中 1 户真实未分配导致状态诚实降级为 `partial`，0 口径漂移）。
+  - **公网与运行稳态核验**：`/office-login` 200、`/?sales-entry=workbench` 302、`/sales/m-api/customers` 401、`/sales/m-api/customers/cohort-review/mine` 401、`/sales/m-api/material-focus/mine` 401、`/sales/m-api/overnight-card/mine` 401、`/sales/m-api/tactics/cases` 401、`/sales/m-api/team-cohort/history` 401、`/api/boss-board/v1/summary?range=today` 404；Core 存储 `ready`、22 项定时任务运行、`inFlight=0`、豆包语音 `volc.seedasr.auc`、飞书机器人 `connected`（`failures=0`）；M1 与主库水位一致（`862/862`）；17 个开关进程环境逐项核验生效；切服后 Core 与网关错误日志均为 **0**。
+- **回退方式**：
+  - **仅回退全部新开关（秒级）**：删除 `/etc/systemd/system/dsh-sales-core.service.d/zz-sales-v2-rollout-0b13a4b.conf` 后执行 `systemctl daemon-reload && systemctl restart dsh-sales-core`。
+  - **回退程序至 `4715280`**：停 `dsh-office-gateway` 与 `dsh-sales-core`，另取当前库快照（严禁覆盖发布后新增业务数据），移出 `zz-sales-v2-rollout-0b13a4b.conf` 并换回 `/opt/dsh-sales-workbench-prev-4715280-0b13a4b`，重载并重启两项服务。
+- **上线后观察项**：前 3 天抽检 5~10 批免确认自动入档截图（确认无串人、无时间倒置、无金额越权）；跟踪次日 22:00 切日后的隔夜重点复盘卡、私人复盘独立额度与老板 4A 队列；核查 12-27 批次中 1 位未分配客户的真实归属。
 
 ### 2026-12-25 19:06 · 主工作台 4715280，融合 b4b38a3 并上线极简双行客户卡与新排序
 
