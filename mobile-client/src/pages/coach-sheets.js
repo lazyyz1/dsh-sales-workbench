@@ -40,7 +40,7 @@ export function openCoachHistorySheet({
     sheetCtrl.abort();
   }, { once: true });
 
-  let filter = lockCustomer && currentCustomerId ? 'customer' : 'all';
+  let filter = 'all';
   let items = [];
   let nextCursor = '';
   let loading = false;
@@ -60,24 +60,23 @@ export function openCoachHistorySheet({
 
   const content = element('div', undefined, 'mc-sheet-list-wrap');
 
-  const showTabs = !lockCustomer && Boolean(currentCustomerId);
+  const showTabs = !lockCustomer;
   if (showTabs) sheet.body.append(tabsWrap);
   sheet.body.append(errorBox, content);
 
   function effectiveCustomerFilter() {
-    if (lockCustomer) return currentCustomerId || '';
-    return filter === 'customer' && currentCustomerId ? currentCustomerId : '';
+    return lockCustomer ? currentCustomerId || '' : '';
   }
 
   function renderTabs() {
     if (!showTabs) return;
     tabsWrap.replaceChildren();
-    for (const [key, label] of [['all', '全部对话'], ['customer', '当前客户']]) {
+    for (const [key, label] of [['all', '全部'], ['kb', '知识库问答'], ['reply', '聊单回复']]) {
       const btn = actionButton(label, () => {
-        if (filter === key) return;
+        if (filter === key || openingId) return;
         filter = key;
         renderTabs();
-        void loadFirst();
+        renderBody();
       });
       btn.classList.add('mc-sheet-tab');
       btn.setAttribute('aria-pressed', String(filter === key));
@@ -106,14 +105,15 @@ export function openCoachHistorySheet({
       content.append(st);
       return;
     }
-    if (!errorText && !loading && !items.length) {
-      const empty = element('div', effectiveCustomerFilter() ? '这位客户还没有历史对话。' : '还没有历史对话。', 'mc-sheet-state');
-      content.append(empty);
-      return;
+    const visible = items.filter(item => filter === 'all' || (item.customerId ? 'reply' : 'kb') === filter);
+    if (!errorText && !loading && !visible.length) {
+      const hint = nextCursor ? '已加载的对话中没有此分类，可继续加载。'
+        : effectiveCustomerFilter() ? '这位客户还没有历史对话。' : '暂无此类历史对话。';
+      content.append(element('div', hint, 'mc-sheet-state'));
     }
-    if (items.length) {
+    if (visible.length) {
       const ul = element('ul', undefined, 'mc-history-list');
-      for (const item of items) {
+      for (const item of visible) {
         const li = element('li');
         const btn = element('button', undefined, 'mc-history-item');
         btn.type = 'button';
@@ -121,10 +121,12 @@ export function openCoachHistorySheet({
         if (item.conversationId === activeConversationId) btn.dataset.active = 'true';
         const title = element('span', item.title || '未命名对话', 'mc-history-title');
         const meta = element('span', undefined, 'mc-history-meta');
-        const badge = element('span', item.customerId ? (item.customerName || '已选客户') : '知识库',
+        const badge = element('span', item.customerId ? '聊单' : '知识库',
           'mc-history-tag' + (item.customerId ? ' is-customer' : ''));
         const time = element('small', openingId === item.conversationId ? '正在打开…' : coachHistoryTime(item.updatedAt));
-        meta.append(badge, time);
+        meta.append(badge);
+        if (item.customerId) meta.append(element('span', item.customerName || '已选客户', 'mc-history-name'));
+        meta.append(time);
         btn.append(title, meta);
         btn.addEventListener('click', () => void openConversation(item));
         li.append(btn);
@@ -229,7 +231,8 @@ export function openCoachHistorySheet({
     try {
       const data = await request('/coach/conversations/' + encodeURIComponent(item.conversationId), { signal: ctrl.signal });
       if (ctrl.signal.aborted || sheetSignal.aborted) return;
-      if (lockCustomer && (data?.customerId || null) !== (currentCustomerId || null)) {
+      if (data?.conversationId !== item.conversationId || (data.customerId || null) !== (item.customerId || null) ||
+          lockCustomer && (data.customerId || null) !== (currentCustomerId || null)) {
         errorText = '该对话不属于当前客户。';
         return;
       }
@@ -303,7 +306,7 @@ export function openCoachCustomerPicker({
   let reqCtrl = null;
 
   const hint = element('p', hasConversation
-    ? '更换或移除客户会开始新对话，原对话可在「历史对话」中查看。'
+    ? '切换客户会开始新对话，原对话可在「历史对话」中查看。'
     : '选择客户后将结合客户画像与聊天记录回答；更换客户会开始新对话。', 'mc-picker-hint');
 
   const searchWrap = element('label', undefined, 'mc-picker-search');
@@ -319,7 +322,7 @@ export function openCoachCustomerPicker({
   }) : null;
   if (clearBtn) {
     clearBtn.classList.add('mc-picker-clear');
-    clearBtn.append(iconSvg('x', 14), element('span', '不选客户（仅查知识库，开始新对话）'));
+    clearBtn.append(element('span', '切到「业务知识库问答」'));
   }
 
   const errorBox = element('div', undefined, 'mc-sheet-error');

@@ -142,7 +142,8 @@ export async function answerChat({ options, personId, pricing=pricingOptions(opt
     intent:{ ...intent, products:result.products || [] } });
   const missingFact=result.hit===false && !customerId && !intent.required && !canAnswerWithoutLookup(context);
   const blocked=privateQuery || result.privateQuery || missingFact || differences?.length;
-  const selection = !blocked && selectCoachTactics(options,pricing,{...context,
+  // 双专区共用 chat，只有明确带客户的聊单才召回内部案例和打法。
+  const selection = customerId && !blocked && selectCoachTactics(options,pricing,{...context,
     signalMessages:prepared.signalMessages,guard:prepared.guard,policy:prepared.policy,
     intent:{...intent,products:result.products?.length ? result.products : intent.products}},lead,personId);
   if (selection) onSelection?.(selection);

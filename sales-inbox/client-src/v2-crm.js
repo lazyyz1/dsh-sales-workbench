@@ -2061,7 +2061,7 @@
       const noteRequest = useRef(null);
       const path = '/customers/' + encodeURIComponent(id);
       function showRail(tab = 'portrait') {
-        if (tab === 'coach' && onOpenCoach) { onOpenCoach(id); return; }
+        if (tab === 'coach' && onOpenCoach) { onOpenCoach(id, '', coachReturn); return; }
         setActiveTab(tab);
         setCenterFeed('profile');
       }
@@ -2377,7 +2377,7 @@
       };
       function triggerCoachFromContext(question = '') {
         openPopup(null);
-        onOpenCoach?.(id, typeof question === 'string' ? question : '');
+        onOpenCoach?.(id, typeof question === 'string' ? question : '', coachReturn);
       }
       function notifyCustomerMediaUpdated() {
         setProfileRevision(n => n + 1);

@@ -1206,7 +1206,7 @@
         if (!files.length) return;
         event.preventDefault();
         if (!cid) {
-          setNotice({ error: true, text: '请先选择一位企微客户，再粘贴聊天截图。' });
+          setNotice({ error: true, text: '请切到聊单回复助手，选择企微客户后再粘贴截图。' });
           return;
         }
         if (!canShot || typeof onPasteImages !== 'function') {
@@ -1234,10 +1234,14 @@
       const disabled = running || Boolean(locked) || Boolean(planRevocationError);
       const hasMessages = messages.length > 0;
       const asked = new Set(messages.filter(m => m.role === 'user').map(m => m.text));
-      // 画像读到了但一项内容都没有：如实说明，推荐问题留出位置给知识库和破冰。
+      // 服务端为旧版混排场景与产品问题，新版按专区分流。
       const blankProfile = Boolean(cid && facts?.groups && !profilePartitionGroups(facts.groups).groups.length);
       const profileAsks = cid ? coachProfileQuestions(facts) : [];
-      const askList = [...(blankProfile ? profileAsks.slice(0, 1) : profileAsks), ...suggestions].filter(item => !asked.has(item.question)).slice(0, 3);
+      const scoped = suggestions.filter(item => ['catalog', 'compare', 'policy'].includes(item.id) === !cid);
+      const choices = !cid ? [...scoped, { id: 'delivery', local: true, label: '交付流程与边界', question: '各课程如何交付？哪些服务不在交付范围内？' }]
+        : blankProfile || suggestions.some(item => item.id === 'catalog') ? [...scoped, ...profileAsks.slice(0, 1)]
+        : [...profileAsks.slice(0, 2), ...scoped];
+      const askList = choices.filter(item => !asked.has(item.question)).slice(0, 4);
       const suggestionNode = h(CoachSuggestions, {
         items: askList,
         compact: hasMessages,
@@ -1269,12 +1273,12 @@
             h('p', null, locked)),
           !locked && !hasMessages && h('div', { className: 'cx-empty' },
             h('div', null,
-              h('h2', null, cid ? '和军师聊聊「' + customerName + '」' : '有什么想问的？'),
+              h('h2', null, cid ? '和军师聊聊「' + customerName + '」' : '想核对哪项业务？'),
               h('p', null, cid
                 ? blankProfile
                   ? '他还没有画像。军师会按知识库回答，并给出可参考的话术。'
                   : '已带上他的画像和沟通记录，直接问就行。'
-                : '只查知识库，需要结合客户资料时在下方选择客户。')),
+                : '查官方口径、适用条件和原文出处。')),
             suggestionNode),
           ...messages.map(msg => msg.role === 'divider'
             ? h('div', { key: msg.id, className: 'cx-divider', role: 'status' }, h('span', null, msg.text))
@@ -1313,7 +1317,7 @@
             hasMessages && suggestionNode,
             pasteOpen && h('div', { className: 'cx-paste-panel' },
               h('div', { className: 'line' },
-                h('strong', { className: 'row' }, visIcon('file-description', 14), '粘贴聊天文本'),
+                h('strong', { className: 'row' }, visIcon('file-description', 14), cid ? '粘贴聊天文本' : '粘贴参考文本'),
                 h('div', { className: 'row' },
                   h('small', { className: pLen > coachChatLimits.pasted ? 'red' : undefined }, pLen + '/' + coachChatLimits.pasted + ' 字'),
                   pasted && visButton('清空', () => setPasted(''), 'txt'),
@@ -1322,7 +1326,7 @@
                 rows: 4,
                 value: pasted,
                 disabled,
-                'aria-label': '粘贴聊天文本',
+                'aria-label': cid ? '粘贴聊天文本' : '粘贴参考文本',
                 placeholder: cid ? '粘贴尚未录入工作台的聊天记录作为本轮参考…' : '粘贴需要参考的对话或文字材料…',
                 onChange: e => setPasted(e.target.value),
               })),
@@ -1343,7 +1347,7 @@
                 '截图 ' + batch.count + ' 条',
                 h('button', { type: 'button', 'aria-label': '移除这批截图', disabled, onClick: () => setBatches?.(list => list.filter((_, at) => at !== idx)) }, '×'))),
               pasted.trim() && h('span', { className: 'cx-att-chip' },
-                h('button', { type: 'button', onClick: () => setPasteOpen(true) }, '聊天文本 ' + pLen + ' 字'),
+                h('button', { type: 'button', onClick: () => setPasteOpen(true) }, (cid ? '聊天文本 ' : '参考文本 ') + pLen + ' 字'),
                 h('button', { type: 'button', 'aria-label': '移除粘贴文本', disabled, onClick: () => setPasted('') }, '×'))),
             h('textarea', {
               ref: inputRef,
@@ -1353,8 +1357,8 @@
               disabled,
               'aria-label': cid ? '向军师提问关于 ' + customerName : '向军师提问',
               placeholder: cid
-                ? '问问怎么回复或推进…（Enter 发送，可直接粘贴截图）'
-                : '输入产品、课程或话术问题…（Enter 发送）',
+                ? canShot ? '问问怎么回复或推进…（Enter 发送，可直接粘贴截图）' : '问问怎么回复或推进…'
+                : '输入产品、报价、交付或合规制度问题…',
               onChange: e => setQuestion(e.target.value),
               onCompositionStart: () => { composingRef.current = true; },
               onCompositionEnd: () => { composingRef.current = false; },
@@ -1367,10 +1371,9 @@
               onPaste: handlePaste,
             }),
             h('div', { className: 'cx-composer-foot' },
-              cid
-                ? h(CoachCustomerChip, { name: customerName, onSwap: () => onOpenPicker?.(), onRemove: () => onRemoveCustomer?.() })
-                : visButton('选择客户', () => onOpenPicker?.(), 'cx-cust-pick-btn', 'plus', { 'aria-label': '选择提问客户' }),
-              h('div', { className: 'cx-attach-wrap', ref: attachWrapRef },
+              cid && h(CoachCustomerChip, { name: customerName, onSwap: onOpenPicker, onRemove: onRemoveCustomer }),
+              !cid ? visButton('粘贴参考文本', () => setPasteOpen(true), 'cx-attach-btn', 'file-description', { disabled })
+              : h('div', { className: 'cx-attach-wrap', ref: attachWrapRef },
                 h('button', {
                   type: 'button',
                   className: 'cx-attach-btn',
@@ -1387,7 +1390,7 @@
                     disabled: disabled || !cid || !canShot || typeof onAttachScreenshot !== 'function',
                     onClick: () => { setAttachOpen(false); onAttachScreenshot?.(); },
                   }, visIcon('photo', 14), h('span', null, '上传聊天截图'),
-                    !cid ? h('small', null, '需先选客户') : !canShot && h('small', null, '当前不可用')),
+                    !canShot && h('small', null, '当前不可用')),
                   h('button', {
                     type: 'button',
                     role: 'menuitem',
@@ -1405,5 +1408,5 @@
                     title: 'Enter 发送，Shift+Enter 换行',
                   })))),
             h('small', { className: 'cx-foot-hint' }, visIcon('lock', 12),
-              cid ? '仅供内部参考，不会自动回复客户' : '仅查知识库，不读取客户资料'))));
+              cid ? '未核价草稿不可复制或发送 · 不会自动回复客户' : '仅查知识库，不读取客户资料'))));
     }

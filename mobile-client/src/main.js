@@ -237,7 +237,7 @@ function startMobile() {
       // 客户详情进入的 AI 军师：按客户 ID 定位，不依赖企微聊天工具栏。
       const parent = url.pathname.slice(0, -'/coach'.length);
       const back = () => history.state?.fromCustomerDetail ? history.back() : navigate(parent, true);
-      return sidebarPage({ request, openStream, signal, show, url, currentToken, revokeSession, coachDrafts,
+      return coachStandalonePage({ request, openStream, signal, show, currentToken, revokeSession, coachDrafts,
         customerId: decodeURIComponent(parent.split('/').pop()), back });
     }
     // Old bookmarks return to the customer until the independent handoff flow is available.
@@ -247,7 +247,7 @@ function startMobile() {
     }
     if (route === 'customer') {
       const back = () => history.state?.fromCustomerList ? history.back() : navigate(homePath, true);
-      const coachDrawer = options => sidebarPage({ request, openStream, currentToken, revokeSession, url, coachDrafts, ...options });
+      const coachDrawer = options => coachStandalonePage({ request, openStream, currentToken, revokeSession, coachDrafts, ...options });
       return customerPage({ id: url.pathname.split('/').pop(), request, signal, show, back, person: active.person, coachDrawer, noteDrafts,
         receptionState: active.receptionState });
     }
