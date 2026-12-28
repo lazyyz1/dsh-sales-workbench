@@ -89,7 +89,21 @@ function winners(options, context, days) {
 }
 
 // F1 has already validated the interval and pinned storage.runOn to this db.
-export function execute({ db, context, args, deps }) {
+export function execute(input) {
+  return readBatches(input);
+}
+
+// A separate, single completed business day for detail search. Never extend
+// the public ALL aggregate's date/range contract.
+export function companyCohortStates(input, date) {
+  const { context } = input;
+  if (context.scopeLevel !== 'ALL' || !context.cohortAllowed || date > context.businessDate) return null;
+  const states = new Map();
+  const result = readBatches(input, { date, states });
+  return result.batches[0].intake === 'ok' && result.disposition !== 'unavailable' ? states : null;
+}
+
+function readBatches({ db, context, args, deps }, detail) {
   const at = Date.parse(context.asOf);
   const options = deps.cohortOptions(at);
   const { tenantKey, sourceEnv, profile, checkpoint } = options;
@@ -99,7 +113,7 @@ export function execute({ db, context, args, deps }) {
   if (tenantKey !== context.tenantKey || lastCompletedDate(at, profile) !== businessDate ||
       !['ALL', 'TEAM'].includes(scopeLevel)) throw forbidden();
   const team = scopeLevel === 'TEAM';
-  const first = team ? args.date ?? args.from ?? businessDate : businessDate;
+  const first = team ? args.date ?? args.from ?? businessDate : detail?.date ?? businessDate;
   const end = team ? args.to ?? first : first;
   const days = new Map();
   for (let date = first; date <= end; date = shiftBusinessDate(date, 1))
@@ -122,7 +136,14 @@ export function execute({ db, context, args, deps }) {
     const unavailable = !signals || (team && coverage?.earliest == null) || (partial && !day.winners);
     const intake = unavailable ? 'unavailable' : partial ? 'partial' : 'ok';
     let totals = null;
-    if (!unavailable) {
+    if (detail && intake === 'ok') {
+      const evidence = cohortEvaluator(db, tables, options, day.rows, window.start,
+        signals.allowedPersonIds, { evidenceOnly:true });
+      for (const row of day.rows) {
+        const judgment = evidence.evaluate(row);
+        if (!judgment.unassigned) detail.states.set(row.lead.id, judgment);
+      }
+    } else if (!detail && !unavailable) {
       // Load evidence once for the whole interval, then evaluate each day's own lower bound.
       evaluator ??= cohortEvaluator(db, tables, options, [...days.values()].flatMap(d => d.rows),
         days.get(first).window.start, signals.allowedPersonIds);

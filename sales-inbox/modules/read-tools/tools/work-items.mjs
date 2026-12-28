@@ -9,7 +9,7 @@ import { readPlanCounts } from '../readers/plan-counts.mjs';
 
 function cohortReview({ db, context, deps, tables, companyProof }) {
   const { personId, scopeLevel, tenantKey, businessDate, profile, asOf, allowedPersonIds } = context;
-  if (!cohortCategoryAllowed(deps.sourceEnv, personId, scopeLevel)) return null;
+  if (!(context.cohortAllowed ?? cohortCategoryAllowed(deps.sourceEnv, personId, scopeLevel))) return null;
   const at = Date.parse(asOf);
   const options = deps.cohortOptions(at);
   const window = dailyWindow(businessDate, profile);

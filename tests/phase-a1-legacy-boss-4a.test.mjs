@@ -430,16 +430,22 @@ test('A13 只读汇总不读健康，不复用换人前的状态、旧请求或�
   app.calls[2].answer({ departments: [] });
   await setImmediate();
   const stale = app.health();
+  const probe = app.calls[3];
+  assert.equal(probe.path, api + '/brain/meta');
   stale.props.onClick();
-  const late = app.calls[3];
+  const late = app.calls[4];
+  assert.equal(late.path, api + '/departments');
   app.refresh();
+  assert.equal(probe.signal.aborted, true);
   assert.equal(late.signal.aborted, true);
   assert.equal(app.salesView(), undefined);
-  app.calls[4].answer(snapshot(true));
+  app.calls[5].answer(snapshot(true));
+  probe.answer({ enabled:true });
   late.answer({}, 403);
   await setImmediate();
   stale.props.onClick();
-  assert.equal(app.calls.length, 5);
+  assert.equal(app.calls.length, 6);
+  assert.equal(find(app.draw(), n => n.props.role === 'tab' && text(n).includes('AI 公司大脑')), undefined);
   assert.equal(app.health(), undefined);
   assert.equal(app.salesView().props.dept.boardSummaryOnly, true);
   for (const code of [500, 403, 401]) {

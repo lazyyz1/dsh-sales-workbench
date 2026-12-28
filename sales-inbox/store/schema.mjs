@@ -1,3 +1,4 @@
+import { ensureBrainSchema } from '../modules/brain/schema.mjs';
 import { ensureDispositionSchema } from '../modules/disposition/schema.mjs';
 import { ensureTacticSchema } from '../modules/tactics/schema.mjs';
 import { installPlaybookSourceTriggers } from '../modules/playbook/source-triggers.mjs';
@@ -45,6 +46,7 @@ export function ensureSchema(db) {
     (tenant_key,viewer_id,customer_id,resource_type,resource_id,at);
   CREATE INDEX IF NOT EXISTS view_audit_time ON customer_view_audit(at);`);
   ensurePeopleSchema(db);
+  ensureBrainSchema(db);
   ensureDispositionSchema(db);
   ensurePrivateReviewSchema(db);
   ensureTacticSchema(db);

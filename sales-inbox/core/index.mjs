@@ -4,7 +4,7 @@ import { dailyAccountDirectory } from '../daily-accounts.mjs';
 import { eligibleForDailyReport } from '../sales-role.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { hasPublisherAuthority, readNoticeReceipt } from '../modules/intake-master/store.mjs';
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { generateCaseDraft, generateStandaloneChatGrade, generateChatWorkspaceAnalysis, generateCustomerAnalysis, generateFollowupNotes, labelRecordingSpeakers, profileModel, readApiKey } from '../profile.mjs';
@@ -73,6 +73,12 @@ import { createMobileEvidence } from '../modules/merge/evidence-services.mjs';
 import { createTacticRoutes } from '../modules/tactics/routes.mjs';
 import { createTeamCohortRoutes } from '../modules/team-cohort/routes.mjs';
 import { createSalesReadTools } from '../modules/read-tools/index.mjs';
+import { createBossBusinessApi } from '../modules/brain/routes.mjs';
+import { createBrainStore } from '../modules/brain/store.mjs';
+import { createBrainBudget } from '../modules/brain/budget.mjs';
+import { createBrainAdapter } from '../modules/brain/model-adapter.mjs';
+import { createBrainToolRegistry } from '../modules/brain/tool-registry.mjs';
+import { resolveBossBrainActor } from '../modules/brain/auth.mjs';
 import { isReadToolsPath, READ_TOOLS_PATH } from '../modules/read-tools/registry.mjs';
 import { readToolError } from '../modules/read-tools/routes.mjs';
 import { createEvidenceRoutes } from '../modules/merge/evidence-routes.mjs';
@@ -1138,11 +1144,13 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const customerCoach = { ...coachServices, customerFacts, gradeView:chatGrading.view, customerAccess, chatWorkspace, dossiers, readRecordings:readMaterials,
     readProfile, ratingFor:gradeSuggestions.rating, confirmedBatch:config.confirmedBatch ?? mobileEvidence.confirmedBatch,
     log:row => logger.info?.(row) };
-  const readTools = createSalesReadTools({
+  const readDeps = {
     storage, sourceEnv, logger, now, accounts, explicitBoss, companyIdentity, readProfile,
-    mobileAuth: mobileLogin.mobileAuth, readTeamSession: cookie => office.readTeamSession(cookie),
     configuredCorps, customerAccess, cohortOptions, daily, ratingFor: gradeSuggestions.rating,
     customerFactsCompact: chatWorkspace.customerFactsCompact,
+  };
+  const readTools = createSalesReadTools({
+    ...readDeps, mobileAuth: mobileLogin.mobileAuth, readTeamSession: cookie => office.readTeamSession(cookie),
   });
   const handlers = new Map([
     ...readTools.routes,
@@ -1338,7 +1346,10 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     followup.checkHealth();
     if (!portraitAcceptance && !stopped()) await followup.prepareNextFolder(stopped);
   }
+  const brainDay = (at = now()) => lastCompletedDate(at, { timezone:'Asia/Shanghai', daily:{ cutoff:'22:00' } });
+  const brainStore = createBrainStore({ storage, now, businessDate:brainDay });
   const scheduler = createScheduler([
+    ['boss-brain-cleanup', 60 * 60_000, brainStore.cleanup, '老板大脑过期会话清理失败', { unref:true, immediate:true }],
     ...(!portraitAcceptance && !feishuTargets.legacyEnabled() ? [
       ['coach-knowledge', 30000, () => !sandbox.settings().enabled && coachKnowledge.sync(),
         '军师知识库同步失败', {unref:true, immediate:true}],
@@ -1484,6 +1495,30 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   }
   const harnessAdminRejection = createHarnessAdminGate({ accounts, companyIdentity, office: Boolean(officeConfig),
     teamAppId: async () => feishuLogin?.teamAppId?.() });
+  // A live file may revoke an in-memory grant, never add a new one.
+  function currentBoss(id) {
+    if (!explicitBoss(id)) return false;
+    const file = config.brainConfigFile || sourceEnv.DSH_SALES_CORE_CONFIG;
+    if (!file) return true;
+    try {
+      const live = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+      const roles = live.office?.employeeRoles?.[id];
+      return roles?.boss === 'boss' && roles.sales === officeConfig.employeeRoles[id].sales;
+    } catch { return false; }
+  }
+  const bossDeps = {
+    accounts, explicitBoss:currentBoss, companyIdentity, teamAppId:() => feishuLogin.teamAppId(),
+    businessDate:brainDay, hasModel:() => typeof config.generateBrainTurn === 'function' || hasModel(),
+  };
+  const brainTools = Object.freeze({
+    ...createBrainToolRegistry(readDeps),
+    resolveActor:request => resolveBossBrainActor({ request, deps:bossDeps, env:sourceEnv, touch:false }),
+  });
+  const budget = createBrainBudget({ ...bossDeps, storage, now, sourceEnv, ai, sandbox,
+    pauseAi:() => pauseAi || portraitAcceptance || config.pauseAi });
+  const generate = createBrainAdapter({ sourceEnv, modelOptions, fetchImpl:sandbox.guard(rawFetch),
+    generateBrainTurn:config.generateBrainTurn });
+  const bossBusinessApi = createBossBusinessApi({ ...bossDeps, brainTools, brainStore, budget, generate }, sourceEnv);
   const bossBoardHost = {
     departments: platform.bossBoardDepartmentProviders().map(provider => ({ ...provider,
       async read(query, _signal, actor) {
@@ -1670,6 +1705,6 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     office, externalDelivery, journal, workPulseBridge, mobileLogin, mobileAuth: mobileLogin.mobileAuth,
     harnessAdminRejection, isWorker: request => hostArchiveCollection && wecomWorker(request),
     gatewayConfig, wecomLoginConfig, allowFeishuCallback: () => Boolean(oauth && feishuLogin.callback),
-    signedCallback, handleIntakeDirectoryEvent, capabilities, followup, recordings, platform, bossBoardHost, crmV2Migration,
+    signedCallback, handleIntakeDirectoryEvent, capabilities, followup, recordings, platform, bossBoardHost, bossBusinessApi, brainTools, crmV2Migration,
     reconcileAutoStage };
 }

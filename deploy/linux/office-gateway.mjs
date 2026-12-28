@@ -15,7 +15,8 @@ import { profileIsCurrent } from './prepare-profile.mjs';
 import { isHarnessAdmin, isOfficeAdmin, officePlugins } from '../../sales-inbox/plugins-registry.mjs';
 import { COHORT_REVIEW_PATH, MATERIAL_FOCUS_PATH, OVERNIGHT_CARD_PATH, PRIVATE_REVIEW_PATTERN } from '../../sales-inbox/modules/shared/contracts.mjs';
 import { isReadToolsPath } from '../../sales-inbox/modules/read-tools/registry.mjs';
-import { inReadToolsNamespace, readToolRequestError } from '../../sales-inbox/sales-team-gateway.mjs';
+import { forwardBossBusiness, inReadToolsNamespace, readToolRequestError } from '../../sales-inbox/sales-team-gateway.mjs';
+import { conflictsWithProxyToken, isDirectCorePath } from '../../sales-inbox/modules/brain/contract.mjs';
 import { salesWorkbenchPath } from '../../sales-inbox/core/team.mjs';
 import { createRequire } from 'node:module';
 
@@ -70,7 +71,7 @@ function pluginForPath(path, params) {
 
 function errorReply(res, status, code, error, details) {
   const path = res.req?.url?.split('?',1)[0];
-  const headers = inReadToolsNamespace(path)
+  const headers = inReadToolsNamespace(path) || isDirectCorePath(path)
     ? { 'cache-control':'private, no-store', 'x-content-type-options':'nosniff' }
     : { 'cache-control':'no-store' };
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', ...headers });
@@ -326,7 +327,7 @@ export async function prepareUserProfile({
       readFileSync(stampFile, 'utf8') === stamp && (!harnessPkgStat || profileIsCurrent(profile, linuxDir, env));
     if (!current) {
       await execFileAsync(nodePath, [prepareScript, profile], {
-        env: { ...(mediaConfigured(env) ? harnessEnvironment(env, plugins) : env), DSH_HOME: dshHome },
+        env: { ...personalEnvironment(env, plugins), DSH_HOME: dshHome },
       });
       const staged = stampFile + '.' + randomUUID();
       writeFileSync(staged, stamp, { mode: 0o600, flag: 'wx' });
@@ -348,6 +349,10 @@ export function renderLoginPage(nextPath = '/', modern = false) {
 // Both profile preparation and the final Harness receive only runtime inputs.
 // The sales proxy credential is required by plugin-proxy and cannot issue media identities.
 const mediaConfigured = env => Object.keys(env).some(k => /^(?:OFFICE_MEDIA_|MEDIA_|LISTEN_FD)/i.test(k));
+function personalEnvironment(env, plugins) {
+  if (mediaConfigured(env)) return harnessEnvironment(env, plugins);
+  return Object.fromEntries(Object.entries(env).filter(([key]) => !/^DSH_BOSS_(?:BRAIN|DIRECTIVES)(?:_|$)/i.test(key)));
+}
 export function harnessEnvironment(env, plugins = []) {
   const names = ['PATH','Path','HOME','USER','LANG','LC_ALL','TZ','TEMP','TMP','TMPDIR','SystemRoot',
     'DSH_OFFICE_DEFAULT_MODEL','DSH_OFFICE_SIDEBAR_SUBMENU','DSH_SALES_CORE_PROXY_TOKEN','DEEPSEEK_API_KEY','DSH_SALES_ASR_API_KEY'];
@@ -430,7 +435,7 @@ export function createHarnessPool({
   }
 
   async function startInstance({ personId, isAdmin, plugins, feishuIdentity, boardTenant }, identityKey) {
-    const instanceEnv = mediaConfigured(env) ? harnessEnvironment(env,plugins) : { ...env };
+    const instanceEnv = personalEnvironment(env, plugins);
     // Personal profiles and plugins have no need for the company-wide roster.
     for (const key of Object.keys(instanceEnv)) {
       if (/^DSH_OFFICE_(?:STANDALONE|V10)_ROLLOUT(?:_FILE)?$/i.test(key)) delete instanceEnv[key];
@@ -621,6 +626,10 @@ export function createOfficeGateway({
 }) {
   const coreParsed = coreUrl && new URL(coreUrl);
   const officeOrigin = readOfficeOrigin(officePublicOrigin);
+  const brainOrigin = officeOrigin?.origin || (publicHost && 'https://' + publicHost) || env.DSH_OFFICE_PUBLIC_ORIGIN;
+  const brainToken = env.DSH_BOSS_BRAIN_PROXY_TOKEN;
+  const brainUpstream = typeof brainToken === 'string' && /^[A-Za-z0-9_-]{32,256}$/.test(brainToken) &&
+    !conflictsWithProxyToken(brainToken, env, coreProxyToken, workPulseProxyToken) && coreParsed?.origin;
   if (!coreParsed && !workPulseCoreUrl) throw new Error('请配置办公入口的核心服务');
   if (coreParsed && !coreProxyToken) throw new Error('请配置办公入口的核心服务身份');
   let hrSigner;
@@ -860,6 +869,14 @@ export function createOfficeGateway({
       if (inReadToolsNamespace(rawPath) && !isReadToolsPath(rawPath))
         return errorReply(res,404,'NOT_FOUND','找不到此操作');
       const path = publicPath(req.url);
+      if (isDirectCorePath(rawPath)) {
+        if (!path) return errorReply(res,404,'NOT_FOUND','找不到此操作');
+        return await forwardBossBusiness(req, res, {
+          origin:brainOrigin, upstream:brainUpstream, token:brainToken, fetchImpl,
+        });
+      }
+      if (req.method !== 'GET' && ['/api/boss-board/v1/board','/api/boss-board/v1/departments'].includes(path))
+        return errorReply(res,405,'METHOD_NOT_ALLOWED','看板只支持读取');
       if (path === null) { res.writeHead(404); res.end(); return; }
       if (!coreParsed && !path.startsWith('/work-pulse/api/agent/')) {
         // 独立设备入口不能凭旧的工作脉搏浏览器会话继续访问公司数据。
@@ -1118,7 +1135,7 @@ export function createOfficeGateway({
     try {
       const path = publicPath(req.url);
       if (path && /^\/media(?:\/|$)/.test(path)) return socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
-      if (!coreParsed || path === null ||
+      if (!coreParsed || path === null || isDirectCorePath(path) ||
           /^\/(?:work-pulse|office-api|office-admin|office-login)(?:\/|$)/.test(path)) return socket.destroy();
       const url = new URL(req.url, 'https://localhost');
       const plugin = pluginForPath(path, url.searchParams);

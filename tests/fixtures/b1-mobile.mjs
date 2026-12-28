@@ -9,7 +9,8 @@ import { legacyToCrmV2 } from '../../sales-inbox/modules/crm-v2/legacy-mapping.m
 import { createSalesAccounts } from '../../sales-inbox/sales-accounts.mjs';
 import { initializeWorkbench } from '../../sales-inbox/store/index.mjs';
 
-export function fixture(t, { env = {}, publicOrigin, customerFacts, cloud, feishuTargets, screenshotFetch, screenshotConfig, transcribe, modelQuota } = {}) {
+export function fixture(t, { env = {}, intakeMaster, publicOrigin, customerFacts, cloud, feishuTargets, screenshotFetch, screenshotConfig, transcribe, modelQuota,
+  generateBrainTurn, fetchImpl, sandbox } = {}) {
   const folder = mkdtempSync(join(tmpdir(), 'sales-b1-'));
   const storage = initializeWorkbench(folder);
   let clock = Date.parse('2026-12-10T02:00:00Z');
@@ -33,9 +34,9 @@ export function fixture(t, { env = {}, publicOrigin, customerFacts, cloud, feish
       VALUES (?,?,?,?,?,?)`).run(corpId,userId,personId,until,new Date(now()).toISOString(),admin.id));
   }
   const core = createWorkbenchCore({ dataDir: folder, clock: { now, setInterval, clearInterval }, config: { publicOrigin, customerFacts, company: { tenantKey: tenant }, office, createFeishuLogin: () => ({ teamAppId: () => 'app' }),
-    workerHome: folder, syncDaemon: false, cloud, feishuTargets, transcribe, modelQuota, ...(screenshotFetch && { mobileAi: { enabled: true },
+    workerHome: folder, syncDaemon: false, intakeMaster, cloud, feishuTargets, transcribe, modelQuota, generateBrainTurn, sandbox, ...(screenshotFetch && { mobileAi: { enabled: true },
       screenshotVlm: { apiBaseUrl: 'https://offline.example', apiKey: 'fixture', model: 'fixture', ...screenshotConfig } }), platform: 'linux', env: Object.assign(env, { DSH_SALES_CONFIG_KEY: '54'.repeat(32) }) },
-    fetch: screenshotFetch ?? (() => { throw Error('offline test'); }) });
+    fetch: fetchImpl ?? screenshotFetch ?? (() => { throw Error('offline test'); }) });
   t.after(async () => { await core.stop(); storage.close(); rmSync(folder, { recursive: true, force: true }); });
   function customer(id, owner = seller, extra = {}, tags = []) {
     const lead = { id, name: id, tenantKey: tenant, owner: { id: owner.id, name: owner.name },
