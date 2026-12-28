@@ -8,6 +8,7 @@ import { redactForLlmInput, validatePlaybookCandidate } from './guard.mjs';
 import { applyDistilledCandidate } from './distiller.mjs';
 import { PLAYBOOK_SCENE_DOC_SPECS, verifyPlaybookRootAndAcl, ensureSceneDoc, syncPlaybookPull,
   syncPlaybookPush } from './feishu-sync.mjs';
+import { writeWorkbenchCursor } from './distill-adapter.mjs';
 import * as budget from './budget.mjs';
 
 const running={paused:false,sandbox:false};
@@ -84,38 +85,10 @@ async function pushTemplates({db,tenantKey,common,docs,validateEditedCard,now,li
 
 async function distill({db,tenantKey,api,config,now,env,live,lease,executionState,readFollowupTarget,
   distillModel,mergeModel,signal,accounts,syncBoundArchiveCursors=config.syncBoundArchiveCursors,
-  readArchiveMaterials=config.readArchiveMaterials}) {
-  const grants=await syncBoundArchiveCursors?.({db,tenantKey,api,env,now:now(),live});
-  requireLive(live());
-  const scan=()=>scanAuthorizedArchives({db,tenantKey,env,state:running,target:readFollowupTarget(),
-    governanceConfirmed:config.playbookGovernanceConfirmed===true,now:now()});
-  for (const cursor of scan()) {
-    requireLive(live());
-    const documentId=cursor.document_id, documentRevision=cursor.last_seen_revision;
-    if (grants instanceof Map && cursor.source_kind==='bound_followup' && !grants.has(documentId)) continue;
-    const materials=await readArchiveMaterials({tenantKey,cursor,accounts,signal,
-      bindingVersion:grants instanceof Map ? grants.get(documentId) : undefined});
-    requireLive(live());
-    if (materials?.binding?.documentId!==documentId || materials.binding.nodeToken!==cursor.node_token) continue;
-    if (!materials.workbenchUnits?.length && !materials.manualCorrections?.length && !materials.continuationPages?.length) continue;
-    let doc;
-    try { doc=await api.readVerifiedDoc(documentId); }
-    catch { requireLive(live()); continue; }
-    if (!doc?.treeVerified || doc.revision!==documentRevision) continue;
-    const extracted=await extractVerifiedArchiveUnits({...materials,verifiedDoc:doc,
-      docVerifier:id=>api.readVerifiedDoc(id),now:now()});
-    if (!extracted.ok || !extracted.units.length) continue;
-    const proof=resolvePlaybookSourceCandidates(db,tenantKey,extracted.sources);
-    const sourceGroupId=cursor.customer_id ? 'customer:'+cursor.customer_id : 'manual:'+documentId;
-    if (!proof.ok || proof.groupCount!==1 || proof.groups[0].sourceGroupId!==sourceGroupId) continue;
-    for (const name of materials.sensitiveNames ?? []) proof.names.add(name);
-    const text=extracted.units.map(u=>materials.communicationText?.(u.text) ?? u.text).join('\n');
+  readArchiveMaterials=config.readArchiveMaterials,readWorkbenchEvidence=config.readWorkbenchEvidence}) {
+  async function runDistillItem({documentId,documentRevision,sourceGroupId,text,proof,sourceStillValid,onCommitted}) {
     const clean=redactForLlmInput(text,{sensitiveNames:proof.names});
-    if (!clean.ok) continue;
-    const sourceStillValid=()=>live() && (!materials.stillCurrent || materials.stillCurrent()) &&
-      scan().some(c=>c.document_id===documentId &&
-      c.last_seen_revision===documentRevision && c.node_token===cursor.node_token) &&
-      resolvePlaybookSourceCandidates(db,tenantKey,proof.revisions).ok;
+    if (!clean.ok) return {status:'redaction_skipped'};
     const tasks=[];
     async function invoke(callKind,model,input) {
       requireLive(sourceStillValid() && !db.isTransaction);
@@ -129,7 +102,15 @@ async function distill({db,tenantKey,api,config,now,env,live,lease,executionStat
       tasks.push(task);
       const call={...params,reservationId:randomUUID(),reservedInputTokens:Buffer.byteLength(JSON.stringify(input))+1024,
         reservedOutputTokens:2048};
-      requireLive(budget.reserveModelCall(db,call).reserved);
+      const reserved=budget.reserveModelCall(db,call);
+      if (!reserved.reserved) {
+        if (reserved.reason==='BUDGET_EXHAUSTED') {
+          const err=new Error('BUDGET_EXHAUSTED');
+          err.code='BUDGET_EXHAUSTED';
+          throw err;
+        }
+        requireLive(false);
+      }
       requireLive(budget.dispatchModelCall(db,{...call,now:now()}).dispatched);
       try {
         const result=await model({...input,signal,attempts:1,maxOutputTokens:call.reservedOutputTokens});
@@ -154,13 +135,80 @@ async function distill({db,tenantKey,api,config,now,env,live,lease,executionStat
         requireLive(result.ok && tasks.every(task=>budget.assertTaskWritebackValid(db,{...task,now:now()})));
         for (const task of tasks) db.prepare("UPDATE sales_playbook_tasks SET status='done',updated_at=? WHERE task_id=? AND task_version=?")
           .run(now(),task.taskId,task.expectedTaskVersion);
-        db.prepare('UPDATE sales_playbook_source_cursors SET status=?,last_distilled_revision=?,updated_at=? '+
-          'WHERE tenant_key=? AND document_id=? AND last_seen_revision=?')
-          .run(candidate===null?'skipped':'distilled',documentRevision,now(),tenantKey,documentId,documentRevision);
+        onCommitted(candidate);
       });
+      return {status:candidate===null?'skipped':'distilled'};
     } catch (error) {
       for (const task of tasks) budget.failOrRetryPlaybookTask(db,{...task,now:now()});
       throw error;
+    }
+  }
+
+  if (typeof readArchiveMaterials==='function' && typeof readFollowupTarget==='function') {
+    const grants=await syncBoundArchiveCursors?.({db,tenantKey,api,env,now:now(),live});
+    requireLive(live());
+    const scan=()=>scanAuthorizedArchives({db,tenantKey,env,state:running,target:readFollowupTarget(),
+      governanceConfirmed:config.playbookGovernanceConfirmed===true,now:now()});
+    for (const cursor of scan()) {
+      requireLive(live());
+      const documentId=cursor.document_id, documentRevision=cursor.last_seen_revision;
+      if (grants instanceof Map && cursor.source_kind==='bound_followup' && !grants.has(documentId)) continue;
+      const materials=await readArchiveMaterials({tenantKey,cursor,accounts,signal,
+        bindingVersion:grants instanceof Map ? grants.get(documentId) : undefined});
+      requireLive(live());
+      if (materials?.binding?.documentId!==documentId || materials.binding.nodeToken!==cursor.node_token) continue;
+      if (!materials.workbenchUnits?.length && !materials.manualCorrections?.length && !materials.continuationPages?.length) continue;
+      let doc;
+      try { doc=await api.readVerifiedDoc(documentId); }
+      catch { requireLive(live()); continue; }
+      if (!doc?.treeVerified || doc.revision!==documentRevision) continue;
+      const extracted=await extractVerifiedArchiveUnits({...materials,verifiedDoc:doc,
+        docVerifier:id=>api.readVerifiedDoc(id),now:now()});
+      if (!extracted.ok || !extracted.units.length) continue;
+      const proof=resolvePlaybookSourceCandidates(db,tenantKey,extracted.sources);
+      const sourceGroupId=cursor.customer_id ? 'customer:'+cursor.customer_id : 'manual:'+documentId;
+      if (!proof.ok || proof.groupCount!==1 || proof.groups[0].sourceGroupId!==sourceGroupId) continue;
+      for (const name of materials.sensitiveNames ?? []) proof.names.add(name);
+      const text=extracted.units.map(u=>materials.communicationText?.(u.text) ?? u.text).join('\n');
+      const sourceStillValid=()=>live() && (!materials.stillCurrent || materials.stillCurrent()) &&
+        scan().some(c=>c.document_id===documentId &&
+        c.last_seen_revision===documentRevision && c.node_token===cursor.node_token) &&
+        resolvePlaybookSourceCandidates(db,tenantKey,proof.revisions).ok;
+      await runDistillItem({
+        documentId, documentRevision, sourceGroupId, text, proof, sourceStillValid,
+        onCommitted(candidate) {
+          db.prepare('UPDATE sales_playbook_source_cursors SET status=?,last_distilled_revision=?,updated_at=? '+
+            'WHERE tenant_key=? AND document_id=? AND last_seen_revision=?')
+            .run(candidate===null?'skipped':'distilled',documentRevision,now(),tenantKey,documentId,documentRevision);
+        },
+      });
+    }
+  }
+
+  if (typeof readWorkbenchEvidence==='function' && live()) {
+    const limit=budget.resolvePlaybookBudgetLimits(env).dailyDocs;
+    const items=await readWorkbenchEvidence({tenantKey,limit});
+    requireLive(live());
+    for (const item of items) {
+      requireLive(live());
+      const sourceStillValid=()=>live() && item.stillCurrent();
+      try {
+        await runDistillItem({
+          documentId:item.documentId,
+          documentRevision:item.documentRevision,
+          sourceGroupId:'customer:'+item.customerId,
+          text:item.text,
+          proof:item.proof,
+          sourceStillValid,
+          onCommitted(candidate) {
+            writeWorkbenchCursor(db,{tenantKey,customerId:item.customerId,hash:item.materialHash,
+              revision:item.documentRevision,status:candidate===null?'skipped':'distilled',now:now()});
+          },
+        });
+      } catch (error) {
+        if (error?.code==='BUDGET_EXHAUSTED') break;
+        if (error?.name==='AbortError' || !live()) throw error;
+      }
     }
   }
 }
@@ -171,9 +219,11 @@ export function createPlaybookWorker(options) {
   let active,timer,controller;
   const executionState={config,sourceEnv:env,sandbox,pauseAi:options.pauseAi,portraitAcceptance:options.portraitAcceptance};
   const available=()=>!storage.readOnly && playbookEnabled(env) && budget.checkExecutionAllowed(executionState).allowed;
+  const hasArchiveReader=()=>typeof (options.readArchiveMaterials ?? config.readArchiveMaterials)==='function' &&
+    typeof readFollowupTarget==='function';
+  const hasWorkbenchReader=()=>typeof (options.readWorkbenchEvidence ?? config.readWorkbenchEvidence)==='function';
   const canDistill=()=>available() && playbookDistillEnabled(env,running) && typeof options.distillModel==='function' &&
-    typeof (options.readArchiveMaterials ?? config.readArchiveMaterials)==='function' && typeof readFollowupTarget==='function' &&
-    (!options.hasModel || options.hasModel());
+    (hasArchiveReader() || hasWorkbenchReader()) && (!options.hasModel || options.hasModel());
   const canSync=()=>available() && env.DSH_SALES_PLAYBOOK_SYNC==='1';
   async function run(signal) {
     if (!canDistill() && !canSync()) return;
@@ -181,7 +231,7 @@ export function createPlaybookWorker(options) {
     const tenantKey=target.tenantKey ?? readFollowupTarget?.()?.tenantKey;
     if (!canDistill() && (!target.playbookRoot || !target.space || target.playbookConflict)) return;
     const remote=typeof transport==='function' ? transport() : transport;
-    if (!tenantKey || !remote?.readVerifiedDoc) return;
+    if (!tenantKey || (canSync() && !remote?.readVerifiedDoc) || (!canSync() && hasArchiveReader() && !hasWorkbenchReader() && !remote?.readVerifiedDoc)) return;
     const db=storage.open?.() ?? storage.read(db=>db);
     if (!db || db.isTransaction) return;
     const lease={tenantKey,ownerToken:randomUUID()};
@@ -209,10 +259,10 @@ export function createPlaybookWorker(options) {
     }
     try {
       if (canDistill() && live()) {
-        const scope=fingerprint(readFollowupTarget() ?? null);
-        const allowed=()=>canDistill() && live() && fingerprint(readFollowupTarget() ?? null)===scope &&
-          (readKnowledgeTarget?.()?.tenantKey ?? readFollowupTarget()?.tenantKey)===tenantKey;
-        await distill({...common,live:allowed,api:guardedTransport(remote,allowed)});
+        const scope=fingerprint(readFollowupTarget?.() ?? null);
+        const allowed=()=>canDistill() && live() && fingerprint(readFollowupTarget?.() ?? null)===scope &&
+          (readKnowledgeTarget?.()?.tenantKey ?? readFollowupTarget?.()?.tenantKey)===tenantKey;
+        await distill({...common,live:allowed,api:remote && guardedTransport(remote,allowed)});
       }
     } finally { await push?.(); }
   }

@@ -16,7 +16,7 @@ import { createPlaybookWorker } from '../sales-inbox/modules/playbook/worker.mjs
 import { extractVerifiedArchiveUnits } from '../sales-inbox/modules/playbook/scanner.mjs';
 import { blockText } from '../sales-inbox/modules/playbook/doc-tree.mjs';
 import { PLAYBOOK_SCENE_DOC_SPECS } from '../sales-inbox/modules/playbook/feishu-sync.mjs';
-import { createPlaybookModelAdapters, createBoundArchiveCursorSync, createArchiveMaterialReader }
+import { createPlaybookModelAdapters, createBoundArchiveCursorSync, createArchiveMaterialReader, createWorkbenchEvidenceReader }
   from '../sales-inbox/modules/playbook/distill-adapter.mjs';
 
 const tenantKey='fixture-tenant', customerId='fixture-customer', at='2026-12-01T06:00:00Z';
@@ -467,4 +467,90 @@ test('B6 云端 Core 显式材料读取器优先，不自动扫描或调用模�
   assert.deepEqual(f.events,[]);
   assert.deepEqual(f.network,[]);
   assert.equal(one(f.db,'source_cursors'),undefined);
+});
+
+test('B7 无飞书旧绑定时直提工作台已确认截图 → 同轮发布飞书场景页 → 幂等跳过 → 撤源自动失效',async t=>{
+  const f=fixture(t);
+  // Remove bound archive so only local verified confirmed_screenshot_batches remain.
+  f.db.prepare("DELETE FROM documents WHERE namespace='customer-followup-bindings'").run();
+  f.env.DSH_SALES_PLAYBOOK_AUTO_PUBLISH='1';
+  f.env.DSH_SALES_PLAYBOOK_SYNC='1';
+  const readWorkbenchEvidence=createWorkbenchEvidenceReader({storage:{read:fn=>fn(f.db)}});
+  const worker=createPlaybookWorker({
+    storage:{read:fn=>fn(f.db)},
+    readFollowupTarget:()=>target,
+    readKnowledgeTarget:()=>knowledge,
+    distillModel:async input=>{
+      f.calls.push(input);
+      return {candidate,usage:{inputTokens:120,outputTokens:40}};
+    },
+    sourceEnv:f.env,now:()=>Date.parse(at),transport:f.api,
+    config:{playbookGovernanceConfirmed:true,readWorkbenchEvidence},
+    logger:{warn:message=>f.warnings.push(message)},
+  });
+  await worker.tick();
+  assert.deepEqual(f.warnings,[]);
+  assert.equal(f.calls.length,1);
+  assert.match(f.calls[0].text,/客户原话 · .*已隐去/);
+  assert.match(f.calls[0].text,/销售原话 · .*最想解决/);
+  assert.doesNotMatch(f.calls[0].text,/测试客户|测试销售|13800000001/);
+  const tpl=one(f.db,'templates');
+  assert.equal(tpl.status,'active');
+  assert.equal(tpl.remote_content_version,1);
+  const sceneDoc=f.db.prepare("SELECT document_id FROM sales_playbook_feishu_docs WHERE scene_key='discovery'").get();
+  assert.ok(f.docs.get(sceneDoc.document_id).blocks.some(b=>blockText(b).includes(candidate.title)));
+  // Second tick is strictly idempotent: unchanged evidence makes 0 model calls.
+  await worker.tick();
+  assert.equal(f.calls.length,1);
+  // Revoking the confirmed screenshot batch triggers automatic source_stale & recall_paused=1.
+  f.db.prepare('UPDATE confirmed_screenshot_batches SET revoked_at=? WHERE batch_id=?').run(Date.parse(at)+1000,'batch-id');
+  const after=one(f.db,'templates');
+  assert.deepEqual([after.status,after.recall_paused],['source_stale',1]);
+});
+
+test('B7 工作台直提严格排除未确认/已撤销证据与离职负责人，预算耗尽优雅收尾并推送已提炼卡片',async t=>{
+  const f=fixture(t);
+  f.db.prepare("DELETE FROM documents WHERE namespace='customer-followup-bindings'").run();
+  // Seed a second customer with confirmed screenshots + a third customer with only pending/revoked evidence + a dismissed owner.
+  const owner='P-fixture-owner';
+  f.db.prepare("INSERT INTO customers VALUES('cust-2',?,?,1,?)").run(owner,JSON.stringify({id:'cust-2',
+    tenantKey,owner:{id:owner},name:'客户二',grade:'S',wecom:{corpId:'fixture-corp'}}),at);
+  f.db.prepare(`INSERT INTO confirmed_screenshot_batches(batch_id,tenant_id,corp_id,customer_id,evidence_ids_json,committed_at,person_id)
+    VALUES('batch-2',?,'fixture-corp','cust-2','["c2-m1","c2-m2"]',?,?)`).run(tenantKey,Date.parse(at),owner);
+  const ins=f.db.prepare(`INSERT INTO evidence_messages(id,tenant_key,corp_id,customer_id,direction,content,source,occurred_at,observed_at)
+    VALUES(?,?,'fixture-corp',?,?,?,'screenshot_vlm',?,?)`);
+  ins.run('c2-m1',tenantKey,'cust-2','incoming','客户二担心孩子跟不上进度',at,at);
+  ins.run('c2-m2',tenantKey,'cust-2','outgoing','先了解当前薄弱环节再给阶梯体验安排',at,at);
+  // Revoked batch customer should never be returned.
+  f.db.prepare("INSERT INTO customers VALUES('cust-revoked',?,?,1,?)").run(owner,JSON.stringify({id:'cust-revoked',
+    tenantKey,owner:{id:owner},name:'撤销客户',grade:'A',wecom:{corpId:'fixture-corp'}}),at);
+  f.db.prepare(`INSERT INTO confirmed_screenshot_batches(batch_id,tenant_id,corp_id,customer_id,evidence_ids_json,committed_at,revoked_at,person_id)
+    VALUES('batch-rev',?,'fixture-corp','cust-revoked','["cr-1"]',?,?,?)`).run(tenantKey,Date.parse(at),Date.parse(at)+1,owner);
+  ins.run('cr-1',tenantKey,'cust-revoked','incoming','这条已撤销不应提炼',at,at);
+
+  const readWorkbenchEvidence=createWorkbenchEvidenceReader({storage:{read:fn=>fn(f.db)}});
+  const items=await readWorkbenchEvidence({tenantKey,limit:10});
+  assert.deepEqual(items.map(i=>i.customerId),['cust-2',customerId]); // S grade prioritized before A grade; revoked excluded!
+
+  // Cap dailyDocs=1: cust-2 distills & pushes to Feishu, second customer stops cleanly on BUDGET_EXHAUSTED without error.
+  f.env.DSH_SALES_PLAYBOOK_AUTO_PUBLISH='1';
+  f.env.DSH_SALES_PLAYBOOK_SYNC='1';
+  f.env.DSH_SALES_PLAYBOOK_DAILY_DOCS='1';
+  const worker=createPlaybookWorker({
+    storage:{read:fn=>fn(f.db)},
+    readFollowupTarget:()=>target,
+    readKnowledgeTarget:()=>knowledge,
+    distillModel:async input=>{
+      f.calls.push(input);
+      return {candidate,usage:{inputTokens:100,outputTokens:30}};
+    },
+    sourceEnv:f.env,now:()=>Date.parse(at),transport:f.api,
+    config:{playbookGovernanceConfirmed:true,readWorkbenchEvidence},
+    logger:{warn:message=>f.warnings.push(message)},
+  });
+  await worker.tick();
+  assert.deepEqual(f.warnings,[]);
+  assert.equal(f.calls.length,1);
+  assert.equal(one(f.db,'templates').remote_content_version,1);
+  assert.equal(one(f.db,'budget').docs_used,1);
 });

@@ -77,7 +77,7 @@ import { isReadToolsPath, READ_TOOLS_PATH } from '../modules/read-tools/registry
 import { readToolError } from '../modules/read-tools/routes.mjs';
 import { createEvidenceRoutes } from '../modules/merge/evidence-routes.mjs';
 import { createPlaybookService } from '../modules/playbook/index.mjs';
-import { createPlaybookModelAdapters, createArchiveMaterialReader, createBoundArchiveCursorSync }
+import { createPlaybookModelAdapters, createArchiveMaterialReader, createBoundArchiveCursorSync, createWorkbenchEvidenceReader }
   from '../modules/playbook/distill-adapter.mjs';
 import { createFollowupFeishuTransport } from '../followup-feishu.mjs';
 import { createPrivateReviews } from '../modules/private-review/index.mjs';
@@ -1119,6 +1119,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     ...(config.readArchiveMaterials===undefined && {
       readArchiveMaterials:createArchiveMaterialReader(archiveOptions),
       syncBoundArchiveCursors:config.syncBoundArchiveCursors ?? createBoundArchiveCursorSync(archiveOptions),
+      readWorkbenchEvidence:config.readWorkbenchEvidence ?? createWorkbenchEvidenceReader(archiveOptions),
     }),
     readKnowledgeTarget:()=>feishuTargets.knowledge() ?? {tenantKey:mobileTenant()},
     transport:config.playbookTransport ?? (()=>{
