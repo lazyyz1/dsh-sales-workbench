@@ -1,13 +1,13 @@
 # 线上现状
 
 > 开发、排查或上线前先读这份。线上状态以这里记录的部署为准。每次部署或切换开关后都要更新。
-> 2026-12-28 11:08 复核。主工作台运行 `0b13a4b`，独立进线运行 `92f417f`。两套程序独立发布，夜间备份使用单独的服务覆盖配置。
+> 2026-12-28 18:12 复核。主工作台运行 `3dc45be`，独立进线运行 `92f417f`。两套程序独立发布，夜间备份使用单独的服务覆盖配置。
 
 ## 一、线上版本与服务
 
 | 服务 | 目录 / 单元 | 线上版本 | 说明 |
 |---|---|---|---|
-| 主工作台（电脑、手机 H5、企微侧栏、老板看板、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`、`dsh-office-gateway.service` | **`0b13a4b`**（2026-12-28 11:08，全量上线交付包 2~5、入档自动推进阶段与 V10 右侧情报栏重构，并通过独立 drop-in `zz-sales-v2-rollout-0b13a4b.conf` 为既有 7 个飞书账号全员开启 P0.5/P1/P1.5/P2 确认开关；P2-E 团队回溯保持关闭） | 四组客户画像全员开启（`customerFacts`）。已启用上传终态反馈、7 人截图免确认入档、7 人通话机构事实自动提取（仅处理切服后新录音）、多图核对与批量 MD 队列、0 Token 待补充/隔夜重点卡、受限独立额度本人私人复盘与 5 守卫话术、官方报价白名单与精选案例话术库、本次无需上传处置（生效模式）、老板 4A 队列核算、入档零额外 LLM 成本自动推进阶段及扁平化 V10 右侧情报栏。沿用 V3.1 与 7 账号独立销售入口 |
+| 主工作台（电脑、手机 H5、企微侧栏、老板看板、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`、`dsh-office-gateway.service` | **`3dc45be`**（2026-12-28 18:10，上线 Phase A 老老板看板 4A 卡片 + 4B 只读工具层与 Phase B 活体实战打法模板库 B1–B7 完整版，通过独立 drop-in `zz-sales-v2-rollout-e0601d2.conf` 启用 7 项新开关，共 24 项生产开关生效；原 `zz-sales-v2-rollout-0b13a4b.conf` 保持逐字节未动） | 在 `0b13a4b` 全量能力基础上，新增老老板看板 4A 只读队列卡片、企业智能体 4B 内部只读工具（`sales.summary/cohort/workItems/focusCustomers.v1`）、飞书活体打法模板库双向同步（8 文档：`00_总览与待复核清单` 至 `07_避坑`）、已绑定客户档案与工作台已确认证据双通道自动脱敏提炼、5 项安全证明低风险自动成卡及全员 AI 军师/私人复盘双通道召回。 |
 | 夜间备份 | `dsh-sales-backup.timer` 和 `dsh-sales-backup.service` | 12 月 23 日起使用[只报告模式](../deploy/linux/backup/README.md) | 独立保留历史归档，观察期暂停自动到期删除。 |
 | 独立企微进线（M1） | `/opt/dsh-sales-intake` · `dsh-sales-intake.service`（`127.0.0.1:8091`） | `92f417f`（2026-12-18 切表） | 负责企微客户联系轮询、接待核验和进线事件供给。发布目标与发布权已切至新客户总表（`XTgub7EhgaV1UNsmOxbcC4qlnFe` / `tblZCYUw01caeJ7P`） |
 | Work Pulse | `plugins/dsh-work-pulse/` · `dsh-work-pulse-core.service` 等 | `da3cca2`（**2026-12-22 12:36 已停用**） | 员工工作脉搏与日报。近期不使用，已停止并取消开机自启，数据和配置保留。恢复前先看下方停用记录 |
@@ -16,7 +16,7 @@
 
 ### 集成版本与分阶段启用范围
 
-本次先部署已验收提交，再同步 GitHub。`main` 对齐主工作台实装提交 `0b13a4b`，`integration/sales-rebuild` 另含发布记录更新。运行版本以主机实际程序、开关和部署记录为准。独立 M1 保持 `92f417f`，事件消费开关独立管理。
+本次先部署已验收提交，再同步 GitHub。`main` 对齐主工作台实装提交 `3dc45be`，`integration/sales-rebuild` 另含发布记录更新。运行版本以主机实际程序、开关和部署记录为准。独立 M1 保持 `92f417f`，事件消费开关独立管理。
 
 | 范围 | 当前能力 | 下一步核对 |
 |---|---|---|
@@ -26,6 +26,36 @@
 | 登录与媒体 | 保留移动端同页回跳和大录音上传 | 在手机及电脑的已登录会话核对上传、重复提交、外部转写、回放和撤权 |
 
 ## 二、上线记录
+
+### 2026-12-28 18:10 · 主工作台 3dc45be，上线 Phase A（老看板 4A + 4B 只读工具）与 Phase B（飞书活体打法模板库 B1–B7 完整版）
+
+- **版本与内容**：生产程序由 `0b13a4bc98b44ce13f0070a9326f12408f91de0f` 经 `e0601d2` → `69bc5f9` → `63b2f7c` 最终切至 `3dc45be8b98ecb38610023140e9f5fb7ea022284`，包含：
+  - **Phase A（A1 + A2/P2-F）**：老老板看板只读 4A 队列卡片（`DSH_SALES_LEGACY_BOARD_COHORT=1`）；企业智能体内部只读 4B 工具（`sales.summary.v1`、`sales.cohort.v1`、`sales.workItems.v1`、`sales.focusCustomers.v1` 及只读对账 CLI `scripts/verify-sales-4b-tools.mjs`）；
+  - **Phase B（B1–B7 活体实战打法模板库）**：
+    - 受限节点永久登记与隔离（防止飞书打法库回流进入公开知识库/报价来源）；
+    - 双通道脱敏提炼：既支持已绑定飞书一户一档（`bound_followup`），也支持直扫工作台本地已核实材料（`confirmed_screenshot_batches` / 已核说话人录音与 MD / 粘贴记录 / 已确认成交，逐行+整段双层脱敏预筛、与绑定游标自动去重，并受既有 SQLite 撤源触发器保护）；
+    - 飞书双向同步（8 个场景子文档 `00_总览与待复核清单` 至 `07_避坑`，兼容真实飞书空 `docx` 根块无 `children` 与默认段落 `align: 1` 样式；支持人工改写锁定与删卡三级抑制）；
+    - 5 项安全证明自动发布（低风险方法自动成卡，含商业词/存疑方法隔离并在总览列出编号），以及全员 AI 军师 + 私人复盘双通道召回与实时撤权。
+- **配置与开关落地（独立可逆 drop-in）**：
+  - `/etc/dsh-sales/core.json`（保留原件于 `/backup/sales-release-e0601d2/core.json.before`，维持 `root:dsh-sales 0640`）：在 `feishuTargets.knowledge` 下新增 `playbookRoot: "Li4cwdjIgiZVpAkqq8vcLmSTnpf"`（`03_聊单弹药库 / 实战打法模板库（AI自动沉淀）`）、`playbookParentNode: "OeajwbimmiXniYkWH3lcM4RPnHf"`，并在顶层新增 `playbookGovernanceConfirmed: true`。与现有公开知识库及跟进目录零冲突。
+  - 新增独立 drop-in `/etc/systemd/system/dsh-sales-core.service.d/zz-sales-v2-rollout-e0601d2.conf`（留档于 `/backup/sales-release-e0601d2/`），启用以下 7 项开关（原有 `zz-sales-v2-rollout-0b13a4b.conf` 17 项开关、`core.env`、`Caddyfile` 逐字节未改动，合计 **24 项**生产开关生效）：
+    - `DSH_SALES_LEGACY_BOARD_COHORT=1`
+    - `DSH_SALES_PLAYBOOK=1`、`DSH_SALES_PLAYBOOK_SYNC=1`、`DSH_SALES_PLAYBOOK_DISTILL=1`、`DSH_SALES_PLAYBOOK_AUTO_PUBLISH=1`
+    - `DSH_SALES_PLAYBOOK_COACH=1`、`DSH_SALES_PLAYBOOK_REVIEW=1`（全员销售召回）
+  - `DSH_SALES_TEAM_COHORT`（P2-E）与独立老板汇总入口保持关闭。
+- **维护窗口与备份恢复点**：
+  - 首切 `e0601d2`（17:34:59，耗时 28.34s，恢复点 `/backup/dsh-sales/20261228-173459`）完成 8 个飞书子文档自动建档；
+  - 线上实测补齐真实飞书空文档根块 / 默认 `align: 1` 样式兼容、B7 本地已核实证据直提通道、提示词合规边界收紧与单户失败隔离后，于北京时间 18:09:43–18:10:06 切至 **`3dc45be`**（耗时 **22.99 秒**，最终恢复点 `/backup/dsh-sales/20261228-180943`，全部 5 库 `verify_set` 通过；前序程序保留于 `/opt/dsh-sales-workbench-prev-63b2f7c-3dc45be` 及 `/opt/dsh-sales-workbench-prev-0b13a4b-e0601d2`）。仅重启 Core 与网关，M1（`92f417f`）与 Caddy 未重启。
+- **预检与上线后实况验收（2026-12-28 18:12 复核）**：
+  - **云端 Linux Node 24.18.0（`dsh-sales`）**：4 项构建 `--check`、`verify.mjs --checks`、ESM 模块导入、13 套 Phase A+B 全量测试 **206/206 全绿** + B7 增量 21/21 全绿；A2 4B 只读对账在 `VACUUM INTO` 备份副本上 7/7 不变量全为 `true`（`forbiddenReads=0`、`fileHashUnchanged=true`）。
+  - **公网与运行稳态**：`/office-login` 200、`/?sales-entry=workbench` 302、`/boss-board` 401、`/sales/m-api/customers` 401；Core 存储 `ready`、调度运行、豆包语音 `volc.seedasr.auc`、飞书机器人 `connected`；切服后 Core 与网关错误日志均为 **0**。
+  - **首轮真实 AI 自动沉淀与飞书同步验收（`VACUUM INTO` 只读核验）**：
+    - 飞书 `Li4cwdjIgiZVpAkqq8vcLmSTnpf` 下全部 **8 个子文档**状态均为 `sync_frozen=0, sync_status="ok", last_error=""`；
+    - 从线上 8 位在职销售已确认截图客户中安全拦截 1 位跨行组合隐私后，其余 **7 位 7/7 全部完成脱敏提炼与额度结算**（当日累计 `docs_used=7`、`model_calls_used=10`、`input_tokens_used=10,190`、`output_tokens_used=3,051`，10/10 预占均为 `settled`）；
+    - 首轮产出 **7 条实战打法模板**（`PB-0001`–`PB-0007`）：其中 **6 条**（`PB-0001`、`PB-0002`、`PB-0004`、`PB-0005`、`PB-0006`、`PB-0007`）通过全部 6 项安全证明自动生效并已正式推送写入飞书 **`02_需求挖掘`**（`last_synced_revision=7`）；**1 条**（`PB-0003`，`UNVERIFIED_METHOD`）自动隔离并在 **`00_总览与待复核清单`**（`last_synced_revision=3`）中列出待复核编号。
+- **回退方式**：
+  - **仅秒级关闭 Phase A+B 全部新开关**：删除 `/etc/systemd/system/dsh-sales-core.service.d/zz-sales-v2-rollout-e0601d2.conf`，执行 `systemctl daemon-reload && systemctl restart dsh-sales-core`（保留既有 17 项开关与已落库数据）。
+  - **回退程序至 `0b13a4b`**：停 `dsh-office-gateway` 与 `dsh-sales-core`，另取当前库快照（严禁覆盖发布后业务数据），移除 `zz-sales-v2-rollout-e0601d2.conf`、按需还原 `/backup/sales-release-e0601d2/core.json.before` 并换回 `/opt/dsh-sales-workbench-prev-0b13a4b-e0601d2`，重载并重启两项服务。
 
 ### 2026-12-28 11:08 · 主工作台 0b13a4b，全量上线交付包 2~5、入档自动阶段推进、V10 右侧情报栏重构及 7 人确认开关
 
