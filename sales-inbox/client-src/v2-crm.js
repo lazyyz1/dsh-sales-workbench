@@ -561,7 +561,7 @@
         }}));
     }
 
-    function CrmFactsProfile({ id, profileState, detail = null, editable = false, canEditPortrait = false, onRefresh, onProfileUpdated, onSaved, onAskGap = null, onLocateEvidence = null }) {
+    function CrmFactsProfile({ id, profileState, detail = null, editable = false, canEditPortrait = false, compactMissing = false, onRefresh, onProfileUpdated, onSaved, onAskGap = null, onLocateEvidence = null }) {
       const [editing, setEditing] = useState(null);
       const [draftVal, setDraftVal] = useState('');
       const [expandedFields, setExpandedFields] = useState(() => ({}));
@@ -708,13 +708,18 @@
                           })));
               }))))),
 
+        partition.groups.length === 0 && compactMissing && h('p', { className: 'fine', style: { margin: '4px 0 8px' } },
+          '暂未提取到客户事实，上传聊天截图、录音或 MD 后将自动整理。'),
+
         partition.missing.length > 0 && h('div', { className: 'sales-facts-missing' },
           h('button', {
             type: 'button',
-            className: 'sales-facts-missing-toggle',
+            className: compactMissing ? 'v-facts-missing-quiet' : 'sales-facts-missing-toggle',
             'aria-expanded': expandedMissing,
             onClick: () => setExpandedMissing(cur => !cur),
-          }, profileMissingSummary(partition.missing, 4) + '（' + partition.missing.length + ' 项）'),
+          }, compactMissing
+            ? (expandedMissing ? '收起待了解项' : '查看待了解项 / 问军师（' + partition.missing.length + '）')
+            : (profileMissingSummary(partition.missing, 4) + '（' + partition.missing.length + ' 项）')),
           expandedMissing && h('div', { className: 'sales-facts-missing-list' },
             ...partition.missing.map(item => h('div', { key: item.key, className: 'sales-facts-missing-item' },
               h('span', null, item.label),
@@ -2005,6 +2010,7 @@
       const [profileRevision, setProfileRevision] = useState(0);
       const [activityHighlight, setActivityHighlight] = useState(null);
       const [revokedWrite, setRevokedWrite] = useState(false);
+      const [quickToolsOpen, setQuickToolsOpen] = useState(false);
       const scope = useRef(null);
       const registered = useRef(null);
       const version = useRef(null);
@@ -2056,7 +2062,7 @@
         scope.current = controller;
         setDetail(null); setGone(false); setRevokedWrite(false); setEditor(null); setNotice(null); setError('');
         setActiveTab('portrait'); setCenterFeed('chat');
-        setPipelineReceipt(''); setTransferOpen(false);
+        setPipelineReceipt(''); setTransferOpen(false); setQuickToolsOpen(false);
         registered.current = null;
         void load(controller.signal);
         v2Request('/tags/suggestions', { signal: controller.signal }).then(data => {
@@ -2437,6 +2443,13 @@
       const tools = h('details', { ref: toolsRef, className: 'v-more' },
         h('summary', { title: '更多操作', 'aria-label': '更多操作' }, visIcon('dots')),
         h('div', { className: 'v-menu' },
+          v10Ui && editable && h(Fragment, null,
+            visButton('人工纠偏阶段 / 结束', () => { openPopup(null); setEditor({ type: 'stage' }); }, 'opt', 'adjustments-horizontal'),
+            visButton('人工调整评级', () => { openPopup(null); setEditor({ type: 'grade' }); }, 'opt', 'sparkles'),
+            card.stageSource === 'manual' && !card.terminalType && visButton('恢复阶段自动研判', () => {
+              openPopup(null);
+              void run(() => write('crm', { stageMode: 'auto' }), '已恢复自动研判').catch(failure => setNotice({ error: true, text: failure.message }));
+            }, 'opt', 'refresh')),
           visButton('管理跟进计划', openPlans, 'opt', 'calendar-event'),
           visButton('画像与标签', () => openPopup({ portrait: true, title: '画像与标签' }), 'opt', 'user'),
           visButton('最近动态 · ' + events.length, () => { openPopup(null); setCenterFeed('activity'); }, 'opt', 'history'),
@@ -2476,6 +2489,35 @@
                 onClick: event => { try { event.currentTarget.showPicker?.(); } catch {} },
                 onChange: event => setNoteNextDate(event.target.value),
               }))));
+      const hasExtraQuickDraft = noteTags.some(t => t !== '未接通') || Boolean(noteNextDate);
+      const showQuickDrawer = quickToolsOpen || hasExtraQuickDraft;
+      const missSelected = noteTags.includes('未接通');
+      const v10QuickControls = editable && h(Fragment, null,
+        h('div', { className: 'v-quick-compact', 'aria-label': '快捷操作' },
+          noteActions && !blocked && h('button', {
+            type: 'button',
+            className: 'v-quick-miss',
+            'aria-pressed': missSelected,
+            disabled: noteBusy,
+            title: '仅记录拨打未接通，不推进阶段、不计有效沟通',
+            onClick: () => {
+              const next = crmToggleQuickNoteTag(noteTags, '未接通');
+              setNoteTags(next.tags);
+              if (next.clearNextDate) setNoteNextDate('');
+            },
+          }, visIcon('phone', 14), missSelected ? '已选：未接通' : '未接通'),
+          offer('已发资料', 'paper', 'sent'),
+          offer('已接通', 'call', 'talked'),
+          h('button', {
+            type: 'button',
+            className: 'v-quick-more-btn push',
+            'aria-expanded': showQuickDrawer,
+            disabled: noteBusy,
+            onClick: () => setQuickToolsOpen(cur => !cur),
+          }, showQuickDrawer ? '收起补记与约提醒' : '＋ 补记标签 / 约下次')),
+        noteActions && missSelected && !showQuickDrawer &&
+          caption('未接通只记录拨打尝试，不算首联，不推进阶段，也不安排下次跟进日。'),
+        showQuickDrawer && h(Fragment, null, quick, unifiedQuickBar));
       const gradeReviewHint = factsProfile.profile?.grade?.reviewHint || card.grade?.reviewHint || null;
       const gradeReviewHintButton = gradeReviewHint && factsProfile.profile && gradeReviewHint.evidenceId ?
         h('div',{className:'sales-facts-grade-hint'}, gradeReviewHint.reason, h(ProfileOriginal,{profile:factsProfile.profile,item:gradeReviewHint})) : gradeReviewHint && h('button', {
@@ -2490,7 +2532,7 @@
       const askGapCallback = canUseCoach && !card.contactRestricted
         ? label => triggerCoachFromContext('请结合现有画像，用自然不生硬的方式向客户了解「' + label + '」，不要像查户口')
         : null;
-      const renderProfileSection = (includeLegacySummaryCard = false) => {
+      const renderProfileSection = (includeLegacySummaryCard = false, compactMissing = false) => {
         if (factsProfile.mode === 'legacy') {
           return h(Fragment, null,
             includeLegacySummaryCard && h(VisualProfile, { data: plan.data, card, onOpen: fact => openPopup({ fact, title: fact.name }) }),
@@ -2505,6 +2547,7 @@
           detail,
           editable,
           canEditPortrait: editable && actions?.portrait !== false,
+          compactMissing,
           onRefresh: factsProfile.refresh,
           onProfileUpdated: factsProfile.setProfile,
           onSaved: () => { void load(); plan.refresh(); onChanged?.(); },
@@ -2534,6 +2577,60 @@
             : (card.nextFollowAt ? ' · ' + crmDue(card.nextFollowAt) : '')), 'plan'),
           card.terminalReason && contextChip('结案原因', crmEndReasons[card.terminalReason] || crmLegacyEnd[card.terminalReason] || card.terminalReason, null),
           ...crmGradeMarks(card.grade)));
+      const defaultStageBasis = {
+        won: '已登记确认成交',
+        lost: card.terminalReason ? '已结束 · ' + (crmEndReasons[card.terminalReason] || crmLegacyEnd[card.terminalReason] || card.terminalReason) : '客户已结束',
+        sleeping: card.wakeAt ? '当前休眠暂缓 · 唤醒日 ' + card.wakeAt : '当前休眠暂缓',
+        appointed: '客户原话达到 S 级或已核实预约安排，自动进入预约体验',
+        proposal: '客户原话询问价格或课程细节，自动进入方案沟通',
+        contacting: '已有沟通材料入档，自动进入跟进中',
+        new: '新进线，暂未上传沟通材料',
+      };
+      const stageSourceLabel = card.stageSource === 'deal' ? '成交单确认'
+        : card.stageSource === 'manual' ? '人工纠偏'
+        : card.stageSource === 'system' ? '系统同步'
+        : '入档自动更新';
+      const autoStageBasis = (card.stageBasis && String(card.stageBasis).trim()) || defaultStageBasis[card.stage] || '按最新已核实沟通材料自动研判';
+      const gradeCode = card.grade?.grade;
+      const gradeLabel = (crmGrades[gradeCode] || '待评估') + (card.grade?.decayed ? ' · 已降级' : '');
+      const gradeBasis = /^[SABC]$/.test(gradeCode || '') && card.grade?.reason ? card.grade.reason : '';
+      const autoJudgeCard = h('div', { className: 'v-auto-judge', 'aria-label': 'AI 自动研判状态' },
+        h('div', { className: 'v-auto-judge-head' },
+          h('span', { className: 'v-auto-badge' }, visIcon('sparkles', 12), stageSourceLabel),
+          card.disposition?.status === 'waived'
+            ? visPill('无需上传 · ' + (dispositionReasons[card.disposition.reasonCode] || '已确认'))
+            : card.contactRestricted
+              ? visPill('勿扰', 'red')
+              : card.uploadState === 'uploaded'
+                ? visPill('已上传', 'green')
+                : card.uploadState === 'unuploaded'
+                  ? visPill('未上传', 'orange')
+                  : null),
+        h('div', { className: 'v-auto-judge-grid' },
+          h('div', { className: 'v-auto-judge-cell' },
+            h('span', { className: 'v-auto-judge-k' }, '自动阶段'),
+            h('strong', { className: 'v-auto-judge-v' }, crmStages[card.stage] || card.stage || '新客户')),
+          h('div', { className: 'v-auto-judge-cell' },
+            h('span', { className: 'v-auto-judge-k' }, '意向评级'),
+            h('strong', { className: 'v-auto-judge-v' }, gradeLabel))),
+        h('p', { className: 'v-auto-judge-basis' }, autoStageBasis),
+        gradeBasis && h('p', { className: 'v-auto-judge-basis' }, '评级依据：', gradeBasis),
+        gradeReviewHintButton,
+        card.terminalReason && h('div', { className: 'v-auto-judge-status' },
+          visPill('结案：' + (crmEndReasons[card.terminalReason] || crmLegacyEnd[card.terminalReason] || card.terminalReason))),
+        crmGradeMarks(card.grade).length > 0 && h('div', { className: 'v-auto-judge-status' }, ...crmGradeMarks(card.grade)));
+      const hasMeaningfulPlan = Boolean(
+        plan.items.length > 0 ||
+        plan.data?.items?.some(it => !['done', 'cancel'].includes(it.state)) ||
+        plan.data?.guidance ||
+        plan.data?.restriction ||
+        plan.error ||
+        plan.note
+      );
+      const suppressIdleArchive = Boolean(v10Ui && (card.uploadState === 'unuploaded' || card.disposition?.status === 'waived'));
+      const centerTabs = v10Ui && !inspectorHidden && centerFeed !== 'profile'
+        ? [['chat', '聊天与录音'], ['deals', '成交记录'], ['files', '附件']]
+        : [['chat', '聊天与录音'], ['profile', '画像与计划'], ['deals', '成交记录'], ['files', '附件']];
       const privateCard = h(PrivateReviewCard, { id, liveEditable, gone, card,
         revision: detail.version + '/' + evidenceRevision });
       const heading = h('div', { className: 'chatTop' },
@@ -2543,20 +2640,13 @@
             h('h1', { className: 'cut', title: displayName }, displayName), visGrade(card),
             !editable ? visPill('只读') : !v10Ui ? (card.contactRestricted ? visPill('勿扰') :
               visPill(crmStages[card.stage] || '跟进中', 'blue')) : h(Fragment, null,
-              h('button', {
-                type: 'button',
-                className: 'pill blue v-stage-pill',
-                disabled: busy,
-                'aria-label': '编辑阶段',
-                title: '点击切换客户阶段',
-                onClick: () => { openPopup(null); setEditor(cur => cur?.type === 'stage' ? null : { type: 'stage' }); },
-              }, crmStages[card.stage] || '跟进中'),
+              visPill(crmStages[card.stage] || '跟进中', card.stage === 'won' ? 'green' : card.stage === 'appointed' ? 'gold' : 'blue'),
               card.contactRestricted && visPill('勿扰', 'red'))),
           h('div', { className: 'controls' },
             canUseCoach && !card.contactRestricted && visButton(coachReturn ? '回到军师' : '问 AI 军师', () => triggerCoachFromContext(), v10Ui ? 'plain v-ai-btn' : 'plain blue', 'sparkles'),
             editable && visButton('登记成交', () => { openPopup(null); setEditor({ type: 'deal' }); }, 'plain', 'check'),
             wecomCustomerId(id) && visButton('在职交接', () => setTransferOpen(true), 'plain', 'user'),
-            h(CustomerArchive, { key:id, id, revision:detail.version, editable, onSettings:onArchiveSettings }),
+            h(CustomerArchive, { key:id, id, revision:detail.version, editable, onSettings:onArchiveSettings, suppressIdleIssue: suppressIdleArchive }),
             v10Ui && setDrawer && visButton(inspectorHidden ? '展开情报' : '情报栏', toggleInspector, 'plain v-dossier-toggle', 'layout-sidebar-right', {
               'aria-expanded': !inspectorHidden,
               title: inspectorHidden ? '展开右侧核心情报归纳' : '收起右侧核心情报归纳',
@@ -2581,7 +2671,7 @@
         !v10Ui && stageOverview,
         h('div', { className: 'line' },
           h('div', { className: 'tabs', role: 'tablist', 'aria-label': '客户档案内容切换' },
-            ...[['chat', '聊天与录音'], ['profile', '画像与计划'], ['deals', '成交记录'], ['files', '附件']].map(([key, title]) =>
+            ...centerTabs.map(([key, title]) =>
               visButton(title, () => { setCenterFeed(key); setJump(null); }, centerFeed === key ? 'on' : '', null,
                 { key, role: 'tab', 'aria-selected': centerFeed === key })))));
       const dossierIsland = v10Ui && h('aside', { className: 'dossier-island col', 'aria-label': '核心情报归纳' },
@@ -2593,21 +2683,15 @@
         h('div', { className: 'scroll dos-scroll' },
           privateCard,
           h('section', { className: 'dos-block' },
-            h('div', { className: 'dos-label' }, h('span', null, h('i', { className: 'dos-dot accent' }), '推进阶段与状态')),
-            stageOverview),
-          detail.portraitSummary && h('section', { className: 'dos-block dos-summary-block' },
-            h('div', { className: 'dos-label' }, h('span', null, h('i', { className: 'dos-dot warn' }), '客户摘要')),
-            h('p', { className: 'fine' }, detail.portraitSummary)),
-          centerFeed !== 'profile' && h('section', { className: 'dos-block' },
+            h('div', { className: 'dos-label' }, h('span', null, h('i', { className: 'dos-dot accent' }), 'AI 自动研判')),
+            autoJudgeCard),
+          centerFeed !== 'profile' && hasMeaningfulPlan && h('section', { className: 'dos-block' },
             h('div', { className: 'dos-label' }, h('span', null, h('i', { className: 'dos-dot accent' }), '跟进计划')),
             h(VisualTasks, { plan, onManage: openPlans, onEvidence: inspectPlanSource,
               onMaterial: item => openPopup({ title: '准备资料', material: item }) })),
           centerFeed !== 'profile' && h('section', { className: 'dos-block' },
-            h('div', { className: 'dos-label' }, h('span', null, h('i', { className: 'dos-dot ai' }), '四组事实画像')),
-            renderProfileSection(true)),
-          canUseCoach && !card.contactRestricted && h('section', { className: 'dos-block dos-ai-block' },
-            h('div', { className: 'dos-label' }, h('span', null, h('i', { className: 'dos-dot ai' }), 'AI 军师')),
-            visButton(coachReturn ? '回到军师对话 →' : '进入 AI 军师出核价草稿 →', () => triggerCoachFromContext(), 'v-ai-cta', 'sparkles'))));
+            h('div', { className: 'dos-label' }, h('span', null, h('i', { className: 'dos-dot ai' }), '关键客户事实')),
+            renderProfileSection(false, true))));
       const modal = (title, contents) => popup?.recording
         ? h(Modal, { title, variant:'transcript', onClose:()=>openPopup(null) }, contents)
         : h(Modal, { title, variant: popup?.fact ? 'plan-edit' : undefined, onClose: () => openPopup(null) },
@@ -2672,7 +2756,7 @@
         h(VisualConversation, {
           key: id, id, card: chatCard, editable: editable && actions?.quickNote !== false, actions, feed: centerFeed, setFeed: setCenterFeed, heading,
           evidenceRevision, draftStore, shotDrafts, quickShotPicker, onSaved: onMediaSaved, onSubmitNote: saveQuickNote,
-          onDraftChange, jump, quickActions: h(Fragment, null, quick, unifiedQuickBar), onTranscript: transcript, hasNoteTags: !!noteTags.length,
+          onDraftChange, jump, quickActions: v10Ui ? v10QuickControls : h(Fragment, null, quick, unifiedQuickBar), onTranscript: transcript, hasNoteTags: !!noteTags.length,
           onDraftPlan: plan.canCreate && plan.data?.recognition?.available && !plan.locked
             ? sentence => plan.edit({ action: 'create', sentence }) : null,
           legacyActions: editable && (noteTags.length > 0 || noteNextDate) &&

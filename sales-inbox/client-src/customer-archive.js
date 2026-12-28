@@ -43,7 +43,7 @@
       return null;
     }
 
-    function CustomerArchive({ id, revision, editable, onSettings }) {
+    function CustomerArchive({ id, revision, editable, onSettings, suppressIdleIssue = false }) {
       const [state,setState] = useState(null);
       const [open,setOpen] = useState(false);
       const [busy,setBusy] = useState(false);
@@ -97,6 +97,7 @@
       }, [id,revision,editable,tick,busy]);
       const view = state?.id === id && state.revision === revision && state.editable === editable ? state.view : null;
       if (!view) return null;
+      if (suppressIdleIssue && view.state === 'issue' && view.label !== '档案权限待核' && view.label !== '转写失败') return null;
       const label = text => h('span',{className:'v-archive-label'},text);
       if (view.state === 'ready') return h('a',{ className:'v-archive-link', href:view.url, target:'_blank',
         rel:'noopener noreferrer', 'aria-label':'查看飞书档案',title:'上次核验 ' + crmStamp(view.at) },

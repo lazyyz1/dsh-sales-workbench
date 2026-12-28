@@ -143,10 +143,11 @@
 
     function CohortReview({ owner, revision, activeId, onOpen }) {
       const [result, setResult] = useState(null);
-      const [folded, setFolded] = useState(false);
+      const [folded, setFolded] = useState(Boolean(v10Ui));
       const [expanded, setExpanded] = useState(false);
       const [picked, setPicked] = useState(null);
       const reader = useRef(null);
+      const cardRef = useRef(null);
       const active = useRef(activeId);
       active.current = activeId;
       useEffect(() => {
@@ -161,7 +162,7 @@
         if (!day || lastDay.current === day) return;
         lastDay.current = day;
         setExpanded(false);
-        setFolded(false);
+        setFolded(Boolean(v10Ui));
         setPicked(null);
       }, [day]);
       const ok = view?.status === 'ok';
@@ -171,8 +172,20 @@
       useEffect(() => {
         if (!openPopover || typeof window === 'undefined') return;
         const onKey = event => { if (event.key === 'Escape') setFolded(true); };
+        const onPointerDown = event => {
+          const target = event.target;
+          if (cardRef.current && target && typeof cardRef.current.contains === 'function') {
+            try { if (cardRef.current.contains(target)) return; } catch {}
+          }
+          if (target?.closest?.('.cohort-review')) return;
+          setFolded(true);
+        };
         window.addEventListener('keydown', onKey);
-        return () => window.removeEventListener('keydown', onKey);
+        window.addEventListener('pointerdown', onPointerDown, true);
+        return () => {
+          window.removeEventListener('keydown', onKey);
+          window.removeEventListener('pointerdown', onPointerDown, true);
+        };
       }, [openPopover]);
       if (!view || v2Token?.cohortReviewFor !== owner) return null;
       const selected = picked?.day === day && picked?.id === activeId;
@@ -228,6 +241,7 @@
       const stateClass = clear ? ' is-clear' : partial ? ' is-partial' : '';
       return h('div', { className: 'cohort-review-sky' },
         h('section', {
+          ref: cardRef,
           className: 'cohort-review' + (compact ? ' compact' : '') + stateClass,
           'aria-label': '上个业务日新客待核对',
         },

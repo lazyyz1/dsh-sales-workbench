@@ -395,7 +395,7 @@
           overnightCardEntry(overnight, onOpen),
           h('div', { className: 'row' },
             h('label', { className: 'row grow search' }, visIcon('search'),
-              h('input', { type: 'search', value: search, maxLength: 40, placeholder: '客户、机构或下一步',
+              h('input', { type: 'search', value: search, maxLength: 40, placeholder: '搜索客户、机构或微信号',
                 'aria-label': '搜索客户', onChange: e => onSearch(e.target.value) }),
               h('kbd', { className: 'desk' }, 'Ctrl K')),
             visTool('adjustments-horizontal', '更多筛选', showFilters, 'filter'))),
@@ -430,7 +430,7 @@
           footerTotal != null ? footerTotal + ' 位客户' : '已载入 ' + items.length + ' 位'),
           totals && visButton('勿扰 ' + totals.stop, toggleStop, group === 'stop' ? 'txt' : 'plain quiet', 'bell-off'),
           visButton('筛选', showFilters, 'plain quiet v-only-filter', 'adjustments-horizontal'),
-          showAgenda && visButton('我的安排' + (Number.isSafeInteger(agendaCount) && agendaCount > 0 ? ' ' + agendaCount : ''),
+          showAgenda && Number.isSafeInteger(agendaCount) && agendaCount > 0 && visButton('我的安排 ' + agendaCount,
             showAgenda, 'plain quiet', 'calendar-time', { title: '打开我的跟进安排与到期提醒队列' })),
         h(VisSplit, { side: 'left' }));
     }
