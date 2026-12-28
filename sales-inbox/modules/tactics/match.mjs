@@ -17,7 +17,7 @@ const product = value => id(value?.productId ?? value);
 // Prefer verified customer speech. A question can request coaching on a hypothetical objection,
 // but it never becomes a customer fact or price report.
 export function tacticTags({lead,rating,grade,actorTier,messages=[],intent={},stage=lead?.crmV2?.stage,
-  question='',suggestionId,strategies=[],latestCall}={}) {
+  question='',suggestionId,strategies=[],latestCall,verifiedSignals}={}) {
   const active = rating?.active ?? (rating?.items?.length===1 ? rating.items[0] : null);
   const products = [...new Set((intent.products ?? []).map(product).filter(Boolean))];
   const productId = product(active) || id(lead?.intentProductId) || (products.length===1 ? products[0] : '');
@@ -27,7 +27,7 @@ export function tacticTags({lead,rating,grade,actorTier,messages=[],intent={},st
     !/^(manual|sales_note|销售补记)$/.test(m.source) && !/转述|转告|听说|(?:同事|朋友|家长|第三方|他|她)(?:说|表示)/.test(m.text));
   const evidence = speech.map(m=>m.text).join('\n');
   const signals = objections.some(([pattern])=>pattern.test(evidence)) ? evidence : question;
-  const objectionTags = objections.filter(([pattern])=>pattern.test(signals)).flatMap(([,tags])=>tags);
+  const objectionTags = verifiedSignals !== undefined ? verifiedSignals?.objectionTags ?? [] : objections.filter(([pattern])=>pattern.test(signals)).flatMap(([,tags])=>tags);
   const signal = evidence+'\n'+question;
   const selected = new Set([suggestionId,stage,...strategies]);
   if (stage==='new' || /破冰|开场/.test(signal)) selected.add('icebreak');
@@ -37,12 +37,17 @@ export function tacticTags({lead,rating,grade,actorTier,messages=[],intent={},st
   if (/团报|锁位/.test(signal)) selected.add('group_lock');
   if (intent.custom || /定制|高客单/.test(signal)) selected.add('custom');
   const scenarioTags = [...selected].flatMap(key=>Object.hasOwn(scenarios,key) ? [key,...scenarios[key]] : []);
-  return {productId,actorTier:tier,objectionTags,scenarioTags};
+  return {productId:verifiedSignals?.productId || productId,actorTier:verifiedSignals?.actorTier || tier,
+    objectionTags,scenarioTags:verifiedSignals?.scenarioTags ?? scenarioTags};
 }
 
 export function matchTactics(db,sourceEnv,tenantKey,context) {
   const tags = tacticTags(context);
-  const options = {...tags,sourceEnv,tenantKey,limit:3,readOnly:true,withVersion:true};
+  // The old library also stores Chinese aliases. An empty verified set must not act as a wildcard.
+  const objectionTags=context.verifiedSignals===undefined ? tags.objectionTags :
+    tags.objectionTags.length ? tags.objectionTags.flatMap(tag=>objections.find(([,values])=>values[0]===tag)?.[1] ?? [tag]) : [];
+  const options = {...tags,objectionTags,sourceEnv,tenantKey,limit:3,readOnly:true,withVersion:true,
+    noObjection:context.verifiedSignals!==undefined && !objectionTags.length};
   const genericOnly = !tags.objectionTags.length && !tags.scenarioTags.length;
   const exact = recallApprovedTactics(db,{...options,genericOnly});
   if (exact.length || genericOnly) return exact;

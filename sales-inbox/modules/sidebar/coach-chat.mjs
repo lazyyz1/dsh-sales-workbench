@@ -11,13 +11,12 @@ import { assertSalesTenant, boundedText, fields, invalid, missing, mobileTenantR
 import { changed, fingerprint } from './coach-chat-scope.mjs';
 import { listChats, readChat } from './coach-chat-store.mjs';
 import { canAnswerWithoutLookup, suggestions, resolveIntent, understandingContext } from './coach-chat-intent.mjs';
-import { isOfficialPricingSource, pricingOptions, projectKnowledge, scanUnauthorizedPromises, screenUnauthorizedPromises,
-  tacticOutputAllowed } from './pricing-source-guard.mjs';
+import { isOfficialPricingSource, pricingOptions, projectKnowledge, scanUnauthorizedPromises, screenUnauthorizedPromises } from './pricing-source-guard.mjs';
 import { matchingStrategies, screensCoachStream } from './coach-model.mjs';
 import { customerAmounts, stripKnowledgeMarkers, verifyPrices } from './coach-prices.mjs';
 import { asksPrivate } from './knowledge-index.mjs';
 import { attachBasis, verifyNextStep } from './coach-basis.mjs';
-import { currentCoachStamps, officialRefs, selectCoachTactics, stampsCurrent, withCoachTactics } from './coach-tactics.mjs';
+import { assertCurrentInternalDependencies, policyStamp, historyOutputGuard, currentCoachStamps, officialRefs, selectCoachTactics, stampsCurrent, withCoachTactics } from './coach-tactics.mjs';
 
 const base = '/sales/m-api/coach/';
 export const chatSpec = { path:base+'chat', kind:'exact', transport:'web', access:'team', bodyLimit:64*1024 };
@@ -86,7 +85,7 @@ export function reviewDraftPrices(row,index,pricing={},currentStamps) {
   const fresh=used.filter(source=>!source.priceStale);
   // 只复核落库时已核准的引用，不能从别的句子、别的草稿或后续轮次借用依据。
   const answer=safeAdvice(row.answer);
-  const accept=row.tacticStamps ? tacticOutputAllowed([]) : undefined;
+  const accept=historyOutputGuard(row);
   if (row.tacticStamps) {
     if (answer.nextStep && (!accept(answer.nextStep) || !verifyNextStep(answer.nextStep))) delete answer.nextStep;
     answer.refs=officialRefs(answer.refs,used);
@@ -107,7 +106,7 @@ export function reviewDraftPrices(row,index,pricing={},currentStamps) {
 
 export const privateQueryNotice='军师不提供客户档案查询，请到客户档案里按权限查看。';
 
-export async function answerChat({ options, pricing=pricingOptions(options), input, prepared, turn, context, signal, send, check, open,
+export async function answerChat({ options, personId, pricing=pricingOptions(options), input, prepared, turn, context, signal, send, check, open,
   lead, onSelection }) {
   const { generate, loadKnowledge, readProfile, understandingMs = 4500, timeoutMs = 60000 } = options;
   const { question, pastedText, customerId, suggestionId, generation, requestId } = input;
@@ -144,7 +143,8 @@ export async function answerChat({ options, pricing=pricingOptions(options), inp
   const missingFact=result.hit===false && !customerId && !intent.required && !canAnswerWithoutLookup(context);
   const blocked=privateQuery || result.privateQuery || missingFact || differences?.length;
   const selection = !blocked && selectCoachTactics(options,pricing,{...context,
-    intent:{...intent,products:result.products?.length ? result.products : intent.products}},lead);
+    signalMessages:prepared.signalMessages,guard:prepared.guard,policy:prepared.policy,
+    intent:{...intent,products:result.products?.length ? result.products : intent.products}},lead,personId);
   if (selection) onSelection?.(selection);
   const modelContext = withCoachTactics(context,selection);
   const {knowledge} = modelContext;
@@ -239,7 +239,7 @@ export function historyAnswer(row, stale, index, pricing={},currentStamps) {
     const remaining = (row.references ?? []).filter(([,stamp]) => index.has(stamp))
       .map(([ref,stamp]) => projectKnowledge(index.get(stamp),{...index.get(stamp),ref},pricing));
     Object.assign(shown, verifyPrices(body,remaining,answer.priceVerification.citations,{ ...pricing, strict:true, partial:true,
-      reports:stale?[]:row.reports,replay:true,accept:row.tacticStamps ? tacticOutputAllowed([]) : undefined }));
+      reports:stale?[]:row.reports,replay:true,accept:historyOutputGuard(row) }));
     shown.priceVerification.priceUnverified ||= answer.priceVerification.priceUnverified;
   }
   return { ...shown, text:shown.text+note, stale:true, drafts:[] };
@@ -301,6 +301,7 @@ export function chatReadRoutes(options) {
     const deadline = AbortSignal.any([request.signal, AbortSignal.timeout(10000)]);
     const wait = work => whileActive(deadline,work);
     const pricing=pricingOptions(options,identity.actor.tenantId);
+    const expectedPolicy=rows.some(row=>row.tacticStamps?.length) ? policyStamp(options) : undefined;
     const index = await reviewReferences(rows,loadKnowledge,wait,pricing);
     const versions = new Map();
     for (const row of rows) {
@@ -313,8 +314,10 @@ export function chatReadRoutes(options) {
     }
     const { lead, rows:current, ...info } = read();
     const source = lead && chatMaterials(lead,options);
-    const stamps = currentCoachStamps(options,pricing,current);
+    const stamps = currentCoachStamps(options,pricing,current,identity.person.id);
     const messages = current.flatMap(row => {
+      if (stampsCurrent(row,stamps)) assertCurrentInternalDependencies({options,identity,pricing,
+        inheritedStamps:row.tacticStamps,expectedPolicy});
       const stale = !materialsCurrent(row,source) || !batchStampsCurrent(row,versions);
       return [{ ...row.user, at:row.at }, historyAnswer(row,stale,index,pricing,stamps)];
     });

@@ -76,6 +76,8 @@ import { createSalesReadTools } from '../modules/read-tools/index.mjs';
 import { isReadToolsPath, READ_TOOLS_PATH } from '../modules/read-tools/registry.mjs';
 import { readToolError } from '../modules/read-tools/routes.mjs';
 import { createEvidenceRoutes } from '../modules/merge/evidence-routes.mjs';
+import { createPlaybookService } from '../modules/playbook/index.mjs';
+import { createFollowupFeishuTransport } from '../followup-feishu.mjs';
 import { createPrivateReviews } from '../modules/private-review/index.mjs';
 import { createPrivateReviewWorker } from '../modules/private-review/worker.mjs';
 import { materialFocusEnabled, overnightCardEnabled, privateReviewEnabled, privateReviewLimits, pricingSourceGuardEnabled } from '../modules/merge/auto-filing-policy.mjs';
@@ -1099,7 +1101,16 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     accounts, teamLogin, feishuLogin, wecomLoginConfig, companyIdentity, readOnlyResponse, readSyncConfig, storage, settings,
   });
   const workspaceAsset = (file, type) => staticAsset(join(HERE, file), type);
-  const coachServices = { storage, sourceEnv, pricingSourceGuard:() => pricingSourceGuardEnabled(sourceEnv), mobileAuth: mobileLogin.mobileAuth, budget: mobileAiBudget, now,
+  const playbookService=createPlaybookService({storage,sourceEnv,config,sandbox,accounts,now,clock,logger,
+    pauseAi,portraitAcceptance,distillModel:config.distillModel,mergeModel:config.mergeModel,
+    readFollowupTarget:()=>feishuTargets.value('followup',settings.get('followup')),
+    readKnowledgeTarget:()=>feishuTargets.knowledge() ?? {tenantKey:mobileTenant()},
+    transport:config.playbookTransport ?? (()=>{
+      const api=feishuTransport.application();
+      return api && createFollowupFeishuTransport(api,{accessTokenFor:feishuLogin.followupAccessToken});
+    })});
+  const coachServices = { storage, sourceEnv, playbookService, restrictionPolicy:playbookService.restrictionPolicy,
+    pricingSourceGuard:() => pricingSourceGuardEnabled(sourceEnv), mobileAuth: mobileLogin.mobileAuth, budget: mobileAiBudget, now,
     loadKnowledge: loadCoachKnowledge, generate: createCoachModel({ modelOptions, fetchImpl: rawFetch, ai, sandbox }) };
   const customerCoach = { ...coachServices, customerFacts, gradeView:chatGrading.view, customerAccess, chatWorkspace, dossiers, readRecordings:readMaterials,
     readProfile, ratingFor:gradeSuggestions.rating, confirmedBatch:config.confirmedBatch ?? mobileEvidence.confirmedBatch,
@@ -1374,6 +1385,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     release = config.schedulerLeaseHeld ? null : acquireSchedulerLease(folder);
     try {
       storage.open();
+      playbookService.prepare();
       try {
         const service = resolveScreenshotVlm(config.screenshotVlm, modelOptions);
         (logger.info ?? logger.log)?.call(logger, screenshotServiceLabel(service));
@@ -1393,6 +1405,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     recordings.resume();
     daemon.start();
     scheduler.start();
+    playbookService.start();
     reviewWorker.start();
     externalDelivery?.start();
     const services = [...(config.alertDeliveryServices ?? [])];
@@ -1410,7 +1423,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     active = false;
     reviewWorker.stop();
     coachKnowledge.stop();
-    return Promise.all([externalDelivery?.stop(), mobileEvidence.stop(), alertDelivery?.stop(), feishuBot.stop(), scheduler.stop(), followup.pause(), recordings.pause()]);
+    return Promise.all([playbookService.stop(), externalDelivery?.stop(), mobileEvidence.stop(), alertDelivery?.stop(), feishuBot.stop(), scheduler.stop(), followup.pause(), recordings.pause()]);
   }
   function stop() {
     return stopping ??= (async () => {

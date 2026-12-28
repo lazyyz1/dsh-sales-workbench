@@ -45,6 +45,13 @@ function apply(db,group='one',options={}) {
     sources:[{sourceType:'paste_note',sourceRef:'ref-'+group}], ...options });
 }
 
+test('B08 正常渠道用语可用，明确标识仍拦截',()=>{
+  for (const text of ['先用微信文字温和破冰','征得同意后再约简短电话沟通'])
+    assert.equal(g.scanPrivacyLeaks(text),false,text);
+  for (const text of ['微信号','微信：abc','电话：13900000000','手机号','学员名','客户名','wxid_mock','电话为','微信ID'])
+    assert.equal(g.scanPrivacyLeaks(text),true,text);
+});
+
 test('B08 / B42 六类商业权益覆盖 17 例、变体、旧核价和 P0，不被否定或分隔绕过',()=>{
   const samples = ['报名后有效期多半年','免费加3节一对一辅导','多给两个月陪跑','多送两次一对一答疑',
     '额外给一次上门服务','打八折','三五千','买一送一','保底招生','赠30天会员','延长半年有效期',

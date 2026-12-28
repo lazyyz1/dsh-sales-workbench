@@ -1,3 +1,5 @@
+import { disableInTransaction } from './distiller.mjs';
+import { normalizeContentHash } from './guard.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { isFeishuPermissionDenied } from '../../feishu-api.mjs';
 import { RequestError } from '../../core/request-error.mjs';
@@ -424,7 +426,7 @@ function acceptEdit(db, t, card, digest, now) {
       next, next, now, digest, now, ...key, t.policy_version);
   requireProof(updated.changes === 1);
   db.prepare('INSERT INTO sales_playbook_content_versions (tenant_key,template_id,content_version,content_hash,created_at) VALUES (?,?,?,?,?)')
-    .run(t.tenant_key, t.template_id, next, hash(snapshot(card)), now);
+    .run(t.tenant_key, t.template_id, next, normalizeContentHash({ ...t, ...card }), now);
   const copied = db.prepare('INSERT INTO sales_playbook_template_sources (tenant_key,template_id,content_version,source_group_id,' +
     'customer_id,corp_id,source_type,source_ref,source_version,grant_revision,source_status,document_id,document_revision,created_at) ' +
     'SELECT tenant_key,template_id,?,source_group_id,customer_id,corp_id,source_type,source_ref,source_version,grant_revision,' +
@@ -432,22 +434,6 @@ function acceptEdit(db, t, card, digest, now) {
     "WHERE tenant_key=? AND template_id=? AND content_version=? AND source_status='valid'").run(next, now, ...key);
   requireProof(copied.changes > 0, identity, 'SOURCE_UNVERIFIED');
   revision(db, { ...t, ...card, content_version: next }, 'feishu_human_edit', now);
-}
-
-function disable(db, t, now) {
-  db.prepare("UPDATE sales_playbook_templates SET status='human_disabled',recall_paused=1,policy_version=policy_version+1," +
-    "updated_at=? WHERE tenant_key=? AND template_id=?").run(now, t.tenant_key, t.template_id);
-  const groups = db.prepare('SELECT DISTINCT source_group_id FROM sales_playbook_template_sources ' +
-    'WHERE tenant_key=? AND template_id=? AND content_version=? ORDER BY source_group_id')
-    .all(t.tenant_key, t.template_id, t.content_version).map(s => s.source_group_id);
-  const normalized = renderBody(t).join('').normalize('NFKC').toLowerCase().replace(/[\s\p{P}]/gu, '');
-  const tokens = [...new Set(Array.from(normalized, (_, i) => normalized.slice(i, i + 2)))].slice(0, 128);
-  db.prepare('INSERT INTO sales_playbook_suppressions (tenant_key,suppression_id,origin_template_id,scene_key,style_tag,' +
-    'objection_tags_json,normalized_fingerprint,token_set_json,source_group_fingerprint,applicability_fingerprint,disabled_at) ' +
-    'VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(t.tenant_key, randomUUID(), t.template_id, t.scene_key, t.style_tag,
-      t.objection_tags_json, hash(normalized), JSON.stringify(tokens), hash(groups),
-      hash([t.method_class, t.target_grades_json, t.exclude_when_json]), now);
-  revision(db, { ...t, status: 'human_disabled', policy_version: t.policy_version + 1 }, 'feishu_human_delete', now);
 }
 
 function pullMap(db, row, doc, templates) {
@@ -579,7 +565,7 @@ export async function syncPlaybookPull({ db, api, tenantKey, spaceId, rootNodeTo
             requireProof(onHumanDisable.constructor.name !== 'AsyncFunction', identity, 'ASYNC_DISABLE_UNSUPPORTED');
             const result = onHumanDisable({ db, tenantKey, template: t, templateId: t.template_id, now });
             requireProof(!result?.then && result !== false && result?.ok !== false, identity, 'DISABLE_REJECTED');
-          } else disable(db, t, now);
+          } else disableInTransaction(db, { tenantKey, templateId:t.template_id, now });
           disabled.push(t.template_id);
         }
         checkpoint(db, row, doc, map, now);

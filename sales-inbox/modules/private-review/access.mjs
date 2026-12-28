@@ -4,7 +4,7 @@ import { customerTransfers } from '../../customer-transfers.mjs';
 import { isContactRestricted } from '../../purchase-grading.mjs';
 import { RequestError } from '../../core/request-error.mjs';
 import { assertSalesTenant, missing, tenantForbidden } from '../mobile-api/shared.mjs';
-import { pricingSourceGuardEnabled, privateReviewEnabled, privateReviewDraftsEnabled, reviewTacticsEnabled } from '../merge/auto-filing-policy.mjs';
+import { pricingSourceGuardEnabled, privateReviewEnabled, privateReviewDraftsEnabled, reviewTacticsEnabled, reviewPlaybookEnabled } from '../merge/auto-filing-policy.mjs';
 import { followupPool } from '../../followup-pool.mjs';
 import { contactPolicy } from '../../customer-ai-context.mjs';
 import { contactType } from '../../customer-fact-materials.mjs';
@@ -31,11 +31,11 @@ export function futureOpenPlans(items, at, today) {
     (item.day===today && item.start && instantForDate(item.day,item.start)>at)));
 }
 
-function futurePlans(db, tenant, lead, rating, at) {
+export function futurePlans(db, tenant, lead, rating, at) {
   const today = dateInTimezone(at);
   const input = planInputs(db,tenant,[lead]).get(lead.id);
   const { items } = projectPlans({...input,rating},at,today);
-  return futureOpenPlans(items, at, today).map(item => [item.id,item.version,item.day,item.start,item.end]);
+  return futureOpenPlans(items, at, today);
 }
 
 export function createReviewAccess({ storage, accounts, customerAccess, workspaceTenant, ratingFor, contactView, sourceEnv, mobileAuth, now = Date.now }) {
@@ -71,14 +71,16 @@ export function createReviewAccess({ storage, accounts, customerAccess, workspac
     // 旧承诺守卫或不同核价模式的回执不能被本人卡、隔夜卡复用。
     const mode = '2:' + (pricingSourceGuardEnabled(sourceEnv) ? 'official:' : 'legacy:') +
       (privateReviewDraftsEnabled(sourceEnv,personId) ? 'drafts' : 'review') +
-      (reviewTacticsEnabled(sourceEnv,personId) ? ':tactics' : '');
+      (reviewTacticsEnabled(sourceEnv,personId) ? ':tactics' : '') +
+      (reviewPlaybookEnabled(sourceEnv,personId) ? ':playbook-v1' : '');
     const limits = [lead.contactRestriction,lead.crmV2.nextFollowAt,manual,view?.contactCorrection,
       view?.controls.channel,view?.controls.visit,view?.controls.permission,
       rating?.canProactiveOutreach===false,rating?.globalStop,
       ...(rating?.items ?? []).map(item => [item.id,item.name,item.permittedOutreach,item.restriction])];
     const plans = futurePlans(db,person.feishu_tenant,lead,rating,now());
-    if (plans.length) limits.push(plans);
-    return { lead, rating, hasFuturePlan:plans.length>0, fields:{
+    if (plans.length) limits.push(plans.map(item=>[item.id,item.version,item.day,item.start,item.end,
+      ...(mode.includes(':playbook-v1') ? [item.purchaseId] : [])]));
+    return { lead, rating, plans, hasFuturePlan:plans.length>0, fields:{
       tenant_key:person.feishu_tenant, corp_id:lead.wecom.corpId, owner_person_id:personId,
       creator_person_id:personId, employment_epoch:JSON.stringify([person.sales_epoch, credential]),
       customer_id:customerId, owner_relation_version:digest([personId,customerTransfers(lead)]),

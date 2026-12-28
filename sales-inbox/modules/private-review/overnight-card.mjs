@@ -130,7 +130,8 @@ function reuse(db,row,identity,allowed,{access,valid},env) {
   const owner = identity.person.id;
   try {
     const current = access.scope(db,row.customer_id,owner,identity,identity.session.bindingId);
-    if (!valid(db,row,current) || current.hasFuturePlan) return null;
+    // The shared validator checks the same proof, versions and source freshness as the detail view.
+    if (current.hasFuturePlan || !valid(db,row,current)) return null;
   } catch (error) {
     if ([403,404,409].includes(error.status)) return null;
     throw error;

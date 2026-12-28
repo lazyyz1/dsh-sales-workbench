@@ -100,7 +100,7 @@ export function chatMaterials(lead, options, question='') {
     }
   }
   const portrait = portraitSources(dossiers?.view(lead), available, used);
-  return { history, recordings, messages, quotable:messageQuotes(selected), portrait, latestCall, available, materialStamps:[...used] };
+  return { history, recordings, messages, signalMessages:selected, quotable:messageQuotes(selected), portrait, latestCall, available, materialStamps:[...used] };
 }
 
 export function materialsCurrent(row, source) {

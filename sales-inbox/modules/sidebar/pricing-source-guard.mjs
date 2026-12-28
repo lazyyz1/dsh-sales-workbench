@@ -1,3 +1,4 @@
+import { STYLE_TAGS, PITFALL_TEXT_MAP, SCENE_KEYS, OBJECTION_TAGS } from '../playbook/vocabulary.mjs';
 import { containsContact } from '../mobile-api/shared.mjs';
 
 // 认证只存在于当前进程。快照反序列化后须由索引重新解析，模型、请求和历史 JSON 均不能签发。
@@ -127,12 +128,19 @@ export function splitAiContext({officialKnowledge=[],customerEvidence=[],interna
   // 只接收已经脱敏的文本和标签。身份、原件、金额事实和其他嵌套对象均不透传。
   const cleanText = s => typeof s==='string' && s.trim() && !containsContact(s) &&
     !/https?:\/\/|@|(?:微信|手机号|订单号|客户编号|员工编号)[:：]/i.test(s);
+  const internalMarker=text=>/internalplaybook|playbookid|pb\d{4,}/.test(
+    text.normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{Cf}]/gu,''));
   const tactics=internalTactics.filter(row=>current(row,tenantKey)).flatMap(row=>{
     if (playbook(row)) {
       const thinkingLogic=row.thinkingLogic ?? row.thinking_logic;
       const replySkeleton=row.replySkeleton ?? row.reply_skeleton;
-      return cleanText(thinkingLogic) && cleanText(replySkeleton) ?
-        [{usage_scope:'internal_playbook',thinkingLogic,replySkeleton}] : [];
+      if (!cleanText(thinkingLogic) || !cleanText(replySkeleton) ||
+          internalMarker(thinkingLogic) || internalMarker(replySkeleton)) return [];
+      const style=row.style ?? row.style_tag;
+      const pitfallHints=list(row.pitfallHints).filter(h=>Object.values(PITFALL_TEXT_MAP).includes(h));
+      const tags=list(row.tags).filter(tag=>SCENE_KEYS.includes(tag) || OBJECTION_TAGS.includes(tag));
+      return [{usage_scope:'internal_playbook',...(STYLE_TAGS.includes(style) && {style}),thinkingLogic,replySkeleton,
+        ...(Array.isArray(row.pitfallHints) && {pitfallHints}),...(Array.isArray(row.tags) && {tags})}];
     }
     const text=row.tacticText ?? row.tactic_text ?? row.text;
     return cleanText(text) ? [{usage_scope:'internal_tactic',text,tags:list(row.tags).filter(cleanText)}] : [];
@@ -157,7 +165,7 @@ export function tacticOutputAllowed(internalTactics) {
     const normalized = compactText(text).replace(/(?<!确)保效果/g,'保证效果')
       .replace(/(?:赠|送)(?:给?[您你])?[一二三四五六七八九十\d]+(?:节|堂|次|套)课/g,'赠课');
     if (normalized!==compactText(text) && scanUnauthorizedPromises(normalized).length) return false;
-    if (hasPlaybook && /internalplaybook|playbookid|pb\d{4,}/.test(value)) return false;
+    if (hasPlaybook && (/internalplaybook|playbookid|pb\d{4,}/.test(value) || scanUnauthorizedPromises(normalized).length)) return false;
     return !/internaltactics|tacticid|caseid/.test(value) && !excerpts.some(part=>value.includes(part));
   };
 }

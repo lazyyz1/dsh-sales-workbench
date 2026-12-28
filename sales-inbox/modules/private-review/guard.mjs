@@ -72,7 +72,7 @@ export function reviewContact(lead,rating,source,now) {
     [active,...(rating?.items ?? [])].some(item=>item?.restriction?.allowance?.day>day);
   const deny = title => planPermission(lead,rating,{kind:'message',channel:'wecom_text',day,title},
     {textOnly:guard.textOnly,refused}).code;
-  return { ...source,policy,guard,future,deny,verifyTarget:Boolean(deny('核实意向事项') || refused.length) };
+  return { ...source,policy,guard,future,deny,refusedTargets:refused,verifyTarget:Boolean(deny('核实意向事项') || refused.length) };
 }
 
 export function guardPrivateReview(raw,{source,knowledge=[],draftsEnabled,allowOutput,...pricing}) {

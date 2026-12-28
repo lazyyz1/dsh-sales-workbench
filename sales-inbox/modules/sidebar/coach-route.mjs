@@ -1,7 +1,6 @@
 import { enforceContact } from './coach-facts.mjs';
-import { coachTacticsEnabled } from '../merge/auto-filing-policy.mjs';
-import { tacticLinksCurrent } from '../tactics/index.mjs';
-import { currentCoachStamps, officialRefs, selectCoachTactics, stampsCurrent, withCoachTactics } from './coach-tactics.mjs';
+import { coachTacticsEnabled, coachPlaybookEnabled } from '../merge/auto-filing-policy.mjs';
+import { assertCurrentInternalDependencies, policyStamp, currentCoachStamps, officialRefs, selectCoachTactics, stampsCurrent, withCoachTactics } from './coach-tactics.mjs';
 import { randomUUID } from 'node:crypto';
 import { coachConversations, fingerprint, changed } from './coach-conversations.mjs';
 import { batchStampsCurrent, chatMaterials, coachTimeline, latestTranscript, materialsCurrent,
@@ -109,6 +108,9 @@ function createRoute(options, generalOnly, chat = false) {
     const body = await jsonBody(request, coachRouteSpec.bodyLimit);
     const input = chat ? parseChat(body) : parseInput(body, generalOnly);
     const pricing=pricingOptions(options,identity.actor.tenantId);
+    const personId=identity.person.id;
+    const anyInternal=()=>coachTacticsEnabled(options.sourceEnv) || coachPlaybookEnabled(options.sourceEnv,personId);
+    const expectedPolicy=anyInternal() ? policyStamp(options) : undefined;
     const general = generalOnly || chat && !input.customerId;
     const { customerId, corpId, externalId, pastedText = '', question, batchIds = [], contextBatchIds = [],
       preset, generation, requestId } = input;
@@ -148,6 +150,7 @@ function createRoute(options, generalOnly, chat = false) {
     const events = [];
     let output, heartbeat, watchdog, cancelled = false, charCount = [...pastedText, ...question].length;
     function event(name, data) {
+      if (['delta','answer','drafts'].includes(name) && (selection || inheritedStamps?.length)) checkedLead();
       if (!chat) events.push([name, data]);
       output.enqueue(encoder.encode('event: ' + name + '\ndata: ' + JSON.stringify(data) + '\n\n'));
     }
@@ -215,7 +218,7 @@ function createRoute(options, generalOnly, chat = false) {
       const source = general ? null : chatMaterials(currentLead(),options,promptQuestion);
       enforceContact(source);
       const excluded = [];
-      const stamps = currentCoachStamps(options,pricing,rows);
+      const stamps = currentCoachStamps(options,pricing,rows,personId);
       const valid = rows.filter(row => {
         if (stampsCurrent(row,stamps) && materialsCurrent(row,source) && referencesCurrent(row,index) && batchStampsCurrent(row,versions)) return true;
         excluded.push(row.answer.messageId);
@@ -247,7 +250,7 @@ function createRoute(options, generalOnly, chat = false) {
       const source = materials(currentLead());
       const prior = turn.saved ?? turn.previous;
       let invalidated = prior && prior.sourceVersion !== source.sourceVersion;
-      if (prior?.tacticStamps && !stampsCurrent(prior,currentCoachStamps(options,pricing,[prior]))) invalidated = true;
+      if (prior?.tacticStamps && !stampsCurrent(prior,currentCoachStamps(options,pricing,[prior],personId))) invalidated = true;
       const batches = new Map(), batchVersions = new Map();
       const inherited = !invalidated && prior ? prior.batchVersions.keys() : [];
       for (const batchId of new Set([...requested, ...inherited])) {
@@ -284,15 +287,16 @@ function createRoute(options, generalOnly, chat = false) {
       }));
       // 旧协议按原事件原样重放。守卫或快照变化时拒绝旧回执，不能直接回放旧 delta。
       const version = ['p15a',pricing,result,result.knowledge.evidence,result.knowledge.catalog];
-      if (coachTacticsEnabled(options.sourceEnv) && !result.privateQuery && !result.differences?.length &&
+      if (anyInternal() && !result.privateQuery && !result.differences?.length &&
           !(result.hit===false && !canAnswerWithoutLookup({question,turns:prepared.turns}))) {
         const lead = checkedLead();
         const customer = lead && crmCardView(lead,chatWorkspace.customerFactsCompact(lead),{now:now()});
         select(selectCoachTactics(options,pricing,{knowledge:result.knowledge,question,suggestionId:preset,
-          messages:prepared.messages,grade:customer?.grade.grade,stage:customer?.stage,systemTags:customer?.systemTags,
-          intent:{products:result.products},screenshots:prepared.screenshots,pastedText},lead));
+          messages:prepared.messages,signalMessages:prepared.selected,grade:customer?.grade.grade,stage:customer?.stage,systemTags:customer?.systemTags,
+          intent:{products:result.products},screenshots:prepared.screenshots,pastedText},lead,personId));
         if (selection) {
-          version.push(selection.links.map(({caseId,version})=>[caseId,version]),selection.stamps);
+          if (selection.usedPlaybook) version.push(selection.tacticLinks,selection.playbookLinks,selection.stamps);
+          else version.push(selection.tacticLinks.map(({caseId,version})=>[caseId,version]),selection.stamps);
           knowledgeVersion = fingerprint(version);
           return {...result,knowledge:selection.parts.officialKnowledge};
         }
@@ -302,25 +306,22 @@ function createRoute(options, generalOnly, chat = false) {
     }
     // 其他连接提交看 data_version，同一连接的提交看 total_changes()。
     // 只在有写入时重读材料，避免每个模型分块都装载全部录音与聊天。
-    let checkpoint, checkpointDb;
+    let checkpoint, checkpointDb, dependencyProof;
     function checkedLead() {
       const lead = currentLead(true);
-      if ((selection || inheritedStamps) && !coachTacticsEnabled(options.sourceEnv)) throw changed();
       if (!general || selection || inheritedStamps) {
         const { db, stamp } = storage.read?.(db => ({ db, stamp:db.prepare(
           'SELECT data_version || char(58) || total_changes() AS stamp FROM pragma_data_version').get().stamp })) ?? {};
         if (stamp === undefined || db !== checkpointDb || stamp !== checkpoint) {
-          if (selection && !tacticLinksCurrent(db,pricing.tenantKey,selection.links)) throw changed();
-          if (inheritedStamps) {
-            const proof = {tacticStamps:inheritedStamps};
-            if (!stampsCurrent(proof,currentCoachStamps(options,pricing,[proof]))) throw changed();
-          }
+          dependencyProof={};
           const fresh = materials(lead);
           if (chat ? !general && !prepared.liveStamps.every(stamp => fresh.available.has(stamp))
             : fresh.sourceVersion !== prepared.sourceVersion) throw changed();
           checkpointDb = db;
           checkpoint = stamp;
         }
+        assertCurrentInternalDependencies({options,identity,selection,inheritedStamps,pricing,storage,now,
+          expectedPolicy,checkpoint:dependencyProof});
       }
       return lead;
     }
@@ -332,16 +333,16 @@ function createRoute(options, generalOnly, chat = false) {
     async function runChat(context, signal, lead) {
       // 其他进程写入、评级拒联等没有本进程的提交回调，等待上游时也要取消。
       watchdog = setInterval(() => {
-        try { currentLead(true); }
+        try { checkedLead(); }
         catch (error) { local.abort(error); }
       }, 1500);
       const send = (name, data) => {
         signal.throwIfAborted();
         if (name === 'delta') return checkBatches(signal).then(() => event(name, data));
-        currentLead(true);
+        checkedLead();
         event(name, data);
       };
-      const result = await answerChat({ options, pricing, input, prepared, turn, context, signal, lead, onSelection:select,
+      const result = await answerChat({ options, personId, pricing, input, prepared, turn, context, signal, lead, onSelection:select,
         send, check:() => checkBatches(signal), open });
       await checkBatches(signal);
       return result;
@@ -380,7 +381,7 @@ function createRoute(options, generalOnly, chat = false) {
         supplement();
         for (const text of answer.text.match(/[\s\S]{1,160}/gu)) {
           signal.throwIfAborted();
-          currentLead(true);
+          checkedLead();
           event('delta', { text });
         }
         return answer;
@@ -450,7 +451,7 @@ function createRoute(options, generalOnly, chat = false) {
         if (knowledgeVersion !== turn.saved.knowledgeVersion) throw changed();
         for (const [name, data] of turn.saved.events) {
           lifetime.throwIfAborted();
-          currentLead(true);
+          checkedLead();
           if (name === 'meta' && !output) open(data);
           else event(name,data);
         }
@@ -476,6 +477,7 @@ function createRoute(options, generalOnly, chat = false) {
         const answer = events.filter(([name]) => name === 'delta').map(([,data]) => data.text).join('');
         const exchange = { question:promptQuestion, answer:truncate(answer, 2000),
           ...(!general && { pastedText, drafts:result.items.map(item => item.text) }) };
+        checkedLead();
         turn.finish({ events, knowledgeVersion, searchTurns:prepared.turns, sourceVersion:prepared.sourceVersion, batchVersions:prepared.batchVersions,
           tacticStamps,
           history:[...prepared.turns,exchange] });

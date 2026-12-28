@@ -53,32 +53,35 @@ function revision(db,row,change,summary,now,options) {
       sanitizePlaybookSummary(summary,options),now,row.tenant_key,row.template_id);
 }
 
-export function disableTemplateWithSuppression(db,{ tenantKey, templateId, reason = 'human_deleted',
+export function disableTemplateWithSuppression(db,params) {
+  return immediate(db,()=>disableInTransaction(db,params));
+}
+
+export function disableInTransaction(db,{ tenantKey, templateId, reason = 'human_deleted',
   disabledBy = 'feishu_editor', now = Date.now() }) {
-  return immediate(db,()=>{
-    const row = db.prepare(`UPDATE sales_playbook_templates SET status='human_disabled',recall_paused=1,
-      policy_version=policy_version+1,updated_at=? WHERE tenant_key=? AND template_id=? AND status<>'human_disabled'
-      RETURNING *`).get(now,tenantKey,templateId);
-    if (!row) return { disabled:false };
-    const groups = db.prepare(`SELECT DISTINCT source_group_id FROM sales_playbook_template_sources
-      WHERE tenant_key=? AND template_id=? AND content_version=? ORDER BY source_group_id`)
-      .all(tenantKey,templateId,row.content_version);
-    // 多户融合后每个来源组都要能独立命中第二层。
-    const insert = db.prepare(`INSERT INTO sales_playbook_suppressions
-      (tenant_key,suppression_id,origin_template_id,scene_key,style_tag,objection_tags_json,
-       normalized_fingerprint,token_set_json,source_group_fingerprint,applicability_fingerprint,reason,disabled_at,disabled_by)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`);
-    const suppressionIds = [];
-    const fingerprint = normalizedFingerprint(row), set = JSON.stringify(tokens(row));
-    for (const group of groups.length ? groups : [null]) {
-      const suppressionId = randomUUID();
-      insert.run(tenantKey,suppressionId,templateId,row.scene_key,row.style_tag,row.objection_tags_json,
-        fingerprint,set,group ? hash(group.source_group_id) : '',applicability(row),reason,now,disabledBy);
-      suppressionIds.push(suppressionId);
-    }
-    revision(db,row,'feishu_human_delete','人工停用模板',now);
-    return { disabled:true, suppressionIds };
-  });
+  if (!db.isTransaction) throw new Error('Transaction required');
+  const row = db.prepare(`UPDATE sales_playbook_templates SET status='human_disabled',recall_paused=1,
+    policy_version=policy_version+1,updated_at=? WHERE tenant_key=? AND template_id=? AND status<>'human_disabled'
+    RETURNING *`).get(now,tenantKey,templateId);
+  if (!row) return { disabled:false };
+  const groups = db.prepare(`SELECT DISTINCT source_group_id FROM sales_playbook_template_sources
+    WHERE tenant_key=? AND template_id=? AND content_version=? ORDER BY source_group_id`)
+    .all(tenantKey,templateId,row.content_version);
+  // 多户融合后每个来源组都要能独立命中第二层。
+  const insert = db.prepare(`INSERT INTO sales_playbook_suppressions
+    (tenant_key,suppression_id,origin_template_id,scene_key,style_tag,objection_tags_json,
+     normalized_fingerprint,token_set_json,source_group_fingerprint,applicability_fingerprint,reason,disabled_at,disabled_by)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+  const suppressionIds = [];
+  const fingerprint = normalizedFingerprint(row), set = JSON.stringify(tokens(row));
+  for (const group of groups.length ? groups : [null]) {
+    const suppressionId = randomUUID();
+    insert.run(tenantKey,suppressionId,templateId,row.scene_key,row.style_tag,row.objection_tags_json,
+      fingerprint,set,group ? hash(group.source_group_id) : '',applicability(row),reason,now,disabledBy);
+    suppressionIds.push(suppressionId);
+  }
+  revision(db,row,'feishu_human_delete','人工停用模板',now);
+  return { disabled:true, suppressionIds };
 }
 
 export function checkSuppression(db,{ tenantKey, candidate, sourceGroupId }) {
@@ -253,7 +256,7 @@ export async function applyDistilledCandidate(db,params) {
     }
   }
   return immediate(db,()=>{
-    p.now ??= Date.now();
+    p.now = p.clock?.() ?? p.now ?? Date.now();
     if (p.task && !assertTaskWritebackValid(db,{...p.task,tenantKey:p.tenantKey,now:p.now})) return reject('STALE_TASK');
     if (p.caseId && !verifyCaseSources(db,p.tenantKey,p.caseId)) return reject('SOURCE_UNVERIFIED');
     const current = plan(db,p,checked);

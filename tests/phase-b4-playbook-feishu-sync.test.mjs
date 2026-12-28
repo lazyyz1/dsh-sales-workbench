@@ -1,4 +1,7 @@
+import { createPlaybookService } from '../sales-inbox/modules/playbook/index.mjs';
 import test from 'node:test';
+import { checkSuppression } from '../sales-inbox/modules/playbook/distiller.mjs';
+import { normalizeContentHash } from '../sales-inbox/modules/playbook/guard.mjs';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
@@ -287,6 +290,8 @@ test('B10 人工改写形成新版本、有效来源和不可变快照，锁定�
   assert.deepEqual(result.edits, ['PB-0001']);
   const card = f.template();
   assert.equal(card.title, '有效改写');
+  assert.equal(f.db.prepare('SELECT content_hash FROM sales_playbook_content_versions WHERE content_version=2')
+    .get().content_hash, normalizeContentHash(card));
   assert.equal(card.human_locked, 1);
   assert.equal(card.content_version, 2);
   assert.equal(card.remote_content_version, 2);
@@ -325,8 +330,16 @@ function erase(f) {
 
 test('B12 全七场景五信号成立，同事务停用、抑制和审计，重跑不重复', async t => {
   const f = await published(t, true);
+  const candidate={...f.template(),template_id:undefined};
+  f.db.exec("INSERT INTO sales_playbook_template_sources (tenant_key,template_id,content_version,source_group_id,"+
+    "source_type,source_ref,created_at) VALUES ('t','PB-0001',1,'second','customer','another-source',1)");
   erase(f);
   assert.deepEqual((await f.pull()).disabled, ['PB-0001']);
+  assert.equal(checkSuppression(f.db,{tenantKey:'t',candidate}).tier,1);
+  const edited={...candidate,reply_skeleton:candidate.reply_skeleton+'吗'};
+  for (const sourceGroupId of ['g','second'])
+    assert.equal(checkSuppression(f.db,{tenantKey:'t',candidate:edited,sourceGroupId}).tier,2);
+  assert.equal(checkSuppression(f.db,{tenantKey:'t',candidate:edited,sourceGroupId:'new'}).tier,3);
   assert.equal(f.template().status, 'human_disabled');
   assert.equal(f.template().recall_paused, 1);
   assert.equal(f.row().block_map_json, '{}');
@@ -511,4 +524,27 @@ test('B47 建档后根目录失权立即阻断写，场景权限恢复不能替�
   assert.equal((await f.push()).status, 'permission_denied');
   assert.equal(f.template().recall_paused, 1);
   assert.equal(f.writes.length, 1);
+});
+
+test('B5 同步服务只在允许时执行，先验根与权限再完成各场景 Pull 和总览 Push',async t=>{
+  const f=fixture(t);
+  const sourceEnv={DSH_SALES_PRICING_SOURCE_GUARD:'1',DSH_SALES_PLAYBOOK:'1',DSH_SALES_PLAYBOOK_SYNC:'1'};
+  let at=1000,paused=true;
+  const service=createPlaybookService({storage:{read:fn=>fn(f.db)},sourceEnv,transport:f.api,now:()=>at,
+    sandbox:{settings:()=>({enabled:paused})},readKnowledgeTarget:()=>({tenantKey:'t',space:'space',
+      playbookRoot:'root',playbookParentNode:'parent'})});
+  await service.tick();
+  assert.equal(f.nodes.size,1);
+  paused=false;
+  await service.tick();
+  const docs=f.db.prepare('SELECT * FROM sales_playbook_feishu_docs').all();
+  assert.equal(docs.length,PLAYBOOK_SCENE_DOC_SPECS.length);
+  assert.ok(docs.every(d=>isPlaybookDocFresh(d,{now:at})));
+  assert.equal(f.writes.length,1);
+  at+=60001;
+  f.api.probeWrite=async()=>false;
+  await service.tick();
+  assert.equal(f.row().sync_frozen,1);
+  assert.equal(f.row().sync_status,'permission_denied');
+  await service.stop();
 });

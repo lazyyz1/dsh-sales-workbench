@@ -205,7 +205,7 @@ export function tacticLinksCurrent(db,tenant,links) {
 }
 
 export function recallApprovedTactics(db,{sourceEnv,tenantKey,productId='',actorTier='',objectionTags=[],scenarioTags=[],
-  limit=3,readOnly=false,withVersion=false,genericOnly=false}={}) {
+  limit=3,readOnly=false,withVersion=false,genericOnly=false,noObjection=false}={}) {
   if (!tacticLibraryEnabled(sourceEnv) || typeof tenantKey!=='string' || !tenantKey.trim()) return [];
   if (typeof productId!=='string' || typeof actorTier!=='string' ||
       [objectionTags,scenarioTags].some(tags=>!Array.isArray(tags) || tags.some(t=>typeof t!=='string' || !t.trim()))) return [];
@@ -218,7 +218,7 @@ export function recallApprovedTactics(db,{sourceEnv,tenantKey,productId='',actor
       "JOIN sales_case_cards c USING(tenant_key,case_id) WHERE a.tenant_key=$tenant AND c.status='approved' "+
       "AND a.status='approved' AND a.usage_scope='internal_tactic' AND a.product_id IN ('',$product) "+
       "AND a.actor_tier IN ('all',$tier) "+
-      (genericOnly ? "AND a.objection_tag='' AND a.scenario_tag='' " : "")+
+      (genericOnly ? "AND a.objection_tag='' AND a.scenario_tag='' " : noObjection ? "AND a.objection_tag='' " : "")+
       "AND ($objections='[]' OR a.objection_tag IN (SELECT value FROM json_each($objections))) "+
       "AND ($scenarios='[]' OR a.scenario_tag IN (SELECT value FROM json_each($scenarios))) "+
       "ORDER BY (a.product_id=$product) DESC,(a.objection_tag IN (SELECT value FROM json_each($objections))) DESC,"+
