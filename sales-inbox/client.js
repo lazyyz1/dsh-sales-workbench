@@ -3988,13 +3988,29 @@ function screenshotDraftImages(item, localFiles) {
       .sales-visual .v-material-items b { max-width:15em; }
       .sales-visual .v-material-items span { font-size:12px; color:var(--blue); }
       .sales-visual .private-review {
-        display: block; color: var(--heading); font-size: 12.5px; line-height: 1.55; overflow-wrap: anywhere;
-        padding: 11px 12px; border-radius: var(--ui-r-card, 12px); border: 1px solid var(--line); background: var(--surface);
+        box-sizing: border-box; flex: none; width: 100%; max-width: 100%; min-width: 0; margin: 0;
+        display: block; color: var(--heading); font-size: 12.5px; line-height: 1.58; overflow-wrap: anywhere;
+        padding: 12px 14px; border-radius: var(--ui-r-card, 12px);
+        border: 1px solid var(--blue-stroke);
+        background: var(--surface);
+        background: color-mix(in srgb, var(--blue-soft) 52%, var(--bg));
       }
-      .sales-visual .private-review summary { cursor: pointer; font-weight: 600; }
-      .sales-visual .private-review p { margin: 6px 0 0; }
-      .sales-visual .private-review-draft { margin-top: 8px; border-top: 1px solid var(--line); }
-      .sales-visual .private-review-draft small { color: var(--muted); }
+      .sales-visual .private-review summary {
+        cursor: pointer; font-weight: 600; font-size: 13px; line-height: 1.45;
+        color: var(--heading); list-style-position: inside; padding: 0;
+      }
+      .sales-visual .private-review summary::marker { color: var(--focus); }
+      .sales-visual .private-review > .fine {
+        margin: 6px 0 0; font-size: 11.5px; line-height: 1.5; color: var(--muted);
+      }
+      .sales-visual .private-review p { margin: 7px 0 0; padding: 0; }
+      .sales-visual .private-review p strong { color: var(--heading); }
+      .sales-visual .private-review-draft {
+        margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--line);
+        display: flex; flex-direction: column; align-items: flex-start; gap: 6px;
+      }
+      .sales-visual .private-review-draft p { margin: 0; }
+      .sales-visual .private-review-draft small { color: var(--muted); font-size: 11.5px; line-height: 1.45; }
       .sales-visual .private-review[hidden] { display:none; }
       ${v10Ui ? `
 
@@ -4009,7 +4025,7 @@ function screenshotDraftImages(item, localFiles) {
         justify-content: center;
         padding: 8px 12px 0;
         position: relative;
-        z-index: 25;
+        z-index: 40;
       }
       .sales-visual .cohort-review {
         position: relative;
@@ -4017,10 +4033,8 @@ function screenshotDraftImages(item, localFiles) {
         max-width: 100%;
         border: 1px solid var(--ui-hairline-strong, var(--blue-stroke));
         border-radius: var(--ui-r-pill, 999px);
-        background: color-mix(in srgb, var(--ui-surface, var(--bg)) 92%, transparent);
-        backdrop-filter: blur(20px) saturate(1.35);
-        -webkit-backdrop-filter: blur(20px) saturate(1.35);
-        box-shadow: var(--ui-shadow-island, 0 8px 24px -10px rgba(20, 22, 26, .16));
+        background: var(--bg);
+        box-shadow: var(--ui-shadow-pill, 0 8px 24px -10px rgba(20, 22, 26, .16));
         color: var(--heading);
         font-size: 12.5px;
         transition: box-shadow .22s var(--ui-spring, ease), border-color .18s ease;
@@ -4085,17 +4099,15 @@ function screenshotDraftImages(item, localFiles) {
       .sales-visual .cohort-review button:focus-visible { outline-offset: -2px; }
       .cohort-review .review-popover {
         position: absolute;
-        top: calc(100% + 7px);
+        top: calc(100% + 8px);
         left: 50%;
         transform: translateX(-50%);
         width: min(680px, calc(100vw - 32px));
-        z-index: 30;
-        border: 1px solid var(--ui-hairline-strong, var(--line-strong));
+        z-index: 45;
+        border: 1px solid var(--line-strong);
         border-radius: var(--ui-r-island, 16px);
-        background: color-mix(in srgb, var(--ui-surface, var(--bg)) 96%, transparent);
-        backdrop-filter: blur(26px) saturate(1.4);
-        -webkit-backdrop-filter: blur(26px) saturate(1.4);
-        box-shadow: var(--ui-shadow-popover, 0 22px 54px -18px rgba(20, 22, 26, .24));
+        background: var(--bg);
+        box-shadow: var(--ui-shadow-popover, 0 22px 54px -18px rgba(20, 22, 26, .26)), 0 4px 14px rgba(20, 22, 26, .08);
         overflow: hidden;
       }
       .cohort-review .review-items {
@@ -4125,7 +4137,7 @@ function screenshotDraftImages(item, localFiles) {
         padding: 6px 14px;
         min-height: 36px;
         border-top: 1px solid var(--line);
-        background: color-mix(in srgb, var(--surface) 88%, transparent);
+        background: var(--surface);
       }
       .cohort-review .review-foot-r { flex: none; gap: 10px; }
       .cohort-review .review-ruler { display: inline-flex; align-items: center; gap: 3px; height: 14px; }
@@ -5372,6 +5384,112 @@ function screenshotDraftImages(item, localFiles) {
         .sales-visual .quick .push { margin-left: auto; }
         .sales-visual .composeFoot .ico, .sales-visual .box .composeFoot .ico { width: 28px; }
         .sales-visual .rowTime { font-size: 11px; }
+      }
+      /* V10 Upload-First · AI 自动研判只读卡、精简快捷栏与低调补全入口 */
+      .sales-visual .v-auto-judge {
+        box-sizing: border-box;
+        display: flex; flex-direction: column; gap: 9px;
+        padding: 10px 12px;
+        border-radius: 10px;
+        border: 1px solid var(--line);
+        background: var(--bg);
+        background: color-mix(in srgb, var(--blue-soft) 24%, var(--bg));
+      }
+      .sales-visual .v-auto-judge-head {
+        display: flex; align-items: center; justify-content: space-between;
+        gap: 6px; flex-wrap: wrap; min-width: 0;
+      }
+      .sales-visual .v-auto-judge-head small,
+      .sales-visual .v-auto-judge-head .minor {
+        font-size: 11px; line-height: 1.4; color: var(--muted); font-weight: 500;
+      }
+      .sales-visual .v-auto-badge {
+        display: inline-flex; align-items: center; gap: 4px;
+        font-size: 11px; font-weight: 600; line-height: 1.4;
+        color: var(--muted); letter-spacing: .01em;
+      }
+      .sales-visual .v-auto-badge svg { width: 12px; height: 12px; color: var(--focus); }
+      .sales-visual .v-auto-judge-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 7px;
+      }
+      .sales-visual .v-auto-judge-cell {
+        display: flex; flex-direction: column; align-items: flex-start; gap: 3px;
+        min-width: 0; padding: 7px 9px;
+        border-radius: 8px;
+        border: 1px solid var(--line);
+        background: var(--bg);
+      }
+      .sales-visual .v-auto-judge-k,
+      .sales-visual .v-auto-judge-cell > small {
+        font-size: 11px; line-height: 1.35; color: var(--muted); font-weight: 500;
+      }
+      .sales-visual .v-auto-judge-v,
+      .sales-visual .v-auto-judge-cell > strong,
+      .sales-visual .v-auto-judge-cell > b {
+        display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap;
+        font-size: 13px; line-height: 1.35; font-weight: 600; color: var(--heading);
+        max-width: 100%; overflow-wrap: anywhere;
+      }
+      .sales-visual .v-auto-judge-basis {
+        margin: 0;
+        padding: 2px 0 2px 9px;
+        border-left: 2px solid var(--blue-stroke);
+        font-size: 12px; line-height: 1.5; color: var(--muted);
+        overflow-wrap: anywhere;
+      }
+      .sales-visual .v-auto-judge-basis svg {
+        width: 13px; height: 13px; vertical-align: -2px; margin-right: 4px; color: var(--subtle);
+      }
+      .sales-visual .v-auto-judge-status {
+        display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+        padding-top: 2px;
+      }
+      .sales-visual .v-auto-judge-status .pill {
+        border-radius: 999px; padding: 1px 8px; font-size: 11px; line-height: 17px;
+      }
+      .sales-visual .v-quick-compact {
+        display: flex; align-items: center; justify-content: space-between;
+        gap: 8px; padding: 2px 0 6px; flex-wrap: wrap;
+      }
+      .sales-visual .v-quick-miss {
+        min-height: 26px; padding: 2px 10px; border-radius: 999px;
+        font-size: 12px; font-weight: 500;
+        color: var(--muted); background: var(--surface); border: 1px solid var(--line);
+        transition: background .14s ease, border-color .14s ease, color .14s ease;
+      }
+      .sales-visual .v-quick-miss:hover {
+        color: var(--ink); background: var(--surface-hover); border-color: var(--line-strong);
+      }
+      .sales-visual .v-quick-miss[aria-pressed="true"],
+      .sales-visual .v-quick-miss.on {
+        color: var(--warn); background: var(--orange-soft); border-color: var(--orange-stroke);
+        font-weight: 600;
+      }
+      .sales-visual .v-quick-more-btn {
+        min-height: 26px; padding: 2px 8px; border-radius: 7px;
+        border: 1px solid transparent; background: transparent;
+        font-size: 12px; font-weight: 500; color: var(--muted);
+      }
+      .sales-visual .v-quick-more-btn:hover {
+        color: var(--heading); background: var(--surface-hover);
+      }
+      .sales-visual .v-quick-more-btn[aria-expanded="true"] {
+        color: var(--focus); background: var(--blue-soft);
+      }
+      .sales-visual .v-facts-missing-quiet {
+        display: inline-flex; align-items: center; justify-content: flex-start; gap: 5px;
+        width: auto; min-height: 24px; padding: 2px 6px; margin-top: 2px;
+        border: 0; border-radius: 6px; background: transparent;
+        font-size: 12px; font-weight: 500; line-height: 1.45;
+        color: var(--muted); white-space: normal; text-align: left;
+      }
+      .sales-visual .v-facts-missing-quiet:hover {
+        color: var(--heading); background: var(--surface-hover);
+      }
+      .sales-visual .v-facts-missing-quiet[aria-expanded="true"] {
+        color: var(--heading);
       }
       @media(prefers-reduced-motion:reduce) {
         :where(.sales-visual) * { transition: none!important; animation: none!important; }
@@ -12146,7 +12264,7 @@ function screenshotDraftImages(item, localFiles) {
           overnightCardEntry(overnight, onOpen),
           h('div', { className: 'row' },
             h('label', { className: 'row grow search' }, visIcon('search'),
-              h('input', { type: 'search', value: search, maxLength: 40, placeholder: '客户、机构或下一步',
+              h('input', { type: 'search', value: search, maxLength: 40, placeholder: '搜索客户、机构或微信号',
                 'aria-label': '搜索客户', onChange: e => onSearch(e.target.value) }),
               h('kbd', { className: 'desk' }, 'Ctrl K')),
             visTool('adjustments-horizontal', '更多筛选', showFilters, 'filter'))),
@@ -12181,7 +12299,7 @@ function screenshotDraftImages(item, localFiles) {
           footerTotal != null ? footerTotal + ' 位客户' : '已载入 ' + items.length + ' 位'),
           totals && visButton('勿扰 ' + totals.stop, toggleStop, group === 'stop' ? 'txt' : 'plain quiet', 'bell-off'),
           visButton('筛选', showFilters, 'plain quiet v-only-filter', 'adjustments-horizontal'),
-          showAgenda && visButton('我的安排' + (Number.isSafeInteger(agendaCount) && agendaCount > 0 ? ' ' + agendaCount : ''),
+          showAgenda && Number.isSafeInteger(agendaCount) && agendaCount > 0 && visButton('我的安排 ' + agendaCount,
             showAgenda, 'plain quiet', 'calendar-time', { title: '打开我的跟进安排与到期提醒队列' })),
         h(VisSplit, { side: 'left' }));
     }
@@ -12516,10 +12634,11 @@ function screenshotDraftImages(item, localFiles) {
 
     function CohortReview({ owner, revision, activeId, onOpen }) {
       const [result, setResult] = useState(null);
-      const [folded, setFolded] = useState(false);
+      const [folded, setFolded] = useState(Boolean(v10Ui));
       const [expanded, setExpanded] = useState(false);
       const [picked, setPicked] = useState(null);
       const reader = useRef(null);
+      const cardRef = useRef(null);
       const active = useRef(activeId);
       active.current = activeId;
       useEffect(() => {
@@ -12534,7 +12653,7 @@ function screenshotDraftImages(item, localFiles) {
         if (!day || lastDay.current === day) return;
         lastDay.current = day;
         setExpanded(false);
-        setFolded(false);
+        setFolded(Boolean(v10Ui));
         setPicked(null);
       }, [day]);
       const ok = view?.status === 'ok';
@@ -12544,8 +12663,20 @@ function screenshotDraftImages(item, localFiles) {
       useEffect(() => {
         if (!openPopover || typeof window === 'undefined') return;
         const onKey = event => { if (event.key === 'Escape') setFolded(true); };
+        const onPointerDown = event => {
+          const target = event.target;
+          if (cardRef.current && target && typeof cardRef.current.contains === 'function') {
+            try { if (cardRef.current.contains(target)) return; } catch {}
+          }
+          if (target?.closest?.('.cohort-review')) return;
+          setFolded(true);
+        };
         window.addEventListener('keydown', onKey);
-        return () => window.removeEventListener('keydown', onKey);
+        window.addEventListener('pointerdown', onPointerDown, true);
+        return () => {
+          window.removeEventListener('keydown', onKey);
+          window.removeEventListener('pointerdown', onPointerDown, true);
+        };
       }, [openPopover]);
       if (!view || v2Token?.cohortReviewFor !== owner) return null;
       const selected = picked?.day === day && picked?.id === activeId;
@@ -12601,6 +12732,7 @@ function screenshotDraftImages(item, localFiles) {
       const stateClass = clear ? ' is-clear' : partial ? ' is-partial' : '';
       return h('div', { className: 'cohort-review-sky' },
         h('section', {
+          ref: cardRef,
           className: 'cohort-review' + (compact ? ' compact' : '') + stateClass,
           'aria-label': '上个业务日新客待核对',
         },
@@ -12680,7 +12812,7 @@ function screenshotDraftImages(item, localFiles) {
       return null;
     }
 
-    function CustomerArchive({ id, revision, editable, onSettings }) {
+    function CustomerArchive({ id, revision, editable, onSettings, suppressIdleIssue = false }) {
       const [state,setState] = useState(null);
       const [open,setOpen] = useState(false);
       const [busy,setBusy] = useState(false);
@@ -12734,6 +12866,7 @@ function screenshotDraftImages(item, localFiles) {
       }, [id,revision,editable,tick,busy]);
       const view = state?.id === id && state.revision === revision && state.editable === editable ? state.view : null;
       if (!view) return null;
+      if (suppressIdleIssue && view.state === 'issue' && view.label !== '档案权限待核' && view.label !== '转写失败') return null;
       const label = text => h('span',{className:'v-archive-label'},text);
       if (view.state === 'ready') return h('a',{ className:'v-archive-link', href:view.url, target:'_blank',
         rel:'noopener noreferrer', 'aria-label':'查看飞书档案',title:'上次核验 ' + crmStamp(view.at) },
@@ -13339,7 +13472,7 @@ function screenshotDraftImages(item, localFiles) {
         }}));
     }
 
-    function CrmFactsProfile({ id, profileState, detail = null, editable = false, canEditPortrait = false, onRefresh, onProfileUpdated, onSaved, onAskGap = null, onLocateEvidence = null }) {
+    function CrmFactsProfile({ id, profileState, detail = null, editable = false, canEditPortrait = false, compactMissing = false, onRefresh, onProfileUpdated, onSaved, onAskGap = null, onLocateEvidence = null }) {
       const [editing, setEditing] = useState(null);
       const [draftVal, setDraftVal] = useState('');
       const [expandedFields, setExpandedFields] = useState(() => ({}));
@@ -13486,13 +13619,18 @@ function screenshotDraftImages(item, localFiles) {
                           })));
               }))))),
 
+        partition.groups.length === 0 && compactMissing && h('p', { className: 'fine', style: { margin: '4px 0 8px' } },
+          '暂未提取到客户事实，上传聊天截图、录音或 MD 后将自动整理。'),
+
         partition.missing.length > 0 && h('div', { className: 'sales-facts-missing' },
           h('button', {
             type: 'button',
-            className: 'sales-facts-missing-toggle',
+            className: compactMissing ? 'v-facts-missing-quiet' : 'sales-facts-missing-toggle',
             'aria-expanded': expandedMissing,
             onClick: () => setExpandedMissing(cur => !cur),
-          }, profileMissingSummary(partition.missing, 4) + '（' + partition.missing.length + ' 项）'),
+          }, compactMissing
+            ? (expandedMissing ? '收起待了解项' : '查看待了解项 / 问军师（' + partition.missing.length + '）')
+            : (profileMissingSummary(partition.missing, 4) + '（' + partition.missing.length + ' 项）')),
           expandedMissing && h('div', { className: 'sales-facts-missing-list' },
             ...partition.missing.map(item => h('div', { key: item.key, className: 'sales-facts-missing-item' },
               h('span', null, item.label),
@@ -14783,6 +14921,7 @@ function screenshotDraftImages(item, localFiles) {
       const [profileRevision, setProfileRevision] = useState(0);
       const [activityHighlight, setActivityHighlight] = useState(null);
       const [revokedWrite, setRevokedWrite] = useState(false);
+      const [quickToolsOpen, setQuickToolsOpen] = useState(false);
       const scope = useRef(null);
       const registered = useRef(null);
       const version = useRef(null);
@@ -14834,7 +14973,7 @@ function screenshotDraftImages(item, localFiles) {
         scope.current = controller;
         setDetail(null); setGone(false); setRevokedWrite(false); setEditor(null); setNotice(null); setError('');
         setActiveTab('portrait'); setCenterFeed('chat');
-        setPipelineReceipt(''); setTransferOpen(false);
+        setPipelineReceipt(''); setTransferOpen(false); setQuickToolsOpen(false);
         registered.current = null;
         void load(controller.signal);
         v2Request('/tags/suggestions', { signal: controller.signal }).then(data => {
@@ -15215,6 +15354,13 @@ function screenshotDraftImages(item, localFiles) {
       const tools = h('details', { ref: toolsRef, className: 'v-more' },
         h('summary', { title: '更多操作', 'aria-label': '更多操作' }, visIcon('dots')),
         h('div', { className: 'v-menu' },
+          v10Ui && editable && h(Fragment, null,
+            visButton('人工纠偏阶段 / 结束', () => { openPopup(null); setEditor({ type: 'stage' }); }, 'opt', 'adjustments-horizontal'),
+            visButton('人工调整评级', () => { openPopup(null); setEditor({ type: 'grade' }); }, 'opt', 'sparkles'),
+            card.stageSource === 'manual' && !card.terminalType && visButton('恢复阶段自动研判', () => {
+              openPopup(null);
+              void run(() => write('crm', { stageMode: 'auto' }), '已恢复自动研判').catch(failure => setNotice({ error: true, text: failure.message }));
+            }, 'opt', 'refresh')),
           visButton('管理跟进计划', openPlans, 'opt', 'calendar-event'),
           visButton('画像与标签', () => openPopup({ portrait: true, title: '画像与标签' }), 'opt', 'user'),
           visButton('最近动态 · ' + events.length, () => { openPopup(null); setCenterFeed('activity'); }, 'opt', 'history'),
@@ -15254,6 +15400,35 @@ function screenshotDraftImages(item, localFiles) {
                 onClick: event => { try { event.currentTarget.showPicker?.(); } catch {} },
                 onChange: event => setNoteNextDate(event.target.value),
               }))));
+      const hasExtraQuickDraft = noteTags.some(t => t !== '未接通') || Boolean(noteNextDate);
+      const showQuickDrawer = quickToolsOpen || hasExtraQuickDraft;
+      const missSelected = noteTags.includes('未接通');
+      const v10QuickControls = editable && h(Fragment, null,
+        h('div', { className: 'v-quick-compact', 'aria-label': '快捷操作' },
+          noteActions && !blocked && h('button', {
+            type: 'button',
+            className: 'v-quick-miss',
+            'aria-pressed': missSelected,
+            disabled: noteBusy,
+            title: '仅记录拨打未接通，不推进阶段、不计有效沟通',
+            onClick: () => {
+              const next = crmToggleQuickNoteTag(noteTags, '未接通');
+              setNoteTags(next.tags);
+              if (next.clearNextDate) setNoteNextDate('');
+            },
+          }, visIcon('phone', 14), missSelected ? '已选：未接通' : '未接通'),
+          offer('已发资料', 'paper', 'sent'),
+          offer('已接通', 'call', 'talked'),
+          h('button', {
+            type: 'button',
+            className: 'v-quick-more-btn push',
+            'aria-expanded': showQuickDrawer,
+            disabled: noteBusy,
+            onClick: () => setQuickToolsOpen(cur => !cur),
+          }, showQuickDrawer ? '收起补记与约提醒' : '＋ 补记标签 / 约下次')),
+        noteActions && missSelected && !showQuickDrawer &&
+          caption('未接通只记录拨打尝试，不算首联，不推进阶段，也不安排下次跟进日。'),
+        showQuickDrawer && h(Fragment, null, quick, unifiedQuickBar));
       const gradeReviewHint = factsProfile.profile?.grade?.reviewHint || card.grade?.reviewHint || null;
       const gradeReviewHintButton = gradeReviewHint && factsProfile.profile && gradeReviewHint.evidenceId ?
         h('div',{className:'sales-facts-grade-hint'}, gradeReviewHint.reason, h(ProfileOriginal,{profile:factsProfile.profile,item:gradeReviewHint})) : gradeReviewHint && h('button', {
@@ -15268,7 +15443,7 @@ function screenshotDraftImages(item, localFiles) {
       const askGapCallback = canUseCoach && !card.contactRestricted
         ? label => triggerCoachFromContext('请结合现有画像，用自然不生硬的方式向客户了解「' + label + '」，不要像查户口')
         : null;
-      const renderProfileSection = (includeLegacySummaryCard = false) => {
+      const renderProfileSection = (includeLegacySummaryCard = false, compactMissing = false) => {
         if (factsProfile.mode === 'legacy') {
           return h(Fragment, null,
             includeLegacySummaryCard && h(VisualProfile, { data: plan.data, card, onOpen: fact => openPopup({ fact, title: fact.name }) }),
@@ -15283,6 +15458,7 @@ function screenshotDraftImages(item, localFiles) {
           detail,
           editable,
           canEditPortrait: editable && actions?.portrait !== false,
+          compactMissing,
           onRefresh: factsProfile.refresh,
           onProfileUpdated: factsProfile.setProfile,
           onSaved: () => { void load(); plan.refresh(); onChanged?.(); },
@@ -15312,6 +15488,60 @@ function screenshotDraftImages(item, localFiles) {
             : (card.nextFollowAt ? ' · ' + crmDue(card.nextFollowAt) : '')), 'plan'),
           card.terminalReason && contextChip('结案原因', crmEndReasons[card.terminalReason] || crmLegacyEnd[card.terminalReason] || card.terminalReason, null),
           ...crmGradeMarks(card.grade)));
+      const defaultStageBasis = {
+        won: '已登记确认成交',
+        lost: card.terminalReason ? '已结束 · ' + (crmEndReasons[card.terminalReason] || crmLegacyEnd[card.terminalReason] || card.terminalReason) : '客户已结束',
+        sleeping: card.wakeAt ? '当前休眠暂缓 · 唤醒日 ' + card.wakeAt : '当前休眠暂缓',
+        appointed: '客户原话达到 S 级或已核实预约安排，自动进入预约体验',
+        proposal: '客户原话询问价格或课程细节，自动进入方案沟通',
+        contacting: '已有沟通材料入档，自动进入跟进中',
+        new: '新进线，暂未上传沟通材料',
+      };
+      const stageSourceLabel = card.stageSource === 'deal' ? '成交单确认'
+        : card.stageSource === 'manual' ? '人工纠偏'
+        : card.stageSource === 'system' ? '系统同步'
+        : '入档自动更新';
+      const autoStageBasis = (card.stageBasis && String(card.stageBasis).trim()) || defaultStageBasis[card.stage] || '按最新已核实沟通材料自动研判';
+      const gradeCode = card.grade?.grade;
+      const gradeLabel = (crmGrades[gradeCode] || '待评估') + (card.grade?.decayed ? ' · 已降级' : '');
+      const gradeBasis = /^[SABC]$/.test(gradeCode || '') && card.grade?.reason ? card.grade.reason : '';
+      const autoJudgeCard = h('div', { className: 'v-auto-judge', 'aria-label': 'AI 自动研判状态' },
+        h('div', { className: 'v-auto-judge-head' },
+          h('span', { className: 'v-auto-badge' }, visIcon('sparkles', 12), stageSourceLabel),
+          card.disposition?.status === 'waived'
+            ? visPill('无需上传 · ' + (dispositionReasons[card.disposition.reasonCode] || '已确认'))
+            : card.contactRestricted
+              ? visPill('勿扰', 'red')
+              : card.uploadState === 'uploaded'
+                ? visPill('已上传', 'green')
+                : card.uploadState === 'unuploaded'
+                  ? visPill('未上传', 'orange')
+                  : null),
+        h('div', { className: 'v-auto-judge-grid' },
+          h('div', { className: 'v-auto-judge-cell' },
+            h('span', { className: 'v-auto-judge-k' }, '自动阶段'),
+            h('strong', { className: 'v-auto-judge-v' }, crmStages[card.stage] || card.stage || '新客户')),
+          h('div', { className: 'v-auto-judge-cell' },
+            h('span', { className: 'v-auto-judge-k' }, '意向评级'),
+            h('strong', { className: 'v-auto-judge-v' }, gradeLabel))),
+        h('p', { className: 'v-auto-judge-basis' }, autoStageBasis),
+        gradeBasis && h('p', { className: 'v-auto-judge-basis' }, '评级依据：', gradeBasis),
+        gradeReviewHintButton,
+        card.terminalReason && h('div', { className: 'v-auto-judge-status' },
+          visPill('结案：' + (crmEndReasons[card.terminalReason] || crmLegacyEnd[card.terminalReason] || card.terminalReason))),
+        crmGradeMarks(card.grade).length > 0 && h('div', { className: 'v-auto-judge-status' }, ...crmGradeMarks(card.grade)));
+      const hasMeaningfulPlan = Boolean(
+        plan.items.length > 0 ||
+        plan.data?.items?.some(it => !['done', 'cancel'].includes(it.state)) ||
+        plan.data?.guidance ||
+        plan.data?.restriction ||
+        plan.error ||
+        plan.note
+      );
+      const suppressIdleArchive = Boolean(v10Ui && (card.uploadState === 'unuploaded' || card.disposition?.status === 'waived'));
+      const centerTabs = v10Ui && !inspectorHidden && centerFeed !== 'profile'
+        ? [['chat', '聊天与录音'], ['deals', '成交记录'], ['files', '附件']]
+        : [['chat', '聊天与录音'], ['profile', '画像与计划'], ['deals', '成交记录'], ['files', '附件']];
       const privateCard = h(PrivateReviewCard, { id, liveEditable, gone, card,
         revision: detail.version + '/' + evidenceRevision });
       const heading = h('div', { className: 'chatTop' },
@@ -15321,20 +15551,13 @@ function screenshotDraftImages(item, localFiles) {
             h('h1', { className: 'cut', title: displayName }, displayName), visGrade(card),
             !editable ? visPill('只读') : !v10Ui ? (card.contactRestricted ? visPill('勿扰') :
               visPill(crmStages[card.stage] || '跟进中', 'blue')) : h(Fragment, null,
-              h('button', {
-                type: 'button',
-                className: 'pill blue v-stage-pill',
-                disabled: busy,
-                'aria-label': '编辑阶段',
-                title: '点击切换客户阶段',
-                onClick: () => { openPopup(null); setEditor(cur => cur?.type === 'stage' ? null : { type: 'stage' }); },
-              }, crmStages[card.stage] || '跟进中'),
+              visPill(crmStages[card.stage] || '跟进中', card.stage === 'won' ? 'green' : card.stage === 'appointed' ? 'gold' : 'blue'),
               card.contactRestricted && visPill('勿扰', 'red'))),
           h('div', { className: 'controls' },
             canUseCoach && !card.contactRestricted && visButton(coachReturn ? '回到军师' : '问 AI 军师', () => triggerCoachFromContext(), v10Ui ? 'plain v-ai-btn' : 'plain blue', 'sparkles'),
             editable && visButton('登记成交', () => { openPopup(null); setEditor({ type: 'deal' }); }, 'plain', 'check'),
             wecomCustomerId(id) && visButton('在职交接', () => setTransferOpen(true), 'plain', 'user'),
-            h(CustomerArchive, { key:id, id, revision:detail.version, editable, onSettings:onArchiveSettings }),
+            h(CustomerArchive, { key:id, id, revision:detail.version, editable, onSettings:onArchiveSettings, suppressIdleIssue: suppressIdleArchive }),
             v10Ui && setDrawer && visButton(inspectorHidden ? '展开情报' : '情报栏', toggleInspector, 'plain v-dossier-toggle', 'layout-sidebar-right', {
               'aria-expanded': !inspectorHidden,
               title: inspectorHidden ? '展开右侧核心情报归纳' : '收起右侧核心情报归纳',
@@ -15359,7 +15582,7 @@ function screenshotDraftImages(item, localFiles) {
         !v10Ui && stageOverview,
         h('div', { className: 'line' },
           h('div', { className: 'tabs', role: 'tablist', 'aria-label': '客户档案内容切换' },
-            ...[['chat', '聊天与录音'], ['profile', '画像与计划'], ['deals', '成交记录'], ['files', '附件']].map(([key, title]) =>
+            ...centerTabs.map(([key, title]) =>
               visButton(title, () => { setCenterFeed(key); setJump(null); }, centerFeed === key ? 'on' : '', null,
                 { key, role: 'tab', 'aria-selected': centerFeed === key })))));
       const dossierIsland = v10Ui && h('aside', { className: 'dossier-island col', 'aria-label': '核心情报归纳' },
@@ -15371,21 +15594,15 @@ function screenshotDraftImages(item, localFiles) {
         h('div', { className: 'scroll dos-scroll' },
           privateCard,
           h('section', { className: 'dos-block' },
-            h('div', { className: 'dos-label' }, h('span', null, h('i', { className: 'dos-dot accent' }), '推进阶段与状态')),
-            stageOverview),
-          detail.portraitSummary && h('section', { className: 'dos-block dos-summary-block' },
-            h('div', { className: 'dos-label' }, h('span', null, h('i', { className: 'dos-dot warn' }), '客户摘要')),
-            h('p', { className: 'fine' }, detail.portraitSummary)),
-          centerFeed !== 'profile' && h('section', { className: 'dos-block' },
+            h('div', { className: 'dos-label' }, h('span', null, h('i', { className: 'dos-dot accent' }), 'AI 自动研判')),
+            autoJudgeCard),
+          centerFeed !== 'profile' && hasMeaningfulPlan && h('section', { className: 'dos-block' },
             h('div', { className: 'dos-label' }, h('span', null, h('i', { className: 'dos-dot accent' }), '跟进计划')),
             h(VisualTasks, { plan, onManage: openPlans, onEvidence: inspectPlanSource,
               onMaterial: item => openPopup({ title: '准备资料', material: item }) })),
           centerFeed !== 'profile' && h('section', { className: 'dos-block' },
-            h('div', { className: 'dos-label' }, h('span', null, h('i', { className: 'dos-dot ai' }), '四组事实画像')),
-            renderProfileSection(true)),
-          canUseCoach && !card.contactRestricted && h('section', { className: 'dos-block dos-ai-block' },
-            h('div', { className: 'dos-label' }, h('span', null, h('i', { className: 'dos-dot ai' }), 'AI 军师')),
-            visButton(coachReturn ? '回到军师对话 →' : '进入 AI 军师出核价草稿 →', () => triggerCoachFromContext(), 'v-ai-cta', 'sparkles'))));
+            h('div', { className: 'dos-label' }, h('span', null, h('i', { className: 'dos-dot ai' }), '关键客户事实')),
+            renderProfileSection(false, true))));
       const modal = (title, contents) => popup?.recording
         ? h(Modal, { title, variant:'transcript', onClose:()=>openPopup(null) }, contents)
         : h(Modal, { title, variant: popup?.fact ? 'plan-edit' : undefined, onClose: () => openPopup(null) },
@@ -15450,7 +15667,7 @@ function screenshotDraftImages(item, localFiles) {
         h(VisualConversation, {
           key: id, id, card: chatCard, editable: editable && actions?.quickNote !== false, actions, feed: centerFeed, setFeed: setCenterFeed, heading,
           evidenceRevision, draftStore, shotDrafts, quickShotPicker, onSaved: onMediaSaved, onSubmitNote: saveQuickNote,
-          onDraftChange, jump, quickActions: h(Fragment, null, quick, unifiedQuickBar), onTranscript: transcript, hasNoteTags: !!noteTags.length,
+          onDraftChange, jump, quickActions: v10Ui ? v10QuickControls : h(Fragment, null, quick, unifiedQuickBar), onTranscript: transcript, hasNoteTags: !!noteTags.length,
           onDraftPlan: plan.canCreate && plan.data?.recognition?.available && !plan.locked
             ? sentence => plan.edit({ action: 'create', sentence }) : null,
           legacyActions: editable && (noteTags.length > 0 || noteNextDate) &&

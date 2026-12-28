@@ -34,13 +34,29 @@
       .sales-visual .v-material-items b { max-width:15em; }
       .sales-visual .v-material-items span { font-size:12px; color:var(--blue); }
       .sales-visual .private-review {
-        display: block; color: var(--heading); font-size: 12.5px; line-height: 1.55; overflow-wrap: anywhere;
-        padding: 11px 12px; border-radius: var(--ui-r-card, 12px); border: 1px solid var(--line); background: var(--surface);
+        box-sizing: border-box; flex: none; width: 100%; max-width: 100%; min-width: 0; margin: 0;
+        display: block; color: var(--heading); font-size: 12.5px; line-height: 1.58; overflow-wrap: anywhere;
+        padding: 12px 14px; border-radius: var(--ui-r-card, 12px);
+        border: 1px solid var(--blue-stroke);
+        background: var(--surface);
+        background: color-mix(in srgb, var(--blue-soft) 52%, var(--bg));
       }
-      .sales-visual .private-review summary { cursor: pointer; font-weight: 600; }
-      .sales-visual .private-review p { margin: 6px 0 0; }
-      .sales-visual .private-review-draft { margin-top: 8px; border-top: 1px solid var(--line); }
-      .sales-visual .private-review-draft small { color: var(--muted); }
+      .sales-visual .private-review summary {
+        cursor: pointer; font-weight: 600; font-size: 13px; line-height: 1.45;
+        color: var(--heading); list-style-position: inside; padding: 0;
+      }
+      .sales-visual .private-review summary::marker { color: var(--focus); }
+      .sales-visual .private-review > .fine {
+        margin: 6px 0 0; font-size: 11.5px; line-height: 1.5; color: var(--muted);
+      }
+      .sales-visual .private-review p { margin: 7px 0 0; padding: 0; }
+      .sales-visual .private-review p strong { color: var(--heading); }
+      .sales-visual .private-review-draft {
+        margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--line);
+        display: flex; flex-direction: column; align-items: flex-start; gap: 6px;
+      }
+      .sales-visual .private-review-draft p { margin: 0; }
+      .sales-visual .private-review-draft small { color: var(--muted); font-size: 11.5px; line-height: 1.45; }
       .sales-visual .private-review[hidden] { display:none; }
       ${v10Ui ? `
 
@@ -55,7 +71,7 @@
         justify-content: center;
         padding: 8px 12px 0;
         position: relative;
-        z-index: 25;
+        z-index: 40;
       }
       .sales-visual .cohort-review {
         position: relative;
@@ -63,10 +79,8 @@
         max-width: 100%;
         border: 1px solid var(--ui-hairline-strong, var(--blue-stroke));
         border-radius: var(--ui-r-pill, 999px);
-        background: color-mix(in srgb, var(--ui-surface, var(--bg)) 92%, transparent);
-        backdrop-filter: blur(20px) saturate(1.35);
-        -webkit-backdrop-filter: blur(20px) saturate(1.35);
-        box-shadow: var(--ui-shadow-island, 0 8px 24px -10px rgba(20, 22, 26, .16));
+        background: var(--bg);
+        box-shadow: var(--ui-shadow-pill, 0 8px 24px -10px rgba(20, 22, 26, .16));
         color: var(--heading);
         font-size: 12.5px;
         transition: box-shadow .22s var(--ui-spring, ease), border-color .18s ease;
@@ -131,17 +145,15 @@
       .sales-visual .cohort-review button:focus-visible { outline-offset: -2px; }
       .cohort-review .review-popover {
         position: absolute;
-        top: calc(100% + 7px);
+        top: calc(100% + 8px);
         left: 50%;
         transform: translateX(-50%);
         width: min(680px, calc(100vw - 32px));
-        z-index: 30;
-        border: 1px solid var(--ui-hairline-strong, var(--line-strong));
+        z-index: 45;
+        border: 1px solid var(--line-strong);
         border-radius: var(--ui-r-island, 16px);
-        background: color-mix(in srgb, var(--ui-surface, var(--bg)) 96%, transparent);
-        backdrop-filter: blur(26px) saturate(1.4);
-        -webkit-backdrop-filter: blur(26px) saturate(1.4);
-        box-shadow: var(--ui-shadow-popover, 0 22px 54px -18px rgba(20, 22, 26, .24));
+        background: var(--bg);
+        box-shadow: var(--ui-shadow-popover, 0 22px 54px -18px rgba(20, 22, 26, .26)), 0 4px 14px rgba(20, 22, 26, .08);
         overflow: hidden;
       }
       .cohort-review .review-items {
@@ -171,7 +183,7 @@
         padding: 6px 14px;
         min-height: 36px;
         border-top: 1px solid var(--line);
-        background: color-mix(in srgb, var(--surface) 88%, transparent);
+        background: var(--surface);
       }
       .cohort-review .review-foot-r { flex: none; gap: 10px; }
       .cohort-review .review-ruler { display: inline-flex; align-items: center; gap: 3px; height: 14px; }
@@ -1418,6 +1430,112 @@
         .sales-visual .quick .push { margin-left: auto; }
         .sales-visual .composeFoot .ico, .sales-visual .box .composeFoot .ico { width: 28px; }
         .sales-visual .rowTime { font-size: 11px; }
+      }
+      /* V10 Upload-First · AI 自动研判只读卡、精简快捷栏与低调补全入口 */
+      .sales-visual .v-auto-judge {
+        box-sizing: border-box;
+        display: flex; flex-direction: column; gap: 9px;
+        padding: 10px 12px;
+        border-radius: 10px;
+        border: 1px solid var(--line);
+        background: var(--bg);
+        background: color-mix(in srgb, var(--blue-soft) 24%, var(--bg));
+      }
+      .sales-visual .v-auto-judge-head {
+        display: flex; align-items: center; justify-content: space-between;
+        gap: 6px; flex-wrap: wrap; min-width: 0;
+      }
+      .sales-visual .v-auto-judge-head small,
+      .sales-visual .v-auto-judge-head .minor {
+        font-size: 11px; line-height: 1.4; color: var(--muted); font-weight: 500;
+      }
+      .sales-visual .v-auto-badge {
+        display: inline-flex; align-items: center; gap: 4px;
+        font-size: 11px; font-weight: 600; line-height: 1.4;
+        color: var(--muted); letter-spacing: .01em;
+      }
+      .sales-visual .v-auto-badge svg { width: 12px; height: 12px; color: var(--focus); }
+      .sales-visual .v-auto-judge-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 7px;
+      }
+      .sales-visual .v-auto-judge-cell {
+        display: flex; flex-direction: column; align-items: flex-start; gap: 3px;
+        min-width: 0; padding: 7px 9px;
+        border-radius: 8px;
+        border: 1px solid var(--line);
+        background: var(--bg);
+      }
+      .sales-visual .v-auto-judge-k,
+      .sales-visual .v-auto-judge-cell > small {
+        font-size: 11px; line-height: 1.35; color: var(--muted); font-weight: 500;
+      }
+      .sales-visual .v-auto-judge-v,
+      .sales-visual .v-auto-judge-cell > strong,
+      .sales-visual .v-auto-judge-cell > b {
+        display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap;
+        font-size: 13px; line-height: 1.35; font-weight: 600; color: var(--heading);
+        max-width: 100%; overflow-wrap: anywhere;
+      }
+      .sales-visual .v-auto-judge-basis {
+        margin: 0;
+        padding: 2px 0 2px 9px;
+        border-left: 2px solid var(--blue-stroke);
+        font-size: 12px; line-height: 1.5; color: var(--muted);
+        overflow-wrap: anywhere;
+      }
+      .sales-visual .v-auto-judge-basis svg {
+        width: 13px; height: 13px; vertical-align: -2px; margin-right: 4px; color: var(--subtle);
+      }
+      .sales-visual .v-auto-judge-status {
+        display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+        padding-top: 2px;
+      }
+      .sales-visual .v-auto-judge-status .pill {
+        border-radius: 999px; padding: 1px 8px; font-size: 11px; line-height: 17px;
+      }
+      .sales-visual .v-quick-compact {
+        display: flex; align-items: center; justify-content: space-between;
+        gap: 8px; padding: 2px 0 6px; flex-wrap: wrap;
+      }
+      .sales-visual .v-quick-miss {
+        min-height: 26px; padding: 2px 10px; border-radius: 999px;
+        font-size: 12px; font-weight: 500;
+        color: var(--muted); background: var(--surface); border: 1px solid var(--line);
+        transition: background .14s ease, border-color .14s ease, color .14s ease;
+      }
+      .sales-visual .v-quick-miss:hover {
+        color: var(--ink); background: var(--surface-hover); border-color: var(--line-strong);
+      }
+      .sales-visual .v-quick-miss[aria-pressed="true"],
+      .sales-visual .v-quick-miss.on {
+        color: var(--warn); background: var(--orange-soft); border-color: var(--orange-stroke);
+        font-weight: 600;
+      }
+      .sales-visual .v-quick-more-btn {
+        min-height: 26px; padding: 2px 8px; border-radius: 7px;
+        border: 1px solid transparent; background: transparent;
+        font-size: 12px; font-weight: 500; color: var(--muted);
+      }
+      .sales-visual .v-quick-more-btn:hover {
+        color: var(--heading); background: var(--surface-hover);
+      }
+      .sales-visual .v-quick-more-btn[aria-expanded="true"] {
+        color: var(--focus); background: var(--blue-soft);
+      }
+      .sales-visual .v-facts-missing-quiet {
+        display: inline-flex; align-items: center; justify-content: flex-start; gap: 5px;
+        width: auto; min-height: 24px; padding: 2px 6px; margin-top: 2px;
+        border: 0; border-radius: 6px; background: transparent;
+        font-size: 12px; font-weight: 500; line-height: 1.45;
+        color: var(--muted); white-space: normal; text-align: left;
+      }
+      .sales-visual .v-facts-missing-quiet:hover {
+        color: var(--heading); background: var(--surface-hover);
+      }
+      .sales-visual .v-facts-missing-quiet[aria-expanded="true"] {
+        color: var(--heading);
       }
       @media(prefers-reduced-motion:reduce) {
         :where(.sales-visual) * { transition: none!important; animation: none!important; }
