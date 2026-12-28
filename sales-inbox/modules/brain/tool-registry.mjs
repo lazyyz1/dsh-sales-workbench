@@ -7,6 +7,9 @@ import { envelope } from '../read-tools/coverage.mjs';
 import { forbidden } from '../read-tools/scope.mjs';
 import { executeReadTool, runBossAllReadSnapshot } from '../read-tools/executor.mjs';
 import { isBrainGrant } from './auth.mjs';
+import { bossDirectivesEnabled } from './policy.mjs';
+import { directivesStatus } from '../directives/tools/directives-status.mjs';
+import { directivesDraft } from '../directives/tools/directives-draft.mjs';
 import { salesRoster } from './tools/sales-roster.mjs';
 import { salesCustomersSearch } from './tools/sales-customers-search.mjs';
 
@@ -65,7 +68,7 @@ function metadata(department, entry) {
       typeof execute !== 'function' || execute.constructor.name !== 'Function' ||
       inputSchema?.type !== 'object' || inputSchema.additionalProperties !== false || !inputSchema.properties ||
       (entry.scopes && (entry.scopes.length !== 1 || entry.scopes[0] !== 'ALL')))
-    throw new TypeError('工具注册不符合只读契约');
+    throw new TypeError('工具注册不符合大脑工具契约');
   delete inputSchema.properties.teamId;
   if (Object.keys(inputSchema.properties).some(key => unsafe.has(key)) ||
       JSON.stringify(inputSchema).includes('"teamId"')) throw new TypeError('工具参数不合法');
@@ -103,6 +106,8 @@ export function createBrainToolRegistry(deps) {
       execute:input => envelope(tool, input.context, tool.execute(input)) })),
   ]);
 
+  register('directives', [directivesStatus, directivesDraft]);
+
   // Local adapters own their readers. Do not hand them the Sales database,
   // runtime environment, account services or the caller's Cookie.
   function registerDepartmentTools(department, tools) {
@@ -118,6 +123,8 @@ export function createBrainToolRegistry(deps) {
     if (!isBrainGrant(actor, deps)) throw forbidden();
     return [...entries.keys()].map(resolveTool).filter(tool =>
       can(actor.boardActor, tool.permission) && actor.boardActor.scopeOf(tool.permission) === 'ALL' &&
+      (tool.department !== 'directives' || bossDirectivesEnabled(deps.sourceEnv, actor.personId)) &&
+      (tool.kind === 'read' || tool.id === directivesDraft.id) &&
       (tool.id !== 'sales.cohort.v1' || bossCohortEnabled(deps.sourceEnv, actor.personId)));
   }
   function listPublicMeta(actor) {
@@ -128,14 +135,24 @@ export function createBrainToolRegistry(deps) {
     return listTools(actor).map(({ modelToolName:name, description, inputSchema:parameters }) =>
       ({ type:'function', function:{ name, description, parameters } }));
   }
-  async function invokeTool(actor, name, rawArgs) {
+  async function invokeTool(actor, name, rawArgs, turn) {
     const tool = resolveTool(name);
     if (!tool || !listTools(actor).includes(tool)) throw forbidden();
     checkInput(rawArgs);
     const { id, modelToolName, department, title } = tool;
     const shared = READ_TOOLS.some(item => item.id === id);
     const args = shared ? validateArgs(id, rawArgs) : validateSchemaArgs(tool.inputSchema, rawArgs);
-    const result = await runBossAllReadSnapshot({ actor, tool:id, permission:tool.permission, args, deps }, entries.get(id));
+    const execute = entries.get(id);
+    if (id === directivesDraft.id) {
+      if (!turn?.lease || !turn.directiveBus || ![1,2].includes(turn.draftCalls)) throw forbidden();
+      const current = await actor.reverify();
+      return { toolId:id, modelToolName, department, title, metricVersion:tool.metricVersion, drilldowns:[],
+        ...execute({ actor:current, args, turn }) };
+    }
+    const compute = id === directivesStatus.id
+      ? input => envelope(tool, input.context, execute({ ...input, salesEpoch:actor.salesEpoch }))
+      : execute;
+    const result = await runBossAllReadSnapshot({ actor, tool:id, permission:tool.permission, args, deps }, compute);
     const { status, asOf, metricVersion, coverage, data, semantics } = result;
     const drilldowns = data?.items?.map(item => item.drilldown).filter(Boolean) ?? [];
     return { toolId:id, modelToolName, department, title, status, asOf, metricVersion,

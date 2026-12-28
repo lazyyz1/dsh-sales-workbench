@@ -34,7 +34,16 @@ const errorMessages = Object.freeze({
   UPSTREAM_UNAVAILABLE: '工作台服务暂不可用，请稍后重试。',
   BOSS_BRAIN_UNAVAILABLE: '老板大脑暂时不可用，请稍后再试。',
   BOSS_BRAIN_BUSY: '上一条提问还在处理中，请稍后再试。',
-  IDEMPOTENCY_CONFLICT: '该请求标识已用于其他提问，请重新提问。',
+  DIRECTIVE_NOT_FOUND: '找不到这条交办，请刷新列表。',
+  DIRECTIVE_VERSION_CONFLICT: '交办已更新，请刷新后再操作。',
+  DIRECTIVE_INVALID_STATE: '当前交办状态不允许此操作。',
+  DIRECTIVE_DND_BLOCKS_FOLLOWUP: '客户已设勿扰，只能交办内部核查。',
+  DIRECTIVE_DND_ACK_REQUIRED: '请确认仅作内部核查，不对客联系。',
+  DIRECTIVE_CHANNEL_BLOCKED: '此交办违反联系限制，请核对渠道和内容。',
+  DIRECTIVE_RECEIPT_REQUIRED: '请填写 5 至 500 字的办理回执。',
+  DIRECTIVE_ASSIGNEE_INVALID: '执行人的销售资格已变化，请重新选择。',
+  DIRECTIVE_CONTEXT_INVALID: '客户归属、跟进范围或购买事项已变化，请重新核对。',
+  IDEMPOTENCY_CONFLICT: '该请求标识已用于其他内容，请刷新后重试。',
   BOSS_BRAIN_RATE_LIMITED: '今日 AI 调用次数已达上限。',
   BOSS_BRAIN_PAUSED: '老板大脑的模型调用已暂停。',
   VERSION_CONFLICT: '数据已更新，请刷新后确认。',
@@ -460,7 +469,11 @@ const homePath = '/sales/m/';
 const routerBase = 'https://mobile.invalid';
 
 function parseRoute(path) {
-  const { pathname } = new URL(path, routerBase);
+  const { pathname, hash } = new URL(path, routerBase);
+  if (hash.startsWith('#directives')) {
+    return /^(?:\/sales\/m\/?(?:\?[^#]*)?)?#directives(?:\/DIR-[0-9a-f]{24})?$/.test(path)
+      ? 'directives' : 'missing';
+  }
   if (/^\/sales\/m\/c\/[A-Za-z0-9_.-]{1,128}$/.test(pathname)) return 'customer';
   if (/^\/sales\/m\/c\/[A-Za-z0-9_.-]{1,128}\/handoff$/.test(pathname)) return 'handoff';
   if (/^\/sales\/m\/c\/[A-Za-z0-9_.-]{1,128}\/coach$/.test(pathname)) return 'coach';
@@ -481,6 +494,7 @@ function parseRoute(path) {
 function returnPath(value) {
   if (typeof value !== 'string' || /[\\\u0000-\u001f]/.test(value) || !/^\/sales\/m(?:\/|[?#]|$)/.test(value)) return homePath;
   const url = new URL(value, routerBase);
+  if (url.hash.startsWith('#directives')) return parseRoute(value) === 'directives' ? homePath + url.hash : homePath;
   if (url.pathname === '/sales/m') url.pathname = homePath;
   if (!url.pathname.startsWith(homePath) || ['login', 'bind'].includes(parseRoute(url.pathname))) return homePath;
   // 一次性凭据只用于本次认证，不带入下一轮登录地址。
@@ -3151,6 +3165,198 @@ function customerEditor({ type, card, suggestion, signal, save }) {
   dialog.showModal();
 }
 
+// Bundled into both sales clients. Only items returned by the current session are actionable.
+function salesDirectiveParam(params) {
+  const values = params.getAll('directive');
+  return values.length === 1 && /^DIR-[0-9a-f]{24}$/.test(values[0]) ? values[0] : '';
+}
+
+function pendingDirective(item) {
+  return item.status === 'dispatched' || item.status === 'accepted';
+}
+
+function salesDirectiveItem(item) {
+  const pending = pendingDirective(item);
+  const internal = item.actionType === 'internal_check' || item.restrictionSnapshot?.fullDnd === true;
+  const link = item.actionLinks?.customer;
+  const ref = link?.ref;
+  // Never follow a server-supplied URL. Navigate by the verified customer reference.
+  const customer = pending && !internal && item.actionType === 'customer_followup' &&
+    link?.target === 'sales.customer' && ref === item.contextId && typeof ref === 'string' &&
+    /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/.test(ref) && !ref.includes('..') ? ref : null;
+  const warning = internal ? '仅限内部核查 · 禁止对外联系' :
+    item.restrictionSnapshot?.blockedChannels?.includes('phone') ? '禁止电话联系' : '';
+  const state = { dispatched:'待接收', accepted:'处理中', completed:'已完成', cancelled:'已取消' }[item.status];
+  const due = item.dueAt ? '截止 ' + new Date(item.dueAt).toLocaleString('zh-CN') : '无截止时间';
+  return { ...item, pending, customer, warning, state, meta:(item.issuerName || '上级') + ' 交办 · ' + due };
+}
+
+function validDirectiveReceipt(value) {
+  const size = [...value.trim()].length;
+  return size >= 5 && size <= 500;
+}
+
+function salesDirectiveInbox({ request, signal, publish, target = '' }) {
+  let items = [], busy = false, finished = false, focus = target, loaded = false;
+  const drafts = new Map();
+  const snapshot = (error = '') => {
+    const visible = items.filter(item => item.pending !== finished);
+    const selected = visible.find(item => item.id === focus);
+    publish({ loaded, busy, finished, error, focus, count:items.filter(item => item.pending).length,
+      visible:selected ? [selected, ...visible.filter(item => item !== selected)] : visible });
+  };
+  function clear() {
+    drafts.clear();
+    items = [];
+    loaded = false;
+    focus = '';
+  }
+  signal.addEventListener('abort', clear, { once:true });
+  function select(done) {
+    finished = done;
+    focus = '';
+    snapshot();
+  }
+  async function run(id, action) {
+    if (busy || signal.aborted) return;
+    const item = items.find(row => row.id === id);
+    const complete = action === 'complete';
+    const receiptText = drafts.get(id)?.trim() || '';
+    if (action && (!item?.pending || (!complete && (action !== 'accept' || item.status !== 'dispatched')))) return;
+    if (complete && !validDirectiveReceipt(receiptText)) return snapshot('请填写 5–500 字的办理回执。');
+    busy = true;
+    snapshot();
+    let error = '';
+    try {
+      if (action) {
+        const json = { expectedVersion:item.version, idempotencyKey:crypto.randomUUID(), ...(complete && { receiptText }) };
+        await request('/directives/' + id + '/' + action, { method:'POST', json, signal });
+        if (signal.aborted) return;
+        if (complete) drafts.delete(id);
+        focus = id;
+      }
+      const result = await request('/directives', { signal });
+      if (signal.aborted) return;
+      items = result.items.filter(row => /^DIR-[0-9a-f]{24}$/.test(row.id) &&
+        ['dispatched','accepted','completed','cancelled'].includes(row.status)).map(salesDirectiveItem);
+      loaded = true;
+      for (const key of drafts.keys()) if (!items.some(row => row.id === key && row.pending)) drafts.delete(key);
+      const selected = items.find(row => row.id === focus);
+      if (selected) finished = !selected.pending;
+      else if (focus) error = '该交办已失效或当前账号无权查看。';
+    } catch (err) {
+      if (signal.aborted) return;
+      if ([401,403,404].includes(err.status)) clear();
+      else {
+        // A failed refresh must not leave stale customer links or write controls enabled.
+        items = [];
+        error = err.status && /[\u4e00-\u9fff]/.test(err.message) ? err.message : '交办状态未确认，请刷新列表。';
+      }
+    } finally {
+      busy = false;
+      if (!signal.aborted) snapshot(error);
+    }
+  }
+  return { drafts, select, refresh:() => run(), act:run };
+}
+
+
+function directiveEntry({ headBar, active, currentToken, request, signal }) {
+  let entry, revision = 0;
+  async function read() {
+    const version = ++revision;
+    try {
+      const { items } = await request('/directives', { signal, token:active.token });
+      if (version !== revision || signal.aborted || currentToken() !== active.token) return;
+      const count = items.filter(pendingDirective).length;
+      entry?.remove();
+      if (!count) return;
+      entry = actionLink('上级交办（' + count + ' 条待处理）', homePath + '#directives');
+      entry.className = 'directive-entry';
+      entry.append(element('span', '查看 ›'));
+      headBar.append(entry);
+    } catch { if (version === revision) entry?.remove(); }
+  }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) read(); }, { signal });
+  read();
+}
+
+function directiveTask(d, view, inbox) {
+  const task = element('article', undefined, 'directive-task');
+  task.dataset.focus = String(view.focus === d.id);
+  task.append(element('h2', d.title), element('small', d.state + ' · ' + d.meta));
+  if (d.overdue) task.append(element('strong', '已逾期', 'directive-warning'));
+  if (d.warning) task.append(element('strong', d.warning, 'directive-warning'));
+  if (d.contextLabel) task.append(element('small', '关联客户 · ' + d.contextLabel));
+  task.append(element('div', d.instruction, 'directive-text'));
+  if (d.receiptText) task.append(element('div', '办理回执 · ' + d.receiptText, 'directive-receipt'));
+  if (!d.pending) return task;
+  if (d.customer && !view.busy) task.append(actionLink('直达客户卡', homePath + 'c/' + encodeURIComponent(d.customer)));
+  if (d.status === 'dispatched') {
+    const accept = actionButton('收到处理中', () => inbox.act(d.id, 'accept'));
+    accept.disabled = view.busy;
+    task.append(accept);
+  }
+  const input = element('textarea');
+  input.rows = 3;
+  input.value = inbox.drafts.get(d.id) || '';
+  input.placeholder = '填写办理结果（5–500 字）';
+  input.setAttribute('aria-label', '办理回执');
+  input.disabled = view.busy;
+  const hint = element('small');
+  const submit = actionButton('提交并完成', () => inbox.act(d.id, 'complete'));
+  submit.classList.add('primary');
+  function update() {
+    hint.textContent = [...input.value.trim()].length + ' 字 · 需 5–500 字';
+    submit.disabled = view.busy || !validDirectiveReceipt(input.value);
+  }
+  input.addEventListener('input', () => { inbox.drafts.set(d.id, input.value); update(); });
+  update();
+  task.append(input, hint, submit);
+  return task;
+}
+
+function directivesPage({ request, signal, show, navigate, active, currentToken, target }) {
+  const main = element('main');
+  const back = () => navigate(homePath, true);
+  const live = () => !signal.aborted && currentToken() === active.token;
+  main.append(loading('正在核对权限…'));
+  show(main);
+  const inbox = salesDirectiveInbox({ signal, target, publish,
+    request:(path, options) => {
+      if (!live()) throw Error();
+      return request(path, { ...options, token:active.token });
+    } });
+  function publish(view) {
+    if (!live()) return;
+    if (!view.loaded && !view.error) {
+      if (!view.busy) back();
+      return;
+    }
+    function tab(label, done) {
+      const button = actionButton(label, () => inbox.select(done));
+      button.setAttribute('aria-pressed', String(done === view.finished));
+      button.disabled = view.busy;
+      return button;
+    }
+    const toolbar = element('div', undefined, 'directive-toolbar');
+    const refresh = actionButton(view.busy ? '更新中…' : '刷新', inbox.refresh);
+    refresh.disabled = view.busy;
+    toolbar.append(tab('待处理', false), tab('已完结', true), refresh);
+    main.workbenchHeader = topBar('上级交办', back);
+    main.replaceChildren(toolbar);
+    if (view.error) {
+      const error = element('div', view.error, 'directive-warning');
+      error.setAttribute('role', 'alert');
+      main.append(error);
+    } else if (!view.visible.length) main.append(element('p', '暂无交办'));
+    for (const item of view.visible) main.append(directiveTask(item, view, inbox));
+    show(main);
+  }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) inbox.refresh(); }, { signal });
+  inbox.refresh();
+}
+
 
 const followupKinds = Object.freeze({ call: '回电', paper: '发资料', message: '发消息', check: '核实' });
 const followupBuckets = Object.freeze({
@@ -3945,6 +4151,7 @@ function customersPage({ request, signal, show, logout, navigate, bossViewer = f
     if (heading) headBar.append(heading);
     headBar.append(coachEntry);
     main.prepend(headBar);
+    if (!bossViewer && active) directiveEntry({ headBar, active, currentToken, request, signal });
     if (active?.sessionKind === 'sales_feishu') main.append(receptionPrompt({ active, request, currentToken, signal }));
     searchRow.append(panel);
     const controls = element('section', undefined, 'list-controls');
@@ -15941,6 +16148,8 @@ function startMobile() {
       // 雷达处理接口只接受老板飞书会话，其他能看汇总的会话不显示处理按钮。
       return bossPage({ bossRequest, request, person: active.person, signal, show: showBoss, navigate, logout, canMarkRadar: true });
     }
+    if (route === 'directives') return directivesPage({ request, signal, show, navigate, active, currentToken,
+      target:url.hash.split('/')[1] });
     if (route === 'boss') {
       return bossPage({ bossRequest, request, person: active.person, signal, show: showBoss, navigate, logout });
     }
@@ -15992,7 +16201,7 @@ function startMobile() {
         finally { exchanging = false; }
         if (signal.aborted) return;
       }
-      const route = parseRoute(url.pathname);
+      const route = parseRoute(url.pathname + url.hash);
       if (route === 'bind') return bind(url.searchParams.get('ticket'), url);
       if (route === 'missing') return show(emptyState('页面不存在'), actionLink('回到首页', homePath, true));
       const active = session.read();

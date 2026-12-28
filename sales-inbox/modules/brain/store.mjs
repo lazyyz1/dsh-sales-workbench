@@ -16,9 +16,28 @@ function requireConversation(db, actor, at, id) {
   return row;
 }
 
+function discardDrafts(db, conversationId, ids) {
+  for (const id of ids) {
+    const deleted = db.prepare(`DELETE FROM directives WHERE id=? AND conversation_id=?
+      AND status='draft' AND confirmed_at IS NULL`).run(id, conversationId);
+    if (!deleted.changes) continue;
+    db.prepare('DELETE FROM directive_idempotency WHERE directive_id=?').run(id);
+    db.prepare('DELETE FROM directive_events WHERE directive_id=?').run(id);
+  }
+}
+
 function reclaim(db, at) {
-  db.prepare(`UPDATE brain_requests SET status='aborted',lease_token=NULL,lease_until=NULL,updated_at=?
-    WHERE status='running' AND (lease_until<=? OR lease_until IS NULL)`).run(at, at);
+  const expired = db.prepare(`UPDATE brain_requests SET status='aborted',lease_token=NULL,lease_until=NULL,updated_at=?
+    WHERE status='running' AND (lease_until<=? OR lease_until IS NULL)
+    RETURNING id,tenant_key,person_id,conversation_id`).all(at, at);
+  // Recover interrupted processes before a retry reuses the same request keys.
+  for (const row of expired) {
+    const prefix = 'brain-draft:' + row.id + ':';
+    const ids = db.prepare(`SELECT directive_id FROM directive_idempotency WHERE tenant_key=? AND department='sales'
+      AND actor_person_id=? AND op_type='draft' AND request_key IN (?,?)`)
+      .all(row.tenant_key, row.person_id, prefix + '1', prefix + '2');
+    discardDrafts(db, row.conversation_id, ids.map(r => r.directive_id));
+  }
 }
 
 export function createBrainStore({ storage, now, businessDate }) {
@@ -105,9 +124,10 @@ export function createBrainStore({ storage, now, businessDate }) {
       WHERE id=? AND lease_token=? AND status='running' AND (lease_until>? OR ?='aborted')`)
       .run(status, response, at, lease.requestId, lease.token, at, status).changes;
   }
-  function fail(lease, aborted) {
+  function fail(lease, aborted, createdDraftIds = []) {
     write(db => {
       const at = now();
+      discardDrafts(db, lease.conversationId, createdDraftIds);
       reclaim(db, at);
       release(db, lease, aborted ? 'aborted' : 'failed', at);
     });
@@ -122,7 +142,7 @@ export function createBrainStore({ storage, now, businessDate }) {
       const args = [conversationId, actor.tenantKey, actor.personId, requestId];
       insert.run(...args, 'user', message, at);
       const turnId = insert.run(...args, 'assistant', result.answer, at).lastInsertRowid;
-      const response = { schemaVersion:1, conversationId, turnId, requestId, ...result, draftDirectives:[] };
+      const response = { schemaVersion:1, conversationId, turnId, requestId, ...result };
       const json = JSON.stringify(response);
       // Lost leases roll back both turns. A deleted conversation is never recreated.
       if (!release(db, lease, 'succeeded', at, json)) throw busy();

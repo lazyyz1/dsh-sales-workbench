@@ -205,7 +205,7 @@
     }
 
     async function v2Request(path, { method = 'GET', json, body, signal, timeoutMs = 20000, reviewOwner, expectedEmployee } = {}) {
-      const headers = { accept: 'application/json', ...(path === '/overnight-card/mine' && expectedEmployee &&
+      const headers = { accept: 'application/json', ...((path === '/overnight-card/mine' || /^\/directives(?:\/|$)/.test(path)) && expectedEmployee &&
         { 'X-Sales-Employee-ID': expectedEmployee }), ...(json !== undefined && { 'content-type': 'application/json' }) };
       const { response, reqGeneration, release } = await v2Fetch(path, { method, headers, body: json !== undefined ? JSON.stringify(json) : body },
         signal, timeoutMs, reviewOwner);

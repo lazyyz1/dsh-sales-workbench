@@ -3954,6 +3954,24 @@ function screenshotDraftImages(item, localFiles) {
     `;
     // UI v4 · 2026-12-12 可视化工作台。仅作用于销售工作台，不向宿主、日报和其它插件注入通用规则。
     const visualWorkbenchStyles = `
+      .sales-visual .v-directive-bar { display:flex; justify-content:space-between; align-items:center;
+        background:var(--red-soft); color:var(--err); border:0; border-bottom:1px solid var(--red-stroke);
+        border-left:3px solid var(--red); font:inherit; font-weight:600; padding:9px 18px; cursor:pointer; flex:none; }
+      .sales-visual .v-directives { inset:0 0 0 auto; margin:0; box-sizing:border-box; width:min(470px,100%);
+        max-width:100%; height:100%; max-height:100%; overflow:auto; overscroll-behavior:contain; padding:18px;
+        border:0; border-left:1px solid var(--line); color:var(--ink); background:var(--card); }
+      .v-directives::backdrop { background:var(--ui-scrim,rgba(15,23,42,.26)); }
+      .v-directives header,.v-directive-actions { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+      .v-directives header { justify-content:space-between; font-size:15px; }
+      .v-directive-actions { margin-block:10px; }
+      .v-directive-actions [aria-pressed=true] { background:var(--red-soft); color:var(--err); }
+      .v-directives article { border:1px solid var(--line); border-radius:12px; padding:14px; margin:12px 0; overflow-wrap:anywhere; }
+      .v-directives article[data-focus=true] { border-color:var(--red); }
+      .v-directives textarea { width:100%; box-sizing:border-box; padding:10px; border-radius:8px; resize:vertical;
+        font:inherit; color:inherit; background:var(--surface); border:1px solid var(--line); }
+      .v-directive-warning,.v-directives [role=alert] { display:block; color:var(--err); background:var(--red-soft); padding:6px; }
+      .v-directive-text,.v-directive-receipt { margin-block:10px; white-space:pre-wrap; }
+      .v-directive-receipt { background:var(--green-soft); color:var(--ok); padding:10px; border-radius:8px; }
       .sales-visual .v-list-tools .v-add-customer {
         flex:none; gap:3px; padding-inline:6px; color:var(--focus); border-color:var(--blue-stroke);
       }
@@ -9433,7 +9451,7 @@ function screenshotDraftImages(item, localFiles) {
     }
 
     async function v2Request(path, { method = 'GET', json, body, signal, timeoutMs = 20000, reviewOwner, expectedEmployee } = {}) {
-      const headers = { accept: 'application/json', ...(path === '/overnight-card/mine' && expectedEmployee &&
+      const headers = { accept: 'application/json', ...((path === '/overnight-card/mine' || /^\/directives(?:\/|$)/.test(path)) && expectedEmployee &&
         { 'X-Sales-Employee-ID': expectedEmployee }), ...(json !== undefined && { 'content-type': 'application/json' }) };
       const { response, reqGeneration, release } = await v2Fetch(path, { method, headers, body: json !== undefined ? JSON.stringify(json) : body },
         signal, timeoutMs, reviewOwner);
@@ -12978,6 +12996,176 @@ function screenshotDraftImages(item, localFiles) {
               items.length > 3 && action(expanded ? '只看前 3 位' : '展开其余 ' + (items.length - 3) + ' 位',
                 expanded ? 'chevron-up' : 'chevron-down', () => setExpanded(v => !v), { 'aria-expanded': expanded }))))));
     }
+// Bundled into both sales clients. Only items returned by the current session are actionable.
+function salesDirectiveParam(params) {
+  const values = params.getAll('directive');
+  return values.length === 1 && /^DIR-[0-9a-f]{24}$/.test(values[0]) ? values[0] : '';
+}
+
+function pendingDirective(item) {
+  return item.status === 'dispatched' || item.status === 'accepted';
+}
+
+function salesDirectiveItem(item) {
+  const pending = pendingDirective(item);
+  const internal = item.actionType === 'internal_check' || item.restrictionSnapshot?.fullDnd === true;
+  const link = item.actionLinks?.customer;
+  const ref = link?.ref;
+  // Never follow a server-supplied URL. Navigate by the verified customer reference.
+  const customer = pending && !internal && item.actionType === 'customer_followup' &&
+    link?.target === 'sales.customer' && ref === item.contextId && typeof ref === 'string' &&
+    /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/.test(ref) && !ref.includes('..') ? ref : null;
+  const warning = internal ? '仅限内部核查 · 禁止对外联系' :
+    item.restrictionSnapshot?.blockedChannels?.includes('phone') ? '禁止电话联系' : '';
+  const state = { dispatched:'待接收', accepted:'处理中', completed:'已完成', cancelled:'已取消' }[item.status];
+  const due = item.dueAt ? '截止 ' + new Date(item.dueAt).toLocaleString('zh-CN') : '无截止时间';
+  return { ...item, pending, customer, warning, state, meta:(item.issuerName || '上级') + ' 交办 · ' + due };
+}
+
+function validDirectiveReceipt(value) {
+  const size = [...value.trim()].length;
+  return size >= 5 && size <= 500;
+}
+
+function salesDirectiveInbox({ request, signal, publish, target = '' }) {
+  let items = [], busy = false, finished = false, focus = target, loaded = false;
+  const drafts = new Map();
+  const snapshot = (error = '') => {
+    const visible = items.filter(item => item.pending !== finished);
+    const selected = visible.find(item => item.id === focus);
+    publish({ loaded, busy, finished, error, focus, count:items.filter(item => item.pending).length,
+      visible:selected ? [selected, ...visible.filter(item => item !== selected)] : visible });
+  };
+  function clear() {
+    drafts.clear();
+    items = [];
+    loaded = false;
+    focus = '';
+  }
+  signal.addEventListener('abort', clear, { once:true });
+  function select(done) {
+    finished = done;
+    focus = '';
+    snapshot();
+  }
+  async function run(id, action) {
+    if (busy || signal.aborted) return;
+    const item = items.find(row => row.id === id);
+    const complete = action === 'complete';
+    const receiptText = drafts.get(id)?.trim() || '';
+    if (action && (!item?.pending || (!complete && (action !== 'accept' || item.status !== 'dispatched')))) return;
+    if (complete && !validDirectiveReceipt(receiptText)) return snapshot('请填写 5–500 字的办理回执。');
+    busy = true;
+    snapshot();
+    let error = '';
+    try {
+      if (action) {
+        const json = { expectedVersion:item.version, idempotencyKey:crypto.randomUUID(), ...(complete && { receiptText }) };
+        await request('/directives/' + id + '/' + action, { method:'POST', json, signal });
+        if (signal.aborted) return;
+        if (complete) drafts.delete(id);
+        focus = id;
+      }
+      const result = await request('/directives', { signal });
+      if (signal.aborted) return;
+      items = result.items.filter(row => /^DIR-[0-9a-f]{24}$/.test(row.id) &&
+        ['dispatched','accepted','completed','cancelled'].includes(row.status)).map(salesDirectiveItem);
+      loaded = true;
+      for (const key of drafts.keys()) if (!items.some(row => row.id === key && row.pending)) drafts.delete(key);
+      const selected = items.find(row => row.id === focus);
+      if (selected) finished = !selected.pending;
+      else if (focus) error = '该交办已失效或当前账号无权查看。';
+    } catch (err) {
+      if (signal.aborted) return;
+      if ([401,403,404].includes(err.status)) clear();
+      else {
+        // A failed refresh must not leave stale customer links or write controls enabled.
+        items = [];
+        error = err.status && /[\u4e00-\u9fff]/.test(err.message) ? err.message : '交办状态未确认，请刷新列表。';
+      }
+    } finally {
+      busy = false;
+      if (!signal.aborted) snapshot(error);
+    }
+  }
+  return { drafts, select, refresh:() => run(), act:run };
+}
+    function SalesDirectivePanel({ owner, onOpen }) {
+      const target = salesDirectiveParam(new URLSearchParams(window.location.search));
+      const [view, setView] = useState(null);
+      const [opened, setOpened] = useState(Boolean(target));
+      const inbox = useRef(null);
+      const dialog = useRef(null);
+      useEffect(() => {
+        const controller = new AbortController();
+        const generation = v2SessionGeneration;
+        const current = salesDirectiveInbox({ target, signal:controller.signal, publish:setView,
+          request:(path, options) => v2Request(path, { ...options, expectedEmployee:owner }) });
+        inbox.current = current;
+        function clear() {
+          controller.abort();
+          setView(null);
+          setOpened(false);
+        }
+        function check() {
+          if (generation !== v2SessionGeneration) clear();
+        }
+        const refresh = () => { if (!document.hidden) current.refresh(); };
+        v2SessionListeners.add(check);
+        document.addEventListener('visibilitychange', refresh);
+        window.addEventListener('sales-account-changed', refresh);
+        current.refresh();
+        return () => {
+          controller.abort();
+          v2SessionListeners.delete(check);
+          window.removeEventListener('sales-account-changed', refresh);
+          document.removeEventListener('visibilitychange', refresh);
+        };
+      }, [owner, target]);
+      useEffect(() => {
+        const node = dialog.current;
+        if (!node || !opened || !view?.loaded) return;
+        node.showModal();
+        return () => node.close();
+      }, [opened, view?.loaded]);
+      if (!view?.loaded || (!opened && !view.count && !target)) return null;
+      const { finished, count, visible, busy, error, focus } = view;
+      const { drafts, select, refresh, act } = inbox.current;
+      const close = () => setOpened(false);
+      const tab = (done, label) => quietButton(label, { 'aria-pressed':finished === done, disabled:busy,
+        onClick:() => select(done) });
+      return h(Fragment, null,
+        h('button', { className:'v-directive-bar', type:'button', onClick:() => { setOpened(true); refresh(); } },
+          '上级交办 · ' + count + ' 条待处理', h('span', null, '查看并回执 ›')),
+        opened && h('dialog', { ref:dialog, className:'v-directives', 'aria-label':'上级交办', onCancel:close },
+          h('header', null, h('strong', null, '上级交办'), quietButton('关闭', { onClick:close })),
+          h('div', { className:'v-directive-actions' }, tab(false, '待处理'), tab(true, '已完结'),
+            quietButton(busy ? '更新中…' : '刷新', { disabled:busy, onClick:refresh })),
+          error && h('p', { role:'alert' }, error),
+          !error && !visible.length && !busy && caption('暂无交办'),
+          ...visible.map(d => h('article', { key:d.id, 'data-focus':focus === d.id },
+            h('header', null, h('strong', null, d.title), h('span', null, d.state)),
+            caption(d.meta), d.overdue && h('strong', { className:'v-directive-warning' }, '已逾期'),
+            d.warning && h('strong', { className:'v-directive-warning' }, d.warning),
+            d.contextLabel && h('div', null, '关联客户 · ' + d.contextLabel),
+            h('div', { className:'v-directive-text' }, d.instruction),
+            d.receiptText && h('div', { className:'v-directive-receipt' }, '办理回执 · ' + d.receiptText),
+            d.pending && h(Fragment, null,
+              h('div', { className:'v-directive-actions' },
+                d.customer && quietButton('直达客户卡', { disabled:busy, onClick:() => { close(); onOpen(d.customer); } }),
+                d.status === 'dispatched' && quietButton('收到处理中', { disabled:busy, onClick:() => act(d.id,'accept') })),
+              h(DirectiveReceipt, { item:d, drafts, busy, act }))))));
+    }
+
+    function DirectiveReceipt({ item, drafts, busy, act }) {
+      const [text, set] = useState(drafts.get(item.id) || '');
+      return h(Fragment, null,
+        h('textarea', { rows:3, disabled:busy, value:text, 'aria-label':'办理回执（5–500 字）', placeholder:'填写办理结果（5–500 字）',
+          onChange:e => { drafts.set(item.id, e.target.value); set(e.target.value); } }),
+        h('div', { className:'v-directive-actions' },
+          button('提交回执并完成', { disabled:busy || !validDirectiveReceipt(text), onClick:() => act(item.id,'complete') }),
+          caption([...text.trim()].length + ' 字 · 需 5–500 字')));
+    }
     // Sales archive and master-table receipts are different resources. Only
     // the followup endpoint can attest to a verified customer document.
     function archivePresentation(record, id, editable) {
@@ -13195,7 +13383,16 @@ function screenshotDraftImages(item, localFiles) {
       UPSTREAM_UNAVAILABLE: '工作台服务暂不可用，请稍后重试。',
       BOSS_BRAIN_UNAVAILABLE: '老板大脑暂时不可用，请稍后再试。',
       BOSS_BRAIN_BUSY: '上一条提问还在处理中，请稍后再试。',
-      IDEMPOTENCY_CONFLICT: '该请求标识已用于其他提问，请重新提问。',
+      DIRECTIVE_NOT_FOUND: '找不到这条交办，请刷新列表。',
+      DIRECTIVE_VERSION_CONFLICT: '交办已更新，请刷新后再操作。',
+      DIRECTIVE_INVALID_STATE: '当前交办状态不允许此操作。',
+      DIRECTIVE_DND_BLOCKS_FOLLOWUP: '客户已设勿扰，只能交办内部核查。',
+      DIRECTIVE_DND_ACK_REQUIRED: '请确认仅作内部核查，不对客联系。',
+      DIRECTIVE_CHANNEL_BLOCKED: '此交办违反联系限制，请核对渠道和内容。',
+      DIRECTIVE_RECEIPT_REQUIRED: '请填写 5 至 500 字的办理回执。',
+      DIRECTIVE_ASSIGNEE_INVALID: '执行人的销售资格已变化，请重新选择。',
+      DIRECTIVE_CONTEXT_INVALID: '客户归属、跟进范围或购买事项已变化，请重新核对。',
+      IDEMPOTENCY_CONFLICT: '该请求标识已用于其他内容，请刷新后重试。',
       BOSS_BRAIN_RATE_LIMITED: '今日 AI 调用次数已达上限。',
       BOSS_BRAIN_PAUSED: '老板大脑的模型调用已暂停。',
       READ_ONLY: '当前为只读模式，无法保存。',
@@ -14690,6 +14887,9 @@ function screenshotDraftImages(item, localFiles) {
         filtersNode,
         adding && canAddCustomer && h(ManualCustomerModal, { onClose: () => setAdding(false), onSaved: addedCustomer }),
         manualNotice && !sessionRevoked && h('div', { className: 'v-manual-notice', role: 'status' }, manualNotice),
+        !sessionRevoked && salesSession && tools.personId && h(SalesDirectivePanel, {
+          key:tools.personId, owner:tools.personId, onOpen:open,
+        }),
         !sessionRevoked && tools.personId && h(CohortReview, {
           owner: tools.personId, revision: JSON.stringify([wecomAccount, revision, planRevision]),
           activeId, onOpen: open,
@@ -20839,6 +21039,8 @@ function callPendingList({request,signal,onSelect,customerId}) {
         const hashQuery = qIndex >= 0 ? new URLSearchParams(raw.slice(qIndex + 1)) : new URLSearchParams();
         const searchQuery = new URLSearchParams(window.location.search);
         const params = new URLSearchParams({ desktop: '1' });
+        const directive = salesDirectiveParam(searchQuery);
+        if (directive) return '/sales/team?desktop=1&directive=' + directive;
         if (searchQuery.get('sales-entry') === 'setup') params.set('setup', '1');
         for (const key of ['customer', 'quality', 'bind', 'setup']) {
           const value = hashQuery.get(key) || searchQuery.get(key);
@@ -21111,7 +21313,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
           }
           if (baseHash === '#sales-mine' || baseHash === '#sales-workspace' ||
               reportHashes.includes(baseHash) && baseHash !== '#sales-boss-board' ||
-              params.has('sales-entry') || params.has('quality') || params.has('customer')) navigate(mine);
+              salesDirectiveParam(params) || params.has('sales-entry') || params.has('quality') || params.has('customer')) navigate(mine);
         };
 
         ctx.slots.inject('main', () => {

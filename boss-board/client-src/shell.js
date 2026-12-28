@@ -3,13 +3,22 @@
       const response = await fetch(url, { ...options, signal:signal ? AbortSignal.any([signal,timeout]) : timeout,
         cache:'no-store', headers: { accept: 'application/json', ...options.headers } });
       const data = await response.json().catch(() => null);
-      if (!response.ok || !data || (url.startsWith(brainPath + '/') && response.status !== 200)) {
+      if (!response.ok || !data || ((url.startsWith(brainPath + '/') || url.startsWith(directiveRoot)) && response.status !== 200)) {
         const hints = {
           UNSUPPORTED_MEDIA_TYPE: '提交格式不受支持，请使用 JSON。',
           UPSTREAM_UNAVAILABLE: '工作台服务暂不可用，请稍后重试。',
           BOSS_BRAIN_UNAVAILABLE: '老板大脑暂时不可用，请稍后再试。',
           BOSS_BRAIN_BUSY: '上一条提问还在处理中，请稍后再试。',
-          IDEMPOTENCY_CONFLICT: '该请求标识已用于其他提问，请重新提问。',
+          DIRECTIVE_NOT_FOUND: '找不到这条交办，请刷新列表。',
+          DIRECTIVE_VERSION_CONFLICT: '交办已更新，请刷新后再操作。',
+          DIRECTIVE_INVALID_STATE: '当前交办状态不允许此操作。',
+          DIRECTIVE_DND_BLOCKS_FOLLOWUP: '客户已设勿扰，只能交办内部核查。',
+          DIRECTIVE_DND_ACK_REQUIRED: '请确认仅作内部核查，不对客联系。',
+          DIRECTIVE_CHANNEL_BLOCKED: '此交办违反联系限制，请核对渠道和内容。',
+          DIRECTIVE_RECEIPT_REQUIRED: '请填写 5 至 500 字的办理回执。',
+          DIRECTIVE_ASSIGNEE_INVALID: '执行人的销售资格已变化，请重新选择。',
+          DIRECTIVE_CONTEXT_INVALID: '客户归属、跟进范围或购买事项已变化，请重新核对。',
+          IDEMPOTENCY_CONFLICT: '该请求标识已用于其他内容，请刷新后重试。',
           BOSS_BRAIN_RATE_LIMITED: '今日 AI 调用次数已达上限。',
           BOSS_BRAIN_PAUSED: '老板大脑的模型调用已暂停。',
         };
@@ -98,9 +107,22 @@
         // The office cookie may change in another tab or while this page is in the back/forward cache.
         const visibility = () => { if (document.hidden) clearSnapshot(); else refreshBoard(); };
         const restore = event => { if (event.persisted) refreshBoard(); };
+        const logout = () => { brain.reset(); clearSnapshot(); };
+        let channel;
+        try {
+          channel = new BroadcastChannel('dsh-office-session-v1');
+          channel.onmessage = ({ data }) => {
+            if (data?.type !== 'OFFICE_LOGOUT' || !Number.isFinite(data.at)) return;
+            logout();
+            if (!document.hidden) refreshBoard();
+          };
+        } catch { /* Visibility changes still force a fresh grant. */ }
+        window.addEventListener('pagehide', logout);
         document.addEventListener('visibilitychange', visibility);
         window.addEventListener('pageshow', restore);
         return () => {
+          channel?.close();
+          window.removeEventListener('pagehide', logout);
           document.removeEventListener('visibilitychange', visibility);
           window.removeEventListener('pageshow', restore);
         };
@@ -362,7 +384,8 @@
             h('div', { className: 'bb-meta-line', role: 'status' }, '正在汇总各部门数据…')),
 
           board && h('main', { className: 'bb-body', 'data-refreshing': loading ? 'true' : 'false' },
-            inBrain ? (showBrain ? h(BrainView, { brain, onNavigate:handleNavigate })
+            inBrain ? (showBrain ? h(BrainView, { brain, board, onNavigate:handleNavigate,
+              key:brain.meta.contextId + ':' + brain.meta.directivesEnabled })
               : h('div', { className:'bb-container-pad bb-meta-line', role:'status' }, '正在核验访问权限…'))
             : selectedTab === 'overview'
               ? h(CompanyOverviewView, {

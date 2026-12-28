@@ -3,25 +3,16 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { createServer, request } from 'node:http';
-import { once } from 'node:events';
 import { startWorkbenchServer } from '../sales-inbox/server.mjs';
-import { createSalesAccounts } from '../sales-inbox/sales-accounts.mjs';
-import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
-import { createOfficeGateway, createHarnessPool } from '../deploy/linux/office-gateway.mjs';
+import { createHarnessPool } from '../deploy/linux/office-gateway.mjs';
 import { fixture } from './fixtures/b1-mobile.mjs';
 import { resolveBossBrainActor } from '../sales-inbox/modules/brain/auth.mjs';
 import { bossBrainEntryEnabled, bossBrainEnabled, bossDirectivesEnabled } from '../sales-inbox/modules/brain/policy.mjs';
+import { setup, openOffice, login, send, check, json, proxyToken, dedicated, serviceHeaders, origin } from './fixtures/boss-gateway.mjs';
 
-const origin = 'https://office.invalid';
 const brain = '/api/boss-board/v1/brain';
 const meta = brain + '/meta';
 const directives = '/api/boss-board/v1/directives';
-
-function login(accounts, name, tenantKey = 'tenant') {
-  return accounts.loginCompanyFeishu({ appId:'app', tenantKey, name, userId:name, openId:'ou_' + name },
-    { tenantKey }).headers.get('set-cookie').split(';')[0];
-}
 
 test('名单缺失、空、非法时关闭，两个开关互不放行', () => {
   for (const list of [undefined, '', ' ', '*', 'P-boss,', 'P-boss,bad']) {
@@ -92,76 +83,6 @@ test('冻结的老板身份复验当前岗位、原会话、切日与开关，�
   await assert.rejects(ctx.reverify(), {status:403});
 });
 
-const proxyToken = 'P'.repeat(40);
-const dedicated = 'D'.repeat(40);
-const serviceHeaders = { 'x-office-boss-brain-auth':'Bearer ' + dedicated };
-
-async function listen(server) {
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  return server.address().port;
-}
-
-async function setup(t, { team = false } = {}) {
-  const dataDir = mkdtempSync(join(tmpdir(), 'boss-brain-'));
-  const storage = initializeWorkbench(dataDir);
-  const office = {employeeRoles:{}};
-  const now = () => Date.parse('2026-12-28T04:00:00Z');
-  const accounts = createSalesAccounts({storage, office, now});
-  const { id } = accounts.directory.login({userId:'boss', name:'boss', openId:'ou_boss', appId:'app', tenantKey:'tenant'});
-  office.employeeRoles[id] = { boss:'boss', sales:'admin' };
-  const cookie = login(accounts, 'boss');
-  const env = {DSH_BOSS_BRAIN:'1', DSH_BOSS_BRAIN_EMPLOYEES:id, DSH_BOSS_BRAIN_PROXY_TOKEN:dedicated,
-    DSH_SALES_CONFIG_KEY:'54'.repeat(32), DSH_OFFICE_PUBLIC_ORIGIN:origin};
-  let service, gateway;
-  if (team) {
-    const probe = createServer();
-    gateway = { origin, port:await listen(probe) };
-    await new Promise(resolve => probe.close(resolve));
-  }
-  const servers = [];
-  t.after(async () => {
-    for (const server of servers) await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
-    await service?.stop();
-    storage.close();
-    rmSync(dataDir, { recursive:true, force:true });
-  });
-  service = await startWorkbenchServer({ dataDir, clock:{now, setInterval:() => 0, clearInterval() {}},
-    fetch:() => { throw Error('offline'); },
-    config:{env, office, proxyToken, gateway, port:0, cloud:true, syncDaemon:false,
-      company:{tenantKey:'tenant'}, createFeishuLogin:() => ({ teamAppId:() => 'app' })} });
-  const direct = (path, options = {}) => send(service.origin, path, cookie,
-    { ...options, headers:{ ...serviceHeaders, ...options.headers } });
-  return {env, office, id, cookie, service, direct, servers, teamUrl:gateway && 'http://127.0.0.1:' + gateway.port};
-}
-
-function send(base, path, cookie, {method='GET', headers={}, body, chunked=false} = {}) {
-  return new Promise((resolve, reject) => {
-    const req = request(base + path, {method, headers:{...(cookie && {cookie}), ...headers,
-      ...(body !== undefined && (chunked ? {'transfer-encoding':'chunked'} : {'content-length':Buffer.byteLength(body)}))}},
-    res => {
-      let text = '';
-      res.setEncoding('utf8');
-      res.on('data', chunk => { text += chunk; });
-      res.on('error', reject);
-      res.on('end', () => resolve({status:res.statusCode, headers:res.headers, text}));
-    });
-    req.on('error', reject);
-    req.end(body);
-  });
-}
-
-async function check(promise, status, code) {
-  const res = await promise;
-  assert.equal(res.status, status, res.text);
-  assert.equal(res.headers['cache-control'], 'private, no-store');
-  assert.equal(res.headers['x-content-type-options'], 'nosniff');
-  const data = JSON.parse(res.text);
-  if (code) assert.equal(data.code, code);
-  return data;
-}
-
-const json = { 'content-type':'application/json' };
 const payload = bytes => '{"message":"test","idempotencyKey":"size-test"}'.padEnd(bytes);
 
 test('Core 专属代理与员工双验，动态会话、指令路径与 16 KiB 字节边界', async t => {
@@ -177,7 +98,7 @@ test('Core 专属代理与员工双验，动态会话、指令路径与 16 KiB �
   const data = await check(direct(meta), 200);
   const {quickPrompts, tools, contextId, ...fields} = data;
   assert.match(contextId, /^[a-f0-9]{64}$/);
-  assert.deepEqual(fields, {schemaVersion:1, enabled:true, scopeLevel:'ALL', modelConfigured:false,
+  assert.deepEqual(fields, {schemaVersion:1, enabled:true, directivesEnabled:false, scopeLevel:'ALL', modelConfigured:false,
     departments:['sales']});
   assert.deepEqual(tools.map(tool => tool.id), ['sales.summary.v1','sales.focusCustomers.v1',
     'sales.workItems.v1','sales.roster.v1','sales.customers.search.v1']);
@@ -200,26 +121,11 @@ test('Core 专属代理与员工双验，动态会话、指令路径与 16 KiB �
   await check(direct(meta), 404);
   Object.assign(env, {DSH_BOSS_DIRECTIVES:'1', DSH_BOSS_DIRECTIVES_EMPLOYEES:id, DSH_BOSS_BRAIN:'0'});
   await check(direct(meta), 404);
-  await check(direct(directives), 503);
+  assert.deepEqual(await check(direct(directives), 200), {items:[]});
   await check(direct(directives + '/id', {method:'POST'}), 405);
   delete office.employeeRoles[id].boss;
   await check(direct(directives), 403);
 });
-
-async function openOffice(f, env = f.env) {
-  const forwarded = [];
-  let harnessCalls = 0;
-  const server = createOfficeGateway({
-    coreUrl:f.service.origin, coreProxyToken:proxyToken, publicHost:new URL(origin).host, env,
-    pool:{stats:() => ({}), ensure() { harnessCalls++; throw Error('unexpected Harness'); }},
-    fetchImpl(url, init) {
-      forwarded.push({path:new URL(url).pathname, headers:new Headers(init.headers), signal:init.signal});
-      return fetch(url, init);
-    },
-  });
-  f.servers.push(server);
-  return { url:'http://127.0.0.1:' + await listen(server), forwarded, harnessCalls:() => harnessCalls };
-}
 
 test('办公网关用独立服务头直连，剥离浏览器内部头，Core 停止后仅旧入口保留热缓存', async t => {
   const f = await setup(t);
@@ -241,11 +147,15 @@ test('办公网关用独立服务头直连，剥离浏览器内部头，Core 停
   assert.equal((await health()).status, 200);
   await f.service.stop();
   assert.equal((await health()).status, 200, '确认通用入口已命中宽限缓存');
-  for (const path of [brain, meta, directives, directives + '/id', '/sales/m-api/directives', '/sales/m-api/directives/id']) {
+  for (const path of [brain, meta, directives, directives + '/id']) {
     const options = path === directives + '/id' ? {method:'PATCH', headers:{origin,...json}, body:'{}'} : {};
     await check(send(url, path, f.cookie, options), 503, 'UPSTREAM_UNAVAILABLE');
     assert.equal(forwarded.at(-1).path, path);
   }
+  await check(send(url, '/sales/m-api/directives', f.cookie, {
+    headers:{authorization:'Bearer dsh_m_' + 'a'.repeat(43)},
+  }), 503, 'UPSTREAM_UNAVAILABLE');
+  assert.equal(forwarded.at(-1).path, '/internal/office-session');
   assert.equal(office.harnessCalls(), 0);
 });
 
@@ -269,16 +179,16 @@ for (const team of [false, true]) test((team ? '销售可信网关' : '办公网
     await check(call(path, method, {origin, 'content-type':'text/plain'}, '{}'), 415);
     await check(call(path, method, {origin, ...json}, payload(16385), true), 413, 'BODY_TOO_LARGE');
     await check(call(path, method, {origin, ...json}, '{"teamId":"x"}'), 400, 'INVALID_ARGUMENT');
-    await check(call(path, method, {origin, ...json}, payload(12288)), method === 'DELETE' ? 404 : 503,
+    await check(call(path, method, {origin, ...json}, payload(12288)), method === 'DELETE' ? 404 : path === chat ? 503 : 400,
       path === chat ? 'BOSS_BRAIN_UNAVAILABLE' : undefined);
   }
   await check(call(chat, 'POST', {origin,...json}, '{"q":"' + '中'.repeat(5500) + '"}'), 413);
   await check(call(chat, 'POST', {origin,...json}, payload(16384), true), 503, 'BOSS_BRAIN_UNAVAILABLE');
   await check(call(meta, 'POST', {origin,...json}, '{}'), 405);
   await check(call(meta, 'POST', {origin}), 405);
-  await check(call(directives + '/draft', 'POST', {origin,...json}, '{}'), 503);
+  await check(call(directives + '/draft', 'POST', {origin,...json}, '{}'), 400, 'INVALID_ARGUMENT');
   for (const action of ['confirm','cancel'])
-    await check(call(directives + '/id/' + action, 'POST', {origin,...json}, '{}'), 503);
+    await check(call(directives + '/id/' + action, 'POST', {origin,...json}, '{}'), 400, 'INVALID_ARGUMENT');
   for (const key of ['board', 'departments']) {
     const path = '/api/boss-board/v1/' + key;
     if (team) assert.equal((await call(path)).status, 200);

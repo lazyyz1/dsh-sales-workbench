@@ -22,7 +22,8 @@ function parseMessage(payload, model, injected) {
       const { id, type, function:fn } = call ?? {};
       if (typeof id !== 'string' || !/^[\w.-]{1,128}$/.test(id) || ids.has(id) ||
           type !== 'function' || typeof fn?.name !== 'string' || !/^[\w-]{1,64}$/.test(fn.name) ||
-          typeof fn.arguments !== 'string' || Buffer.byteLength(fn.arguments) > 4096) invalid();
+          typeof fn.arguments !== 'string' ||
+          Buffer.byteLength(fn.arguments) > (fn.name === 'directives_draft_v1' ? 16 * 1024 : 4096)) invalid();
       ids.add(id);
       return { id, type, function:{ name:fn.name, arguments:fn.arguments } };
     });

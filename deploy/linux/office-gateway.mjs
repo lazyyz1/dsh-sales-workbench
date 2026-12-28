@@ -16,8 +16,8 @@ import { isHarnessAdmin, isOfficeAdmin, officePlugins } from '../../sales-inbox/
 import { COHORT_REVIEW_PATH, MATERIAL_FOCUS_PATH, OVERNIGHT_CARD_PATH, PRIVATE_REVIEW_PATTERN } from '../../sales-inbox/modules/shared/contracts.mjs';
 import { isReadToolsPath } from '../../sales-inbox/modules/read-tools/registry.mjs';
 import { forwardBossBusiness, inReadToolsNamespace, readToolRequestError } from '../../sales-inbox/sales-team-gateway.mjs';
-import { conflictsWithProxyToken, isDirectCorePath } from '../../sales-inbox/modules/brain/contract.mjs';
-import { salesWorkbenchPath } from '../../sales-inbox/core/team.mjs';
+import { conflictsWithProxyToken, isBossBusinessApiPath, isSalesDirectivesPath, isDirectCorePath } from '../../sales-inbox/modules/brain/contract.mjs';
+import { directiveParam, salesWorkbenchPath } from '../../sales-inbox/core/team.mjs';
 import { createRequire } from 'node:module';
 
 // Always strip the incoming identity, even when no HR adapter is installed.
@@ -57,6 +57,7 @@ function cookieValue(header, name) {
 }
 
 function pluginForPath(path, params) {
+  if (path === '/' && directiveParam(params)) return 'sales';
   if (/^\/media(?:\/|$)/.test(path)) return 'media';
   const panel = path === '/' ? params.get('panel') : null;
   if (/^\/(?:hr-workbench|hr-archive)(?:\/|$)/.test(path) || panel?.startsWith('hr-')) return 'hr';
@@ -107,6 +108,7 @@ export function sanitizeNextPath(raw) {
   const plugin = workbenchForNext(target);
   if (!plugin) return '/';
   if (plugin === 'sales') {
+    if (target.searchParams.has('directive')) return salesWorkbenchPath(target.searchParams);
     const hash = target.pathname === '/' && target.searchParams.get('panel') === 'sales-archive'
       ? '' : target.hash === '#sales-archive' ? '' : target.hash;
     return salesWorkbenchPath(target.searchParams) + hash;
@@ -869,7 +871,14 @@ export function createOfficeGateway({
       if (inReadToolsNamespace(rawPath) && !isReadToolsPath(rawPath))
         return errorReply(res,404,'NOT_FOUND','找不到此操作');
       const path = publicPath(req.url);
-      if (isDirectCorePath(rawPath)) {
+      if (isSalesDirectivesPath(rawPath)) {
+        if (!path || path !== rawPath) return errorReply(res,404,'NOT_FOUND','找不到此操作');
+        if (!coreParsed || !brainOrigin || !brainOrigin.startsWith('https://'))
+          return errorReply(res,503,'UPSTREAM_UNAVAILABLE','暂时无法核对销售资格');
+        directReadProxy ??= desktop || createSalesProxy();
+        return await directReadProxy(req, res, new URL(req.url, brainOrigin));
+      }
+      if (isBossBusinessApiPath(rawPath)) {
         if (!path) return errorReply(res,404,'NOT_FOUND','找不到此操作');
         return await forwardBossBusiness(req, res, {
           origin:brainOrigin, upstream:brainUpstream, token:brainToken, fetchImpl,

@@ -25,7 +25,7 @@ test('WeCom IDs reuse the existing functions and the relation key preserves all 
   }
 });
 
-test('18 API groups expose the exact method/path pairs, owners, authentication and coach transport', () => {
+test('20 API groups expose the exact method/path pairs, owners, authentication and coach transport', () => {
   assert.equal(contracts.MOBILE_BASE_PATH, '/sales/m');
   assert.equal(contracts.MOBILE_API_PREFIX, '/sales/m-api');
   assert.equal(bossSalesPath, '/api/boss-board/v1/departments/sales');
@@ -42,6 +42,8 @@ test('18 API groups expose the exact method/path pairs, owners, authentication a
     ['wecomJsSdk', 'A', ['GET /sales/m-api/wecom/jssdk-sign sales_wecom']],
     ['customers', 'B', ['GET /sales/m-api/customers mobile_bearer', 'POST /sales/m-api/customers mobile_bearer',
       'DELETE /sales/m-api/customers/:id mobile_bearer', 'GET /sales/m-api/customers/cohort-review/mine mobile_bearer', 'GET /sales/m-api/view-audit settings:manage']],
+    ['directives', 'B', ['GET /sales/m-api/directives mobile_bearer',
+      'POST /sales/m-api/directives/:id/accept mobile_bearer', 'POST /sales/m-api/directives/:id/complete mobile_bearer']],
     ['teamCohort', 'B', ['GET /sales/m-api/team-cohort/history mobile_bearer']],
     ['readTools', 'B', [
       'GET /sales/m-api/read-tools mobile_bearer',
@@ -89,7 +91,7 @@ test('18 API groups expose the exact method/path pairs, owners, authentication a
       'POST /sales/m-api/moments/checkin/:id/undo sales_wecom', 'POST /sales/m-api/moments/nurture sales_wecom',
     ]],
   ];
-  assert.equal(contracts.API_CONTRACTS.length, 19);
+  assert.equal(contracts.API_CONTRACTS.length, 20);
   const seen = new Set();
   for (const [id, owner, operations] of expected) {
     const group = contracts.API_CONTRACTS.find(item => item.id === id);
@@ -144,6 +146,17 @@ test('published vocabulary, limits and nested contract records are immutable', (
   });
   assert.deepEqual(contracts.SESSION_KINDS, { SALES_WECOM: 'sales_wecom', SALES_FEISHU: 'sales_feishu', BOSS_FEISHU: 'boss_feishu', SALES_PC: 'sales_pc' });
   const errors = [
+    'DIRECTIVE_NOT_FOUND',
+    'DIRECTIVE_VERSION_CONFLICT',
+    'DIRECTIVE_INVALID_STATE',
+    'DIRECTIVE_DND_BLOCKS_FOLLOWUP',
+    'DIRECTIVE_DND_ACK_REQUIRED',
+    'DIRECTIVE_CHANNEL_BLOCKED',
+    'DIRECTIVE_RECEIPT_REQUIRED',
+    'DIRECTIVE_ASSIGNEE_INVALID',
+    'DIRECTIVE_CONTEXT_INVALID',
+    'IDEMPOTENCY_CONFLICT',
+
     'UNAUTHORIZED', 'SESSION_REVOKED', 'BINDING_REQUIRED', 'BINDING_UNVERIFIED', 'FORBIDDEN_SCOPE',
     'READ_ONLY', 'MANUAL_CUSTOMER_ONLY', 'ACTIVE_DEAL_BLOCKS_DELETE', 'RATE_LIMITED',
     'VERSION_CONFLICT', 'PAYLOAD_TOO_LARGE', 'BODY_TOO_LARGE', 'VLM_UNCONFIGURED', 'VLM_CONFIG_INVALID',

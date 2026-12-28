@@ -74,6 +74,10 @@ import { createTacticRoutes } from '../modules/tactics/routes.mjs';
 import { createTeamCohortRoutes } from '../modules/team-cohort/routes.mjs';
 import { createSalesReadTools } from '../modules/read-tools/index.mjs';
 import { createBossBusinessApi } from '../modules/brain/routes.mjs';
+import { createDirectiveBus } from '../modules/directives/bus.mjs';
+import { createDirectiveFeishuCards } from '../modules/directives/notifications/feishu-card.mjs';
+import { createSalesAdapter } from '../modules/directives/adapters/sales.mjs';
+import { createSalesDirectivesRoute, salesDirectivesSpec } from '../modules/directives/sales-routes.mjs';
 import { createBrainStore } from '../modules/brain/store.mjs';
 import { createBrainBudget } from '../modules/brain/budget.mjs';
 import { createBrainAdapter } from '../modules/brain/model-adapter.mjs';
@@ -1152,7 +1156,15 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const readTools = createSalesReadTools({
     ...readDeps, mobileAuth: mobileLogin.mobileAuth, readTeamSession: cookie => office.readTeamSession(cookie),
   });
+  const directivesEnabled = () => sourceEnv.DSH_BOSS_DIRECTIVES === '1' && !storage.readOnly && !portraitAcceptance &&
+    sourceEnv.DSH_SALES_SANDBOX_LOCAL !== '1' && sourceEnv.DSH_SALES_SANDBOX !== '1';
+  const directiveCards = createDirectiveFeishuCards({ storage, directory:accounts.directory, feishu, sandbox,
+    publicOrigin:workbenchOrigin, enabled:directivesEnabled, now, logger,
+    validateDelivery:(db,row) => directiveBus.validateDelivery(db,row) });
+  const directiveBus = createDirectiveBus({ storage, now, accounts, notifications:directiveCards });
+  directiveBus.registerDepartmentAdapter(createSalesAdapter(readDeps));
   const handlers = new Map([
+    [salesDirectivesSpec.path, createSalesDirectivesRoute({ mobileAuth:mobileLogin.mobileAuth, sourceEnv, bus:directiveBus })],
     ...readTools.routes,
     ...mobileLogin.handlers,
     ...createMobileBossRoutes({ mobileAuth: mobileLogin.mobileAuth, storage, now,
@@ -1360,6 +1372,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     ...(config.workPulseBridge && !portraitAcceptance ? [['work-pulse-attachments', 60000, async stopped => {
       if (!pauseDaily && reportServices().dailyConfigured && !sandbox.settings().enabled) await dailyUpload.retryAttachments(stopped);
     }, '工作详报补充字段待重试']] : []),
+    ...(directivesEnabled() ? [['directive-feishu-cards', 15000, directiveCards.tick, '交办卡片投递失败']] : []),
     ...(!portraitAcceptance ? [
       ['manual-customer-notices', 15000, manualNotices.tick, '手动客资群播报重试失败'],
       ['ai-table-fill', 60000, stopped => !sandbox.settings().enabled && aiTable.tick(stopped), '客户跟进总表自动填写失败'],
@@ -1518,7 +1531,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     pauseAi:() => pauseAi || portraitAcceptance || config.pauseAi });
   const generate = createBrainAdapter({ sourceEnv, modelOptions, fetchImpl:sandbox.guard(rawFetch),
     generateBrainTurn:config.generateBrainTurn });
-  const bossBusinessApi = createBossBusinessApi({ ...bossDeps, brainTools, brainStore, budget, generate }, sourceEnv);
+  const bossBusinessApi = createBossBusinessApi({ ...bossDeps, directiveBus, brainTools, brainStore, budget, generate }, sourceEnv);
   const bossBoardHost = {
     departments: platform.bossBoardDepartmentProviders().map(provider => ({ ...provider,
       async read(query, _signal, actor) {
@@ -1706,5 +1719,5 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     harnessAdminRejection, isWorker: request => hostArchiveCollection && wecomWorker(request),
     gatewayConfig, wecomLoginConfig, allowFeishuCallback: () => Boolean(oauth && feishuLogin.callback),
     signedCallback, handleIntakeDirectoryEvent, capabilities, followup, recordings, platform, bossBoardHost, bossBusinessApi, brainTools, crmV2Migration,
-    reconcileAutoStage };
+    tickDirectiveFeishuCards:() => directiveCards.tick(() => !active), reconcileAutoStage };
 }

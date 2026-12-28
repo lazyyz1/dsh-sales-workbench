@@ -135,7 +135,7 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
 
   async function dispatch(request, trustedTeam = false) {
     const path = new URL(request.url).pathname;
-    if (isDirectCorePath(path)) {
+    if (isBossBusinessApiPath(path)) {
       // Node fetch also sends Sec-Fetch-Mode. A gateway call has no browser origin or site.
       if (!trustedTeam && ['origin','sec-fetch-site','sec-fetch-dest'].some(key => request.headers.has(key)))
         return bossBusinessError(new RequestError(403, '拒绝浏览器直连', { code:'FORBIDDEN_SCOPE' }));
@@ -143,7 +143,7 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
         return bossBusinessError(new RequestError(503));
       if (!trustedTeam && !isBossBrainGateway(request))
         return bossBusinessError(new RequestError(401, '需要办公网关专属身份', { code:'LOGIN_REQUIRED' }));
-      if (!core.bossBusinessApi || !isBossBusinessApiPath(path))
+      if (!core.bossBusinessApi)
         return bossBusinessError(new RequestError(404, '找不到此操作', { code:'NOT_FOUND' }));
       return core.bossBusinessApi(request);
     }
@@ -302,6 +302,7 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
   return {
     origin: 'http://127.0.0.1:' + actualPort,
     health: core.health,
+    tickDirectiveFeishuCards: core.tickDirectiveFeishuCards,
     replayOfficeEvent: eventId => core.externalDelivery?.replay(eventId),
     stop() {
       return stopping ??= (async () => {

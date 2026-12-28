@@ -1,4 +1,5 @@
 import { resolveDrilldown } from '../../../boss-board/drilldowns.mjs';
+import { statusSummary } from '../directives/tools/directives-status.mjs';
 
 // Keep basic formatting only. Never interpret model text as a structured reference.
 export function cleanAnswer(text) {
@@ -10,7 +11,7 @@ export function cleanAnswer(text) {
     .replace(/\[([^\]\n]*)\]\s*(?:\([^)\n]*\)|\[[^\]\n]*\])/g, '$1')
     .replace(/&(?:#\d+|#x[\da-f]+|[a-z]+);/gi, ' ')
     .replace(/[\[\]\x60]/g, '')
-    .replace(/\b(?:WECOM|MANUAL|P|CUS|CUSTOMER|PERSON|FAKE)[-_][\w.-]+/gi, '')
+    .replace(/\b(?:DIR|WECOM|MANUAL|P|CUS|CUSTOMER|PERSON|FAKE)[-_][\w.-]+/gi, '')
     .replace(/(?:customerId|ownerPersonId|personId|客户(?:编号|ID)|人员(?:编号|ID))\s*[:：=]?\s*[\w.-]+/gi, '')
     .replace(/(?:\b[\w+.-]{2,32}:\/\/|\/\/|\bwww\.|(?:javascript|vbscript|data|mailto|file|https?)\s*:)[^\s，。；]*/gi, '')
     .trim();
@@ -31,6 +32,7 @@ function customerRow({ customerId, displayName, organization, grade, stage, owne
 
 function summary(toolId, data) {
   switch (toolId) {
+    case 'directives.status.v1': return statusSummary(data);
     case 'sales.summary.v1': {
       const { period, flow, currentStock, rollingWindows } = data;
       return { range:period.range, from:period.from, to:period.to, flow, currentStock, rollingWindows };
@@ -50,7 +52,7 @@ function summary(toolId, data) {
   }
 }
 
-export function verifiedOutput(results, answer, degraded) {
+export function verifiedOutput(results, answer, degraded, draftDirectives = []) {
   const toolTraces = [], cards = [], links = new Map();
   function add(target, label, ref) {
     const link = resolveDrilldown({ target, ref }, 'sales');
@@ -70,5 +72,5 @@ export function verifiedOutput(results, answer, degraded) {
     if (toolId === 'sales.summary.v1') add('sales.daily', '查看团队日报');
     if (toolId === 'sales.cohort.v1') add('sales.team', '查看销售团队');
   }
-  return { answer, degraded, dataAsOf:results.at(-1)?.asOf ?? null, toolTraces, cards, drilldowns:[...links.values()] };
+  return { answer, degraded, dataAsOf:results.at(-1)?.asOf ?? null, toolTraces, cards, drilldowns:[...links.values()], draftDirectives };
 }

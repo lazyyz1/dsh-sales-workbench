@@ -21,6 +21,8 @@
   "v2-followups.js",
   "visual-workbench.js",
   "cohort-review.js",
+  "../../mobile-client/src/directive-logic.js",
+  "directives.js",
   "customer-archive.js",
   "v2-crm.js",
   "../../mobile-client/src/recording-compress.js",

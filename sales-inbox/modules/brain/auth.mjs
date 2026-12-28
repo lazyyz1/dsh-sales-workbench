@@ -53,12 +53,12 @@ function verifySession({ request, deps, env, brain, cookie, day, switchHash, app
 
   const authVersion = createHash('sha256').update(JSON.stringify([
     appId, tenantKey, personId, person.sales_epoch, session.configuredBoardRole, sales, boardActor.permissions,
-    brain && deps.historyScope?.(personId),
+    deps.historyScope?.(personId),
   ])).digest('hex');
   // A precondition only. Cookies and live grants above are always required.
   const contextId = createHash('sha256').update(JSON.stringify(['brain', session.key, authVersion])).digest('hex');
   const expected = request.headers.get(BRAIN_CONTEXT_HEADER);
-  if (brain && expected !== null && expected !== contextId) throw denied();
+  if (expected !== null && expected !== contextId) throw denied();
   return { key:session.key, day, appId, context:{
     contextId,
     personId, personName:person.name, tenantKey, salesEpoch:person.sales_epoch, authVersion,

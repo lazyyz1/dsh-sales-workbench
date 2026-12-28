@@ -1,5 +1,23 @@
     // UI v4 · 2026-12-12 可视化工作台。仅作用于销售工作台，不向宿主、日报和其它插件注入通用规则。
     const visualWorkbenchStyles = `
+      .sales-visual .v-directive-bar { display:flex; justify-content:space-between; align-items:center;
+        background:var(--red-soft); color:var(--err); border:0; border-bottom:1px solid var(--red-stroke);
+        border-left:3px solid var(--red); font:inherit; font-weight:600; padding:9px 18px; cursor:pointer; flex:none; }
+      .sales-visual .v-directives { inset:0 0 0 auto; margin:0; box-sizing:border-box; width:min(470px,100%);
+        max-width:100%; height:100%; max-height:100%; overflow:auto; overscroll-behavior:contain; padding:18px;
+        border:0; border-left:1px solid var(--line); color:var(--ink); background:var(--card); }
+      .v-directives::backdrop { background:var(--ui-scrim,rgba(15,23,42,.26)); }
+      .v-directives header,.v-directive-actions { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+      .v-directives header { justify-content:space-between; font-size:15px; }
+      .v-directive-actions { margin-block:10px; }
+      .v-directive-actions [aria-pressed=true] { background:var(--red-soft); color:var(--err); }
+      .v-directives article { border:1px solid var(--line); border-radius:12px; padding:14px; margin:12px 0; overflow-wrap:anywhere; }
+      .v-directives article[data-focus=true] { border-color:var(--red); }
+      .v-directives textarea { width:100%; box-sizing:border-box; padding:10px; border-radius:8px; resize:vertical;
+        font:inherit; color:inherit; background:var(--surface); border:1px solid var(--line); }
+      .v-directive-warning,.v-directives [role=alert] { display:block; color:var(--err); background:var(--red-soft); padding:6px; }
+      .v-directive-text,.v-directive-receipt { margin-block:10px; white-space:pre-wrap; }
+      .v-directive-receipt { background:var(--green-soft); color:var(--ok); padding:10px; border-radius:8px; }
       .sales-visual .v-list-tools .v-add-customer {
         flex:none; gap:3px; padding-inline:6px; color:var(--focus); border-color:var(--blue-stroke);
       }

@@ -201,6 +201,7 @@ export function createFeishuApi({ appId, appSecret, fetchImpl = fetch, now = Dat
       const missingScopes = forbidden && Array.isArray(body?.error?.permission_violations)
         ? body.error.permission_violations.map(v => v?.subject).filter(s => typeof s === 'string' && /^[a-z][a-z0-9_.:-]{2,90}$/.test(s)) : [];
       throw new FeishuApiError(status, reason + '（飞书错误码 ' + (code ?? response.status) + '）', {
+        httpStatus:response.status, hasMessageId:Boolean(body?.data?.message_id),
         ...(missingScopes.length && { missingScopes }),
         ...(limited && { retrySeconds:Number(response.headers.get('retry-after') || response.headers.get('x-ogw-ratelimit-reset')) || 1 }),
         ...(response.status === 404 && { missing:true }),
@@ -247,6 +248,10 @@ export function createFeishuApi({ appId, appSecret, fetchImpl = fetch, now = Dat
         return await exchange(path, { ...options, token });
       } catch (error) {
         if (error.invalidToken && attempt === 0) {
+          if (options?.retryInvalidToken === false) {
+            if (cachedToken?.value === token) cachedToken = undefined;
+            throw error;
+          }
           token = await accessToken(token);
           continue;
         }

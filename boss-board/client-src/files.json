@@ -7,6 +7,7 @@
   "fallback-view.js",
   "overview-view.js",
   "health-modal.js",
+  "directives-view.js",
   "brain-view.js",
   "shell.js",
   "registration.js"

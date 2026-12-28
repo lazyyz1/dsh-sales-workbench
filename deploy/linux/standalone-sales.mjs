@@ -1,3 +1,4 @@
+import { isSalesDirectivesPath, BOSS_BRAIN_BODY_LIMIT } from '../../sales-inbox/modules/brain/contract.mjs';
 import { salesDocument } from './office-ui.mjs';
 import { readFileSync } from 'node:fs';
 import { Readable } from 'node:stream';
@@ -6,7 +7,7 @@ import { desktopSalesRoute, discardRecordingTail, readGatewayBody, readToolReque
 import { isReadToolsPath, READ_TOOL_BODY_LIMIT } from '../../sales-inbox/modules/read-tools/registry.mjs';
 import { createWorkbenchProxy } from '../../sales-inbox/plugin-proxy.mjs';
 import { DEFAULT_LIMITS, MATERIAL_FOCUS_PATH, OVERNIGHT_CARD_PATH, PRIVATE_REVIEW_PATTERN, MOBILE_BEARER_PATTERN } from '../../sales-inbox/modules/shared/contracts.mjs';
-import { salesWorkbenchPath } from '../../sales-inbox/core/team.mjs';
+import { directiveParam, salesWorkbenchPath } from '../../sales-inbox/core/team.mjs';
 import { uploadStream } from '../../sales-inbox/node-http.mjs';
 
 const files = new Map([
@@ -24,6 +25,7 @@ const fail = (res, status, code, error) => {
 const redirect = (res, location) => { res.writeHead(302,{ ...noStore,location }); res.end(); };
 
 export function salesDesktopPath(path, params) {
+  if (path === '/' && directiveParam(params)) return true;
   if (path === '/') return params.has('panel')
     ? ['sales-mine','sales-archive','sales'].includes(params.get('panel'))
     : params.has('sales-entry') || params.has('customer') || params.has('quality');
@@ -36,6 +38,13 @@ export function createStandaloneSales({ coreUrl, coreProxyToken, fetchImpl, chec
   return async (req, res, url, checkPilot) => {
     const { pathname:path, searchParams:params } = url;
     const method = req.method;
+    const directives = isSalesDirectivesPath(path);
+    if (directives && ((method !== 'GET' && req.headersDistinct.origin?.length !== 1) ||
+        req.headers['sec-fetch-site']?.split(',').some(s => s.trim().toLowerCase() === 'cross-site') ||
+        (req.headers.cookie || '').split(';').filter(c => /^\s*sales_workbench\s*(?:=|$)/.test(c)).length > 1))
+      return fail(res,403,'FORBIDDEN_SCOPE','请在当前工作台内操作');
+    if (directives && method === 'GET' && (Number(req.headers['content-length']) || req.headers['transfer-encoding']))
+      return fail(res,400,'INVALID_ARGUMENT','此查询不接收请求体');
     const readTools = isReadToolsPath(path);
     if (readTools) {
       const invalid = readToolRequestError(req, url);
@@ -115,7 +124,8 @@ export function createStandaloneSales({ coreUrl, coreProxyToken, fetchImpl, chec
       if (route.screenshot && Number(req.headers['content-length']) > DEFAULT_LIMITS.screenshotRequestMaxBytes)
         return fail(res,413,'BODY_TOO_LARGE','截图请求过大');
     }
-    const body = writing && readTools ? await readGatewayBody(req, READ_TOOL_BODY_LIMIT) : undefined;
+    const body = writing && (readTools || directives)
+      ? await readGatewayBody(req, directives ? BOSS_BRAIN_BODY_LIMIT : READ_TOOL_BODY_LIMIT) : undefined;
     if (body === null) {
       res.shouldKeepAlive = false;
       return fail(res,413,'BODY_TOO_LARGE','提交内容过长');

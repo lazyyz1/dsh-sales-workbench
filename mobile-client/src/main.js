@@ -3,6 +3,7 @@ import { createSession, exchangeCode, sessionKey } from './session.js';
 import { authStart, createRouter, homePath, inFeishuClient, loginPath, parseRoute, returnPath } from './router.js';
 import { actionButton, actionLink, applyTheme, bottomBar, emptyState, element, iconSvg, loading, toast, topBar } from './ui.js';
 import { customersPage } from './pages/customers.js';
+import { directivesPage } from './pages/directives.js';
 import { customerPage } from './pages/customer.js';
 import { momentsPage } from './pages/moments.js';
 import { sidebarPage } from './pages/sidebar.js';
@@ -218,6 +219,8 @@ function startMobile() {
       // 雷达处理接口只接受老板飞书会话，其他能看汇总的会话不显示处理按钮。
       return bossPage({ bossRequest, request, person: active.person, signal, show: showBoss, navigate, logout, canMarkRadar: true });
     }
+    if (route === 'directives') return directivesPage({ request, signal, show, navigate, active, currentToken,
+      target:url.hash.split('/')[1] });
     if (route === 'boss') {
       return bossPage({ bossRequest, request, person: active.person, signal, show: showBoss, navigate, logout });
     }
@@ -269,7 +272,7 @@ function startMobile() {
         finally { exchanging = false; }
         if (signal.aborted) return;
       }
-      const route = parseRoute(url.pathname);
+      const route = parseRoute(url.pathname + url.hash);
       if (route === 'bind') return bind(url.searchParams.get('ticket'), url);
       if (route === 'missing') return show(emptyState('页面不存在'), actionLink('回到首页', homePath, true));
       const active = session.read();
