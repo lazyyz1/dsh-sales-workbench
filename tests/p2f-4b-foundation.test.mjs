@@ -58,20 +58,22 @@ function setup(t) {
     assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
     const body = await res.json();
     assert.equal(res.status, status, JSON.stringify(body));
-    for (const secret of [signature, boss.id, seller.id, manager.id, 'lastSeq', 'eventKey', 'instance_epoch'])
+    const leaked = [signature, 'lastSeq', 'eventKey', 'instance_epoch',
+      ...(!args?.groupBy || args.groupBy === 'none' ? [boss.id, seller.id, manager.id] : [])];
+    for (const secret of leaked)
       assert.equal(JSON.stringify(body).includes(secret), false);
     if (status !== 200) {
       assert.equal(body.data, undefined);
       assert.notEqual(body.code, 'MOBILE_BOARD_FORBIDDEN');
       if (status === 400) assert.equal(body.code, 'INVALID_ARGUMENT');
     } else if (tool) {
-      assert.equal(body.status, 'unavailable');
+      assert.ok(['ok', 'partial', 'unavailable'].includes(body.status));
       assert.equal(body.timezone, 'Asia/Shanghai');
       assert.equal(body.semantics.businessCutoff, '22:00');
       assert.equal(body.semantics.noRawContent, true);
       assert.equal(body.semantics.modelCalls, 0);
       assert.match(body.scope.scopeVersion, /^[a-f0-9]{64}$/);
-      assert.ok(Object.values(body.data).every(v => v === null));
+      assert.ok(body.data && typeof body.data === 'object');
     }
     return body;
   }

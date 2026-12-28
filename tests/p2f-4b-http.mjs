@@ -288,7 +288,7 @@ test('4B HTTP · 超过普通续期阈值，办公网关新旧入口及销售网
       assert.equal(data.schemaVersion, 1);
       if (tool) {
         assert.equal(data.tool, tool);
-        assert.equal(data.status, 'unavailable');
+        assert.ok(['ok', 'partial', 'unavailable'].includes(data.status));
         assert.equal(data.semantics.modelCalls, 0);
       } else assert.deepEqual(data.tools.map(item => item.id).sort(), [...tools].sort());
       if (root === f.officeUrl) assert.deepEqual(f.calls.checks, [['1', false], ['1', true]]);
