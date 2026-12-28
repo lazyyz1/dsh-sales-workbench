@@ -281,7 +281,7 @@ function inspectAccountHealth(db, tables, { tenantKey, allowedPersonIds }, at) {
   const expected = `WITH expected AS (
     SELECT DISTINCT a.corp_id,a.user_id FROM employee_wecom_accounts a
     JOIN people p ON p.id=a.employee_id AND p.feishu_tenant=?
-    WHERE p.status='active' AND p.company_departure_source IS NULL
+    WHERE p.status='active' AND COALESCE(p.roster_dismissed,0)=0 AND p.company_departure_source IS NULL
       AND a.status='active' AND a.binding_status='verified'
       AND a.employee_id IN (SELECT value FROM json_each(?)))`;
   const params = [tenantKey, JSON.stringify([...allowedPersonIds])];
@@ -303,7 +303,7 @@ function inspectAccountHealth(db, tables, { tenantKey, allowedPersonIds }, at) {
     }
   }
   const missingAccounts = expectedAccounts - coveredAccounts;
-  const accountHealthCoverage = !expectedAccounts ? 'not_applicable' : !hasHealth ? 'unavailable'
+  const accountHealthCoverage = !expectedAccounts ? 'not_applicable' : (!hasHealth || !coveredAccounts) ? 'unavailable'
     : missingAccounts ? 'partial' : 'complete';
   return { expectedAccounts, coveredAccounts, missingAccounts, accountHealthCoverage,
     oldestHealthUpdatedAt:coveredAccounts ? iso(oldest) : null, newestHealthUpdatedAt:coveredAccounts ? iso(newest) : null };

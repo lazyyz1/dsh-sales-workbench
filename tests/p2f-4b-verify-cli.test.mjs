@@ -464,4 +464,7 @@ test('P2-F A20 非法、空白、晚于 --at 的健康时间及未知状态均�
     assert.equal(report.verdict, 'degraded');
     checkHealth(report, 'partial', 2, 1, older, older);
   }
+  write(f, db => db.exec("UPDATE account_health SET updated_at='2026-12-24T21:56:00.001+08:00'"));
+  const zeroCovered = verifyCli(copy('all-future-copy.db'), config, 'degraded');
+  checkHealth(zeroCovered, 'unavailable', 2, 0);
 });
