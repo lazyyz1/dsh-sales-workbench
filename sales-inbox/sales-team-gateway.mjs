@@ -6,7 +6,9 @@ import { BlockList, isIP } from 'node:net';
 import { gzipSync } from 'node:zlib';
 import { Readable, Transform } from 'node:stream';
 import { finished, pipeline } from 'node:stream/promises';
-import { uploadStream } from './node-http.mjs';
+import { clientSignal, uploadStream } from './node-http.mjs';
+import { BOSS_BRAIN_AUTH_HEADER, BOSS_BRAIN_BODY_LIMIT, BRAIN_CONTEXT_HEADER, bossMethods, isDirectCorePath, isJson } from './modules/brain/contract.mjs';
+import { employeeCookie } from './modules/brain/auth.mjs';
 import { recordingPath, recordingUploadPath, recordingMediaPath, maxRecordingBytes } from './recording-media.mjs';
 import { asrSourcePath } from './doubao-asr.mjs';
 import { mobileRecordingUploadPath, mobileScreenshotPath } from './modules/mobile-api/recording-links.mjs';
@@ -304,7 +306,7 @@ export async function readGatewayBody(req, limit) {
 
 function gatewayHeaders(response) {
   const path = response.req?.url?.split('?', 1)[0];
-  return path === TEAM_COHORT_HISTORY_PATH || inReadToolsNamespace(path)
+  return path === TEAM_COHORT_HISTORY_PATH || inReadToolsNamespace(path) || isDirectCorePath(path)
     ? { ...responseHeaders, 'cache-control':'private, no-store' } : { ...responseHeaders };
 }
 
@@ -312,6 +314,63 @@ const reply = (response, status, error, code) => {
   response.writeHead(status, { ...gatewayHeaders(response), 'content-type': 'application/json; charset=utf-8' });
   response.end(JSON.stringify({ error, ...(code && { code }) }));
 };
+
+// Shared public boundary. Only the office gateway supplies a service credential.
+// The team listener dispatches in process, after its own host and peer checks.
+export async function forwardBossBusiness(req, res, { origin, upstream, token, fetchImpl, peer }) {
+  const unavailable = () => reply(res, 503, '暂时无法连接工作台', 'UPSTREAM_UNAVAILABLE');
+  if (!upstream) return unavailable();
+  const { method, headers } = req;
+  const writing = ['POST', 'PATCH', 'DELETE'].includes(method);
+  if (!writing && method !== 'GET') return reply(res, 405, '操作方式不支持', 'METHOD_NOT_ALLOWED');
+  if ((writing || headers.origin !== undefined) && (!publicHttpsOrigin(origin) ||
+      req.headersDistinct.origin?.length !== 1 || headers.origin !== origin ||
+      headers['sec-fetch-site']?.split(',').some(site => site.trim().toLowerCase() === 'cross-site')))
+    return reply(res, 403, '请在工作台内操作', 'FORBIDDEN_SCOPE');
+  let cookie;
+  try { cookie = employeeCookie(headers.cookie, headers.authorization !== undefined); }
+  catch (error) { return reply(res, error.status, error.message, error.code); }
+
+  const methods = bossMethods(req.url.split('?', 1)[0]);
+  if (methods.length && !methods.includes(method)) return reply(res, 405, '操作方式不支持', 'METHOD_NOT_ALLOWED');
+  const length = Number(headers['content-length']);
+  const hasBody = length > 0 || headers['transfer-encoding'];
+  const tooLarge = () => {
+    res.shouldKeepAlive = false;
+    return reply(res, 413, '提交内容太长', 'BODY_TOO_LARGE');
+  };
+  if (length > BOSS_BRAIN_BODY_LIMIT) return tooLarge();
+  if (!writing && hasBody) return reply(res, 400, '此查询不接收请求体', 'INVALID_ARGUMENT');
+  const forward = new Headers({ cookie });
+  if (headers[BRAIN_CONTEXT_HEADER] !== undefined) {
+    if (!/^[a-f0-9]{64}$/.test(headers[BRAIN_CONTEXT_HEADER]))
+      return reply(res, 403, '请重新核验登录身份', 'FORBIDDEN_SCOPE');
+    forward.set(BRAIN_CONTEXT_HEADER, headers[BRAIN_CONTEXT_HEADER]);
+  }
+  if (token) forward.set(BOSS_BRAIN_AUTH_HEADER, 'Bearer ' + token);
+  const signal = AbortSignal.any([clientSignal(req, res), AbortSignal.timeout(40000)]);
+  try {
+    let body;
+    if (writing && (method !== 'DELETE' || hasBody || headers['content-type'] !== undefined)) {
+      if (!isJson(headers['content-type'])) return reply(res, 415, '请提交 JSON 数据', 'UNSUPPORTED_MEDIA_TYPE');
+      forward.set('content-type', 'application/json');
+      body = await readGatewayBody(req, BOSS_BRAIN_BODY_LIMIT);
+      if (body === null) return tooLarge();
+    }
+    if (signal.aborted && res.destroyed) return;
+    const result = await fetchImpl(upstream + req.url, { method, headers:forward, body, redirect:'error', signal },
+      { peer, publicUrl:new URL(req.url, origin || upstream) });
+    if (!isJson(result.headers.get('content-type')) || result.status >= 500 && result.status !== 503) {
+      await result.body?.cancel();
+      return unavailable();
+    }
+    const output = Buffer.from(await result.arrayBuffer());
+    res.writeHead(result.status, { ...gatewayHeaders(res), 'content-type':'application/json; charset=utf-8' });
+    res.end(output);
+  } catch {
+    if (!res.headersSent && !res.destroyed) return unavailable();
+  }
+}
 
 export function readSalesGateway(file) {
   try {
@@ -367,6 +426,10 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       if (isWecomReturn && callbackOrigin && url.origin !== callbackOrigin) return reply(res, 404, '找不到此地址');
       const ip = clientIp(req, config);
       if (config.reverseProxy && !ip) return reply(res, 403, '反向代理身份或客户端地址无效');
+      if (isDirectCorePath(url.pathname))
+        return await forwardBossBusiness(req, res, { origin:config.origin.origin, upstream, fetchImpl, peer:ip });
+      if (req.method !== 'GET' && ['/api/boss-board/v1/board','/api/boss-board/v1/departments'].includes(url.pathname))
+        return reply(res, 405, '看板只支持读取', 'METHOD_NOT_ALLOWED');
       const retired = disabledCollectorPaths.team.includes(url.pathname);
       const webhook = !retired && url.pathname !== disabledCollectorPaths.host && signedCallback(url.pathname);
       if (webhook) {

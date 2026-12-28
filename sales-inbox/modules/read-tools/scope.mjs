@@ -55,13 +55,14 @@ function authorization(accounts, caller, explicitBoss, teamId, actor) {
 
 function roster(accounts, tenantKey, grant, teamId) {
   const authorized = new Set(grant.granted);
-  const members = new Map();
+  const members = new Map(), names = new Map();
   for (const member of accounts.activeSalesMembers(tenantKey)) {
     if (!active(member, tenantKey)) continue;
     const { teamIds } = accounts.directory.access(member.id);
     if (!validTeams(teamIds)) throw unavailable();
     if (grant.boss) for (const id of teamIds) authorized.add(id);
     members.set(member.id, { teams: sorted(teamIds), epoch: member.sales_epoch });
+    names.set(member.id, member.name);
   }
   if (teamId !== undefined && !authorized.has(teamId)) throw forbidden();
   const authorizedTeams = [...authorized].sort();
@@ -70,7 +71,7 @@ function roster(accounts, tenantKey, grant, teamId) {
   const teamsOf = id => members.get(id)?.teams.filter(t => selected.has(t)) ?? [];
   const ids = [...members.keys()].filter(id => grant.scopeLevel === 'ALL' || teamsOf(id).length).sort();
   if (!ids.length) throw unavailable();
-  return { members, ids, authorizedTeams, teamIds, teamsOf };
+  return { members, names, ids, authorizedTeams, teamIds, teamsOf };
 }
 
 // Fingerprint every active work number, not just the primary one. The public
@@ -95,11 +96,12 @@ function version(db, { ids, members }, personId, session, tool, fields) {
   // The catalog needs no customer reads. A transfer into, out of, or within
   // the selected roster invalidates a tool result even if its total is unchanged.
   if (tool) {
-    const owners = db.prepare(`SELECT id,owner_id FROM customers
+    const details = tool === 'sales.customers.search.v1';
+    const owners = db.prepare(`SELECT id,owner_id${details ? ',version' : ''} FROM customers
       WHERE owner_id IN (SELECT value FROM json_each(?))
       AND coalesce(body->>'$.tenantKey',?)=? ORDER BY owner_id,id`);
     for (const row of owners.iterate(JSON.stringify(ids), fields.tenantKey, fields.tenantKey))
-      hash.update(JSON.stringify([row.id, row.owner_id]));
+      hash.update(JSON.stringify(details ? [row.id, row.owner_id, row.version] : [row.id, row.owner_id]));
   }
   return hash.digest('hex');
 }
@@ -125,32 +127,57 @@ function companyReader(board, sessionKind) {
 }
 
 export function resolveScope({ identity, desktop, deps, tool, args = {}, at }) {
-  const { accounts, storage, sourceEnv, companyIdentity, explicitBoss, readProfile } = deps;
+  const { accounts, sourceEnv, companyIdentity, explicitBoss } = deps;
   const tenantKey = companyIdentity()?.tenantKey;
   if (!tenantKey || !accounts.directory) throw unavailable();
   const caller = currentCaller(identity, desktop, accounts, tenantKey);
   const personId = caller.id;
   if (!readToolsEnabled(sourceEnv, personId)) throw new RequestError(404);
   const grant = authorization(accounts, caller, explicitBoss, args.teamId, identity.actor);
-  const { scopeLevel, explicitRoles } = grant;
+  const { scopeLevel } = grant;
   if ((scopeLevel === 'TEAM' && !teamScopeEnabled(sourceEnv)) ||
       (tool && !toolEnabled(sourceEnv, personId, tool, scopeLevel))) throw new RequestError(404);
-  const scope = roster(accounts, tenantKey, grant, args.teamId);
-  const { teamIds, authorizedTeams, teamsOf, ids } = scope;
+  const context = buildContext({ deps, tenantKey, personId, grant, tool, teamId:args.teamId, at,
+    principal:identity.actor, credential:identity.session, proof:{ appId:desktop.appId } });
+  return { identity, desktop, ...context };
+}
+
+export function resolveBossScope({ boss, deps, tool, at }) {
+  const { accounts, companyIdentity, explicitBoss } = deps;
+  const { tenantKey, personId, boardActor, authVersion, switchHash:brainSwitch, salesEpoch } = boss;
+  const caller = accounts.directory.get(personId);
+  if (!tenantKey || tenantKey !== companyIdentity()?.tenantKey || !active(caller, tenantKey) ||
+      caller.id !== personId || caller.sales_epoch !== salesEpoch || boss.scopeLevel !== 'ALL' ||
+      boardActor.realActorId !== personId || boardActor.tenantId !== tenantKey) throw forbidden();
+  const grant = authorization(accounts, caller, explicitBoss, undefined, boardActor);
+  if (!grant.boss || grant.scopeLevel !== 'ALL') throw forbidden();
+  return buildContext({ deps, tenantKey, personId, grant, tool, at, principal:boardActor,
+    credential:{ salesEpoch, sessionKind:'desktop_cookie' },
+    proof:{ authVersion, brainSwitch, configuredCorps:sorted(deps.configuredCorps()) } });
+}
+
+function buildContext({ deps, tenantKey, personId, grant, tool, teamId, at, principal, credential, proof }) {
+  const { accounts, storage, readProfile, sourceEnv } = deps;
+  const { scopeLevel, explicitRoles } = grant;
+  const scope = roster(accounts, tenantKey, grant, teamId);
+  const { teamIds, authorizedTeams, teamsOf, ids, names } = scope;
+  const cookie = credential.sessionKind === 'desktop_cookie';
   const profile = readProfile();
   if (profile.timezone !== 'Asia/Shanghai' || (profile.daily?.cutoff ?? '22:00') !== '22:00') throw unavailable();
   const businessDate = lastCompletedDate(at, profile);
-  const scopeVersion = storage.read(db => version(db, scope, personId, identity.session, tool, {
-    tenantKey, appId: desktop.appId, explicitRoles, authorizedTeams, selectedTeams: teamIds, scopeLevel,
+  const scopeVersion = storage.read(db => version(db, scope, personId, credential, tool, {
+    tenantKey, ...proof, explicitRoles, authorizedTeams, selectedTeams: teamIds, scopeLevel,
+    ...(cookie && { names:ids.map(id => names.get(id)) }),
     activeSwitchAndAllowlistHash: switchHash(sourceEnv), businessDate,
     date: dateInTimezone(at, profile.timezone), timezone: profile.timezone, cutoff: profile.daily?.cutoff,
   }));
-  const actor = scopeLevel === 'TEAM' ? teamReader(identity.actor, teamIds, teamsOf)
-    : companyReader(grant.board, identity.session.sessionKind);
+  const actor = scopeLevel === 'TEAM' ? teamReader(principal, teamIds, teamsOf)
+    : companyReader(grant.board, credential.sessionKind);
   const allowedPersonIds = new Set(ids);
   // canAccessOwner also allows self. A team-filtered boss may be outside that team.
   const canReviewOwner = id => allowedPersonIds.has(id) && canAccessOwner(actor, id, 'quality:review');
-  return { identity, desktop, actor, personId, tenantKey, profile, businessDate, asOf: at.toISOString(),
+  return { actor, personId, tenantKey, profile, businessDate, asOf: at.toISOString(),
     scopeLevel, scopeVersion, teamIds, teamsOf, allowedPersonIds, canReviewOwner,
+    ...(cookie && { nameOf:id => names.get(id) }),
     fullDirectory: scopeLevel === 'ALL', companyRollup: scopeLevel === 'ALL' };
 }

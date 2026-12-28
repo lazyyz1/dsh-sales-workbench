@@ -15,9 +15,20 @@ function unchanged(pre, current) {
 
 // Do not reuse an enclosing transaction. Both live checks must see committed changes.
 export async function runSnapshot({ request, tool, args, deps, audit }, compute) {
-  const { storage, sourceEnv, now = Date.now } = deps;
+  const { sourceEnv, now = Date.now } = deps;
   const live = () => authenticate({ request, tool, args, deps, at: new Date(now()) });
   if (!entryEnabled(sourceEnv, tool)) throw closed();
+  return runVerifiedSnapshot({ deps, tool, args, audit, live,
+    inside:pre => resolveScope({ identity:pre.identity, desktop:pre.desktop, deps, tool, args, at:new Date(pre.asOf) }),
+    beforeExit(pre) {
+      if (!readToolsEnabled(sourceEnv, pre.personId) ||
+          (tool && !toolEnabled(sourceEnv, pre.personId, tool, pre.scopeLevel))) throw closed();
+    },
+  }, compute);
+}
+
+export async function runVerifiedSnapshot({ deps, tool, args, audit, live, inside, beforeExit }, compute) {
+  const { storage } = deps;
   storage.read(requireOutermost);
   const pre = await live();
   if (audit) {
@@ -29,7 +40,7 @@ export async function runSnapshot({ request, tool, args, deps, audit }, compute)
   const result = storage.read(db => {
     requireOutermost(db);
     return storage.runOn(db, () => readSnapshot(storage, () => {
-      const current = resolveScope({ identity: pre.identity, desktop: pre.desktop, deps, tool, args, at: new Date(pre.asOf) });
+      const current = inside(pre);
       unchanged(pre, current);
       // Never hand the original ticket, parent session or unrestricted actor to a reader.
       const { identity, desktop, ...context } = current;
@@ -39,8 +50,7 @@ export async function runSnapshot({ request, tool, args, deps, audit }, compute)
     }));
   });
 
-  if (!readToolsEnabled(sourceEnv, pre.personId) ||
-      (tool && !toolEnabled(sourceEnv, pre.personId, tool, pre.scopeLevel))) throw closed();
+  beforeExit?.(pre);
   try {
     const post = await live();
     unchanged(pre, post);

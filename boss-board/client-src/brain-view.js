@@ -1,0 +1,308 @@
+    const brainPath = '/api/boss-board/v1/brain';
+    const emptyChat = () => ({ list:[], id:'', turns:[], draft:'', pending:'', busy:'', error:'', expanded:false });
+    const validConversation = id => typeof id === 'string' && /^[\w-]{1,128}$/.test(id);
+
+    // Keep conversation state above the tab views. Snapshot refresh hides it
+    // until meta revalidates the same login, without cancelling a running turn.
+    function useBossBrain(selectedTab, setSelectedTab, onSessionExpired) {
+      const probeRequest = useRef(null);
+      const session = useRef(null);
+      const [meta, setMeta] = useState(null);
+      const [chat, setChat] = useState(emptyChat);
+      const update = patch => setChat(old => ({ ...old, ...patch }));
+
+      function suspend() {
+        probeRequest.current?.abort();
+        probeRequest.current = null;
+        setMeta(null);
+      }
+      function reset() {
+        suspend();
+        session.current?.controller.abort();
+        session.current = null;
+        setChat(emptyChat());
+        setSelectedTab(tab => tab === 'brain' ? 'overview' : tab);
+      }
+      useEffect(() => () => {
+        probeRequest.current?.abort();
+        session.current?.controller.abort();
+      }, []);
+
+      async function probe() {
+        suspend();
+        const controller = new AbortController();
+        probeRequest.current = controller;
+        try {
+          const result = await fetchBoardJson(brainPath + '/meta', controller.signal, { redirect:'error' });
+          if (controller.signal.aborted) return;
+          if (result.enabled !== true) return reset();
+          if (!session.current || session.current.contextId !== result.contextId) {
+            session.current?.controller.abort();
+            session.current = { contextId:result.contextId, controller:new AbortController(), revision:0 };
+            setChat(emptyChat());
+          }
+          setMeta(result);
+        } catch (error) {
+          if (controller.signal.aborted) return;
+          reset();
+          if (error.status === 401) onSessionExpired?.();
+        }
+      }
+
+      const current = session.current;
+      const live = () => current && current === session.current && !current.controller.signal.aborted;
+      const interactive = () => live() && probeRequest.current && !current.locked;
+      async function request(path, method = 'GET', body) {
+        const headers = {};
+        if (current.contextId) headers['x-boss-brain-context'] = current.contextId;
+        if (body) headers['content-type'] = 'application/json';
+        try {
+          return await fetchBoardJson(brainPath + path, current.controller.signal,
+            { method, headers, body:JSON.stringify(body), redirect:'error' });
+        } catch (error) {
+          if (live() && [401,403,404].includes(error.status)) {
+            const recheck = error.status === 404 && probeRequest.current && !document.hidden;
+            reset();
+            if (error.status === 401) onSessionExpired?.();
+            // A deleted conversation and a disabled entry both return 404.
+            if (recheck) probe();
+          }
+          throw error;
+        }
+      }
+      async function loadList() {
+        const revision = ++current.revision;
+        try {
+          const data = await request('/conversations');
+          if (live() && current.revision === revision)
+            update({ list:data.conversations.filter(row => validConversation(row.id)).slice(0,20) });
+        } catch {
+          if (live() && current.revision === revision) update({ error:'最近问答加载失败，请稍后重试。' });
+        }
+      }
+      useEffect(() => {
+        if (meta && selectedTab === 'brain' && live() && !current.locked) loadList();
+      }, [meta, selectedTab]);
+
+      async function perform(busy, action, pending = '') {
+        if (!interactive()) return;
+        current.locked = true;
+        update({ busy, pending, error:'', expanded:false });
+        try {
+          await action();
+        } catch (error) {
+          if (!live()) return;
+          const message = error.status && /[\u4e00-\u9fff]/.test(error.message) ? error.message
+            : busy === '发送中' ? '网络异常，未能确认回答。请先查看最近问答，避免重复提问。' : '网络异常，请稍后重试。';
+          update({ error:message });
+        } finally {
+          current.locked = false;
+          if (live()) update({ busy:'', pending:'' });
+        }
+      }
+      function start() {
+        if (interactive()) setChat(old => ({ ...emptyChat(), list:old.list }));
+      }
+      function open(id) {
+        return perform('读取中', async () => {
+          const data = await request('/conversations/' + id);
+          if (!live()) return;
+          if (data.conversation.id !== id || !Array.isArray(data.turns)) throw Error();
+          update({ id, turns:data.turns, draft:'' });
+        });
+      }
+      function remove(row) {
+        if (!interactive() || !window.confirm('确定删除问答「' + row.title + '」及全部消息？删除后无法恢复。')) return;
+        return perform('删除中', async () => {
+          const data = await request('/conversations/' + row.id, 'DELETE');
+          if (!live() || !data.deleted) return;
+          setChat(old => ({ ...(old.id === row.id ? emptyChat() : old), list:old.list.filter(item => item.id !== row.id) }));
+          loadList();
+        });
+      }
+      function send(text) {
+        const message = text.trim();
+        if (!message) return;
+        return perform('发送中', async () => {
+          const idempotencyKey = crypto.randomUUID();
+          const body = { message, idempotencyKey, ...(chat.id && { conversationId:chat.id }) };
+          const payload = await request('/chat', 'POST', body);
+          if (!live()) return;
+          const id = payload.conversationId;
+          if (!validConversation(id) || (chat.id && chat.id !== id)) throw Error();
+          update({ id, draft:text === chat.draft ? '' : chat.draft,
+            turns:[...chat.turns, { id:idempotencyKey, role:'user', content:message },
+              { id:payload.turnId, role:'assistant', content:payload.answer, payload }] });
+          loadList();
+        }, message);
+      }
+      return { meta, chat, reset, suspend, probe, start, open, remove, send,
+        edit:draft => { if (interactive()) update({ draft }); },
+        toggle:() => { if (interactive()) update({ expanded:!chat.expanded }); } };
+    }
+
+    function brainText(content) {
+      const inline = text => text.split(/(\*\*[^*\n]+\*\*)/g).map((part, i) =>
+        i % 2 ? h('strong', { key:i }, part.slice(2,-2)) : part);
+      const blocks = [];
+      let list;
+      for (const line of content.split(/\r?\n/)) {
+        const bullet = line.match(/^\s*([-*+]|\d+[.)、])\s+(.+)/);
+        if (bullet) {
+          const tag = /^\d/.test(bullet[1]) ? 'ol' : 'ul';
+          if (list?.tag !== tag) {
+            list = { tag, items:[] };
+            blocks.push(list);
+          }
+          list.items.push(h('li', { key:list.items.length }, ...inline(bullet[2])));
+        } else {
+          list = null;
+          if (!line.trim()) continue;
+          const heading = line.match(/^#{1,6}\s+(.+)/);
+          blocks.push({ tag:heading ? 'h3' : 'p', items:inline(heading ? heading[1] : line) });
+        }
+      }
+      return blocks.map(({ tag, items }, i) => h(tag, { key:i }, ...items));
+    }
+
+    function brainMetrics(toolId, data) {
+      const { flow, companyCohort:c } = data;
+      switch (toolId) {
+        case 'sales.summary.v1': return [['新客', flow?.newCustomers], ['有效沟通', flow?.effectiveComm],
+          ['电话', flow?.phoneCalls], ['确认成交', flow?.dealsConfirmed]];
+        case 'sales.focusCustomers.v1': return [['S/A 在跟', data.totalPipeline], ['S 级', data.byGrade?.S],
+          ['A 级', data.byGrade?.A], ['已逾期', data.overduePipelineCount], ['七天截图提示', data.screenshotSuggested7d]];
+        case 'sales.cohort.v1': return [['同批新客', c?.total], ['有依据', c?.followed], ['时间待核', c?.timePending],
+          ['仅尝试', c?.attemptOnly], ['暂无依据', c?.noEvidence], ['可核对', c?.actionable]];
+        case 'sales.workItems.v1': return [
+          ['待核截图', data.materialPending?.pendingScreenshots], ['逾期计划', data.scheduledPlans?.overduePlans],
+          ['今日到期', data.scheduledPlans?.dueTodayPlans], ['同批待核', data.cohortReview?.actionableCount],
+          ['待认领', data.ownershipAndIntake?.unclaimedHeld], ['归属冲突', data.ownershipAndIntake?.conflictHeld],
+          ['红线未处置', data.complianceAndRisk?.redlineOpen]];
+        case 'sales.roster.v1': return [['在职销售', data.total]];
+        default: return [];
+      }
+    }
+
+    const brainDepartment = id => id === 'sales' ? '销售' : id;
+    const brainCount = n => Number.isFinite(n) ? n : '—';
+    function customerTable({ totalMatched, returnedCount, truncated, items = [] }) {
+      const uploads = { uploaded:'已上传', unuploaded:'未上传', waived:'已豁免', timePending:'时间待核' };
+      const stages = { new:'新客', contacting:'沟通中', proposal:'方案中', appointed:'已预约',
+        won:'已成交', sleeping:'休眠', lost:'流失' };
+      return h(Fragment, null,
+        h('p', { className:'bb-brain-note' }, '匹配 ' + brainCount(totalMatched) + ' 户 · 返回 ' + brainCount(returnedCount) + ' 户',
+          truncated && ' · 结果已截断，请缩小查询范围'),
+        items.length > 0 && h('table', { className:'bb-brain-table' },
+          h('thead', null, h('tr', null, ...['客户','评级','负责人','状态'].map(title => h('th', { key:title, scope:'col' }, title)))),
+          h('tbody', null, ...items.map(row => h('tr', { key:row.customerId },
+            h('td', null, h('strong', null, row.displayName), row.organization && h('small', null, row.organization)),
+            h('td', null, row.grade === 'pending' ? '待评' : row.grade || '—'),
+            h('td', null, row.ownerName || '—'),
+            h('td', null, h('div', { className:'bb-brain-row' },
+              stages[row.stage] && h('span', null, stages[row.stage]),
+              h('span', null, uploads[row.uploadStatus] || '上传未知'),
+              row.overdue && h('strong', null, '逾期'),
+              row.fullDnd ? h('strong', null, '勿扰') : row.contactRestricted && h('strong', null, '联系受限'))))))));
+    }
+
+    function brainCard({ toolId, data, title, status }, key) {
+      const period = data.companyCohort?.date || (data.from && (data.from === data.to ? data.from : data.from + ' 至 ' + data.to));
+      return h('section', { className:'bb-brain-card', key },
+        h('h4', null, title, period && ' · ' + period, status === 'partial' && ' · 部分数据可用'),
+        toolId === 'sales.customers.search.v1' ? customerTable(data)
+          : h('dl', null, ...brainMetrics(toolId, data).map(([label, value]) =>
+            h('div', { key:label }, h('dt', null, label), h('dd', { className:'bb-num' }, brainCount(value))))));
+    }
+
+    // Only accept the exact paired routes produced by resolveDrilldown.
+    function brainLink(link) {
+      if (!link?.label) return false;
+      if (link.target === 'sales.customer' && typeof link.ref === 'string' && link.ref.length <= 128 &&
+          link.ref && !/[\r\n\t\\]|\.\.|^\/\//.test(link.ref)) {
+        const query = '?customer=' + encodeURIComponent(link.ref);
+        return link.webHref === '/sales/team' + query && link.harnessHash === '#sales-mine' + query;
+      }
+      const hash = link.target === 'sales.daily' ? '#sales-reports' : link.target === 'sales.team' ? '#sales-team' : null;
+      return hash && link.harnessHash === hash && link.webHref === '/sales/team' + hash;
+    }
+
+    function brainAnswer(turn, onNavigate, renderDirective) {
+      const { toolTraces = [], cards = [], drilldowns = [], dataAsOf, degraded, draftDirectives = [] } = turn.payload || {};
+      const links = drilldowns.filter(brainLink);
+      const caveats = [...new Set(cards.flatMap(card => card.caveats || []))];
+      return h('article', { className:'bb-brain-answer', key:turn.id },
+        h('div', { className:'bb-brain-row bb-brain-trace' },
+          h(Icon, { name:'plug', size:14 }), toolTraces.length ? '只读工具' : '未调用工具',
+          ...toolTraces.map((trace, i) => h('span', { key:i, title:trace.metricVersion },
+            trace.department && brainDepartment(trace.department) + ' · ', trace.title)),
+          dataAsOf && h('time', { dateTime:dataAsOf }, '数据截至 ' + new Date(dataAsOf).toLocaleString('zh-CN',
+            { timeZone:'Asia/Shanghai', hour12:false }) + ' 北京时间')),
+        degraded && h('div', { className:'bb-brain-warning', role:'status' }, '降级展示 · 仅显示本轮已核验的只读数据'),
+        ...brainText(turn.content || ''),
+        ...cards.map(brainCard),
+        ...caveats.map(note => h('p', { className:'bb-brain-note', key:note }, note)),
+        links.length > 0 && h('div', { className:'bb-brain-row bb-brain-links' },
+          ...links.map(link => h('button', { type:'button', key:link.webHref, className:'bb-btn',
+            onClick:() => onNavigate(link) }, h(Icon, { name:'arrowUpRight', size:13 }), link.label))),
+        renderDirective && draftDirectives.map(renderDirective));
+    }
+
+    function BrainView({ brain, onNavigate, renderDirective }) {
+      const { chat, meta, start, open, remove, edit, toggle, send } = brain;
+      const { list, id, turns, draft, busy, pending, error, expanded } = chat;
+      const log = useRef(null);
+      useEffect(() => {
+        if (!log.current) return;
+        const last = log.current.lastElementChild;
+        log.current.scrollTop = last?.classList.contains('bb-brain-answer') ? last.offsetTop - 16 : log.current.scrollHeight;
+      }, [turns, pending]);
+      const locked = !!busy;
+      const newButton = h('button', { type:'button', className:'bb-btn bb-brain-new', disabled:locked, onClick:start }, '＋ 新建问答');
+      return h('div', { className:'bb-brain' },
+        h('div', { className:'bb-brain-mobile' },
+          h('button', { type:'button', className:'bb-btn', 'aria-expanded':expanded, onClick:toggle },
+            expanded ? '收起问答' : '最近问答', h(Icon, { name:'chevronRight', size:14 })), newButton),
+        h('aside', { className:'bb-brain-side', 'data-expanded':expanded },
+          newButton,
+          h('h3', null, '最近问答'),
+          h('div', { className:'bb-brain-history' },
+            !list.length && h('span', { className:'bb-brain-note' }, '暂无历史问答'),
+            ...list.map(row => h('div', { key:row.id, 'data-active':id === row.id },
+              h('button', { type:'button', title:row.title, 'aria-current':id === row.id, disabled:locked, onClick:() => open(row.id) },
+                h('span', null, row.title),
+                h('small', null, new Date(row.updatedAt).toLocaleDateString('zh-CN', { timeZone:'Asia/Shanghai' }),
+                  ' · ', Math.floor(row.turnCount / 2), ' 轮')),
+              h('button', { type:'button', title:'删除问答', 'aria-label':'删除问答 ' + row.title,
+                disabled:locked, onClick:() => remove(row) }, h(Icon, { name:'x', size:15 }))))),
+          h('div', { className:'bb-brain-sockets' },
+            h('strong', null, h(Icon, { name:'plug', size:14 }), '已挂载大脑插座'),
+            h('div', null, (meta.departments || []).map(brainDepartment).join('、') || '暂无部门',
+              h('span', null, (meta.tools || []).length, ' 个只读工具')))),
+        h('section', { className:'bb-brain-main', 'aria-label':'AI 公司大脑' },
+          h('header', null, h('strong', null, 'AI 公司大脑'), h('span', { className:'bb-brain-note' }, '经营问答 · 只读查询')),
+          h('div', { className:'bb-brain-prompts' },
+            ...(meta.quickPrompts || []).map(prompt => h('button', { key:prompt, type:'button', disabled:locked,
+              className:'bb-btn', onClick:() => send(prompt) }, prompt))),
+          h('div', { className:'bb-brain-log', role:'log', ref:log },
+            !turns.length && !busy && h('div', { className:'bb-brain-empty' }, h(Icon, { name:'sales', size:28 }),
+              h('h2', null, '想了解哪项经营数据？'),
+              h('p', null, '选择上方问题，或输入时间范围、指标和客户条件。')),
+            ...turns.map(turn => turn.role === 'user'
+              ? h('div', { className:'bb-brain-user', key:turn.id }, turn.content)
+              : brainAnswer(turn, onNavigate, renderDirective)),
+            pending && h('div', { className:'bb-brain-user' }, pending),
+            busy && h('div', { className:'bb-brain-note', role:'status' }, busy + '…')),
+          error && h('div', { className:'bb-brain-warning', role:'alert' }, error),
+          h('form', { className:'bb-brain-compose', onSubmit:event => { event.preventDefault(); send(draft); } },
+            h('textarea', { rows:2, maxLength:1000, value:draft, disabled:locked, 'aria-label':'经营问题',
+              placeholder:'输入经营问题，回车发送，Shift + 回车换行',
+              onChange:event => edit(event.target.value),
+              onKeyDown:event => {
+                if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent?.isComposing || event.keyCode === 229) return;
+                event.preventDefault();
+                send(draft);
+              } }),
+            h('button', { type:'submit', className:'bb-btn', disabled:locked || !draft.trim() },
+              pending ? '发送中…' : '发送'))));
+    }

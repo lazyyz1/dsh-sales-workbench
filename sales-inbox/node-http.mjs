@@ -5,6 +5,7 @@ import { sanitizedHeaders, withRequestPeer } from './core/trusted-web.mjs';
 import { recordingUploadPath } from './recording-media.mjs';
 import { mobileRecordingUploadPath } from './modules/mobile-api/recording-links.mjs';
 import { safeMobilePagePath } from './modules/mobile-web/spa-handler.mjs';
+import { isDirectCorePath } from './modules/brain/contract.mjs';
 
 export function uploadStream(request) {
   const chunks = request.iterator({ destroyOnReturn: false });
@@ -31,7 +32,7 @@ export function trustedHarnessOrigins(env = process.env) {
 }
 
 // 请求体读完时 Node 可以关闭入站流，响应此时可能才刚开始。
-function clientSignal(req, res) {
+export function clientSignal(req, res) {
   const controller = new AbortController();
   function uploadFailed() {
     if (!req.complete) controller.abort();
@@ -77,7 +78,8 @@ export function localRequest(request, protocol = 'http:', trustedOrigins = [], r
   }
   return withRequestPeer(new Request(origin + request.url, {
     method, headers: sanitizedHeaders(headers), signal: response ? clientSignal(request, response) : undefined,
-    ...(!['GET', 'HEAD'].includes(method) ? { body: path === recordingUploadPath || mobileRecordingUploadPath.test(path)
+    // The 16 KiB JSON reader can stop early. Keep the socket open for its 413 response.
+    ...(!['GET', 'HEAD'].includes(method) ? { body: isDirectCorePath(path) || path === recordingUploadPath || mobileRecordingUploadPath.test(path)
       ? uploadStream(request) : Readable.toWeb(request), duplex: 'half' } : {}),
   }), socket.remoteAddress);
 }

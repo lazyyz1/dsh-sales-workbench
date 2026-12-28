@@ -1,9 +1,19 @@
-    async function fetchBoardJson(url, signal) {
-      const timeout = AbortSignal.timeout(20000);
-      const response = await fetch(url, { signal:signal ? AbortSignal.any([signal,timeout]) : timeout, cache:'no-store', headers: { accept: 'application/json' } });
+    async function fetchBoardJson(url, signal, options = {}) {
+      const timeout = AbortSignal.timeout(options.method === 'POST' ? 42000 : 20000);
+      const response = await fetch(url, { ...options, signal:signal ? AbortSignal.any([signal,timeout]) : timeout,
+        cache:'no-store', headers: { accept: 'application/json', ...options.headers } });
       const data = await response.json().catch(() => null);
-      if (!response.ok || !data) {
-        const error = new Error(data?.error || '老板看板暂时无法读取');
+      if (!response.ok || !data || (url.startsWith(brainPath + '/') && response.status !== 200)) {
+        const hints = {
+          UNSUPPORTED_MEDIA_TYPE: '提交格式不受支持，请使用 JSON。',
+          UPSTREAM_UNAVAILABLE: '工作台服务暂不可用，请稍后重试。',
+          BOSS_BRAIN_UNAVAILABLE: '老板大脑暂时不可用，请稍后再试。',
+          BOSS_BRAIN_BUSY: '上一条提问还在处理中，请稍后再试。',
+          IDEMPOTENCY_CONFLICT: '该请求标识已用于其他提问，请重新提问。',
+          BOSS_BRAIN_RATE_LIMITED: '今日 AI 调用次数已达上限。',
+          BOSS_BRAIN_PAUSED: '老板大脑的模型调用已暂停。',
+        };
+        const error = new Error((Object.hasOwn(hints, data?.code) && hints[data.code]) || data?.error || '老板看板暂时无法读取');
         error.status = response.status;
         error.payload = data;
         throw error;
@@ -32,6 +42,7 @@
     function BossBoardApp({ onNavigate, onSessionExpired }) {
       const [range, setRange] = useState('today');
       const [selectedTab, setSelectedTab] = useState('');
+      const brain = useBossBrain(selectedTab, setSelectedTab, onSessionExpired);
       const [board, setBoard] = useState(null);
       const [healthList, setHealthList] = useState([]);
       const [loading, setLoading] = useState(true);
@@ -66,6 +77,7 @@
       useEffect(() => viewRegistry.subscribe(() => setViewTick(v => v + 1)), []);
 
       function clearSnapshot() {
+        brain.suspend();
         boardRequest.current?.abort();
         healthRequest.current?.abort();
         bbMobileToken = null;
@@ -106,13 +118,17 @@
           if (!Array.isArray(boardData?.departments) || !boardData.period || boardData.range !== range)
             throw new Error('看板数据不完整，请重试。');
           const summary = boardData.boardSummaryOnly === true;
-          if (summary) boardData = withoutSalesCohort(boardData);
+          if (summary) {
+            brain.reset();
+            boardData = withoutSalesCohort(boardData);
+          }
           const healthData = summary ? null : await fetchBoardJson('/api/boss-board/v1/departments', controller.signal).catch(error => {
             if ([401,403].includes(error.status)) throw error;
             return null;
           });
           if (controller.signal.aborted) return;
           setAccessDenied(null);
+          if (!summary) brain.probe();
           const expire = () => {
             if (controller.signal.aborted) return;
             setBoard({ ...withoutSalesCohort(boardData), cohortExpired: true });
@@ -128,6 +144,7 @@
           setReceivedAt(new Date().toLocaleTimeString('zh-CN',{hour12:false}));
           setSelectedTab(current => {
             const visible = (boardData.departments || []).filter(d => d.status !== 'forbidden');
+            if (current === 'brain' && !summary) return current;
             if (current && (current === 'overview' || visible.some(d => d.department === current))) return current;
             const active = visible.filter(d => d.status !== 'unconfigured');
             if (active.some(d => d.department === 'sales')) return 'sales';
@@ -141,6 +158,7 @@
           clearSnapshot();
           setLoading(false);
           if (failure.status === 401 || failure.status === 403) {
+            brain.reset();
             setAccessDenied({
               status: failure.status,
               code: failure.payload?.code || (failure.status === 401 ? 'LOGIN_REQUIRED' : 'BOSS_BOARD_FORBIDDEN'),
@@ -181,7 +199,10 @@
         }).catch(error => {
           if (controller.signal.aborted) return;
           clearSnapshot();
-          if ([401,403].includes(error.status)) setTick(v => v + 1);
+          if ([401,403].includes(error.status)) {
+            brain.reset();
+            setTick(v => v + 1);
+          }
           else setError('部门状态未更新，请刷新核对。');
         });
       };
@@ -202,6 +223,8 @@
       const configuredCount = visibleDepts.filter(d => !['unconfigured', 'disabled'].includes(d.status)).length;
       const totalCount = Math.max(visibleDepts.length, healthList.filter(d => d.status !== 'forbidden').length);
       const timezone = board?.timezone || 'Asia/Shanghai';
+      const showBrain = board && !board.boardSummaryOnly && brain.meta?.enabled === true;
+      const inBrain = selectedTab === 'brain';
       const activeDept = visibleDepts.find(d => d.department === selectedTab);
       const customDescriptor = !board?.boardSummaryOnly && selectedTab && selectedTab !== 'overview' && !fallbackDepts.has(selectedTab)
         ? viewRegistry.getDepartmentView(selectedTab)
@@ -256,12 +279,12 @@
 
       return h('div', { className: 'bb-root', 'data-theme': themeAttr },
         h('style', null, boardStyles),
-        h('div', { className: 'bb-shell' },
+        h('div', { className: 'bb-shell', 'data-brain':showBrain ? (inBrain ? 'open' : 'ready') : undefined },
           h('header', { className: 'bb-topbar' },
             h('div', { className: 'bb-top-left' },
               h('span', { className: 'bb-brand-title' }, h('span', { className: 'bb-brand-bars', 'aria-hidden': true }, h('i'), h('i'), h('i')), '老板看板'),
               visibleDepts.length > 0 && h('span', { className: 'bb-vdiv', 'aria-hidden': true }),
-              visibleDepts.length > 0 && h('nav', { className: 'bb-dept-nav', role: 'tablist', 'aria-label': '切换部门看板' },
+              (visibleDepts.length > 0 || showBrain) && h('nav', { className: 'bb-dept-nav', role: 'tablist', 'aria-label': '切换部门看板' },
                 ...visibleDepts.map(dept => h('button', {
                   key: dept.department,
                   type: 'button',
@@ -279,12 +302,15 @@
                   className: 'bb-dept-tab',
                   'aria-selected': selectedTab === 'overview',
                   onClick: () => setSelectedTab('overview'),
-                }, h('span', null, '全公司总览')))),
+                }, h('span', null, '全公司总览')),
+                showBrain && h('button', { type:'button', role:'tab', className:'bb-dept-tab bb-brain-tab',
+                  'aria-selected':inBrain, onClick:() => setSelectedTab('brain') },
+                  h(Icon, { name:'zap', size:14 }), 'AI 公司大脑'))),
 
             h('div', { className: 'bb-controls' },
-              receivedAt && h('span',{className:'bb-meta-line bb-num',role:'status'},loading ? '更新中…' : '读取于 ' + receivedAt),
-              periodLabel && h('span', { className: 'bb-meta-line bb-num', title: (board?.period?.from || '') + ' 至 ' + (board?.period?.to || '') + ' (' + timezone + ')' }, periodLabel),
-              h('div', { className: 'bb-seg', role: 'group', 'aria-label': '统计周期' },
+              !inBrain && receivedAt && h('span',{className:'bb-meta-line bb-num',role:'status'},loading ? '更新中…' : '读取于 ' + receivedAt),
+              !inBrain && periodLabel && h('span', { className: 'bb-meta-line bb-num', title: (board?.period?.from || '') + ' 至 ' + (board?.period?.to || '') + ' (' + timezone + ')' }, periodLabel),
+              !inBrain && h('div', { className: 'bb-seg', role: 'group', 'aria-label': '统计周期' },
                 ...[['today', '今天'], ['week', '本周'], ['month', '本月']].map(([val, label]) =>
                   h('button', {
                     key: val,
@@ -323,7 +349,7 @@
           h('div', { className: 'bb-progress', 'data-loading': loading ? 'true' : 'false' }),
 
           healthError && board && !loading && h('div',{className:'bb-container-pad bb-meta-line',role:'status'},healthError),
-          board?.cohortExpired && h('p', { className: 'bb-cohort', role: 'status' }, '北京时间已过 22 点，请刷新看板查看新批次。'),
+          !inBrain && board?.cohortExpired && h('p', { className: 'bb-cohort', role: 'status' }, '北京时间已过 22 点，请刷新看板查看新批次。'),
           error && h('div', { className: 'bb-container-pad' },
             h('section', { className: 'bb-card', role: 'alert' },
               h('div', { className: 'bb-card-head' },
@@ -336,7 +362,9 @@
             h('div', { className: 'bb-meta-line', role: 'status' }, '正在汇总各部门数据…')),
 
           board && h('main', { className: 'bb-body', 'data-refreshing': loading ? 'true' : 'false' },
-            selectedTab === 'overview'
+            inBrain ? (showBrain ? h(BrainView, { brain, onNavigate:handleNavigate })
+              : h('div', { className:'bb-container-pad bb-meta-line', role:'status' }, '正在核验访问权限…'))
+            : selectedTab === 'overview'
               ? h(CompanyOverviewView, {
                 board,
                 healthList,

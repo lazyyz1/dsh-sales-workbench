@@ -153,13 +153,13 @@ export function cohortCoverage(db, tables, tenantKey, at) {
 
 // One bulk load for all selected days. A repeat acquisition still has its own
 // screenshot upload window and its own lower bound for actual communication.
-export function cohortEvaluator(db, tables, options, rows, start, allowedPersonIds) {
+export function cohortEvaluator(db, tables, options, rows, start, allowedPersonIds, { evidenceOnly = false } = {}) {
   const { storage, tenantKey, at, profile, ratingFor } = options;
   const leads = [...new Map(rows.map(({lead}) => [lead.id, lead])).values()];
   const apply = dispositionApplyEnabled(options.sourceEnv);
   const shadow = !apply && dispositionShadowEnabled(options.sourceEnv);
   const waived = apply || shadow ? waivedDispositions(db, tenantKey, leads) : null;
-  const plans = planInputs(db, tenantKey, leads.filter(lead => lead.crmV2));
+  const plans = evidenceOnly ? null : planInputs(db, tenantKey, leads.filter(lead => lead.crmV2));
   const calls = windowRecordings(db, tenantKey, start, at + 1, leads.map(l=>l.id));
   const shots = screenshotTimes(db,tables,tenantKey,leads,start,at);
   const inPool = followupPool(storage);
@@ -172,6 +172,8 @@ export function cohortEvaluator(db, tables, options, rows, start, allowedPersonI
     const unassigned = flags.waiting || flags.queued || flags.conflict || !allowedPersonIds.has(current);
     const transferred = !unassigned && winner.owner && !winner.owner.startsWith('unclaimed-') && winner.owner !== current;
     const state = evidenceState(lead,winner.ms,at,calls,shots.get(lead.id)?.filter(shot => shot.observed >= windowStart));
+    // Detail search needs the same four states, never plan text or outreach advice.
+    if (evidenceOnly) return { state, marked:apply && waived.has(lead.id), unassigned };
     const rating = ratingFor?.(lead);
     const plan = lead.crmV2 && projectPlans({...plans.get(lead.id),rating}, at, nowDay);
     const restriction = plan?.restriction;

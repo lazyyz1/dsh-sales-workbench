@@ -5,19 +5,29 @@ import { READ_TOOLS } from './registry.mjs';
 function check(value, rule) {
   if (rule.type === 'array') {
     if (!Array.isArray(value) || value.length < rule.minItems || value.length > rule.maxItems ||
-        new Set(value).size !== value.length) throw invalid();
+        (rule.uniqueItems && new Set(value).size !== value.length)) throw invalid();
     return Array.from(value, item => check(item, rule.items));
   }
-  if (typeof value !== rule.type || (rule.enum && !rule.enum.includes(value)) ||
+  if ((rule.type === 'integer' ? !Number.isSafeInteger(value) || value < rule.minimum || value > rule.maximum
+    : typeof value !== rule.type) || (rule.enum && !rule.enum.includes(value)) ||
       (rule.pattern && !new RegExp(rule.pattern).test(value))) throw invalid();
+  if (rule.type === 'string' && (rule.minLength || rule.maxLength)) {
+    const length = [...value].length;
+    if (!value.trim() || length < rule.minLength || length > rule.maxLength) throw invalid();
+  }
   if (rule.format === 'date' && !validBusinessDate(value)) throw invalid();
   return value;
 }
 
 export function validateArgs(tool, body) {
   const schema = READ_TOOLS.find(item => item.id === tool)?.inputSchema;
+  return validateSchemaArgs(schema, body, tool);
+}
+
+export function validateSchemaArgs(schema, body, tool) {
   if (!schema || !body || typeof body !== 'object' || Object.getPrototypeOf(body) !== Object.prototype) throw invalid();
   const args = {};
+  if (schema.required?.some(key => !Object.hasOwn(body, key))) throw invalid();
   for (const key of Reflect.ownKeys(body)) {
     if (!Object.hasOwn(schema.properties, key)) throw invalid();
     const field = Object.getOwnPropertyDescriptor(body, key);

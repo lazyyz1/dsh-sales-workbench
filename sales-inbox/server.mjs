@@ -9,6 +9,8 @@ import { RequestError } from './core/request-error.mjs';
 import { routeFor } from './core/routes.mjs';
 import { isReadToolsPath } from './modules/read-tools/registry.mjs';
 import { readToolError } from './modules/read-tools/routes.mjs';
+import { BOSS_BRAIN_AUTH_HEADER, conflictsWithProxyToken, isBossBusinessApiPath, isDirectCorePath } from './modules/brain/contract.mjs';
+import { bossBusinessError } from './modules/brain/routes.mjs';
 import { localRequest, trustedHarnessOrigins, writeResponse } from './node-http.mjs';
 import { createSalesGateway, discardRecordingTail } from './sales-team-gateway.mjs';
 import { recordingUploadPath } from './recording-media.mjs';
@@ -53,13 +55,13 @@ function close(server) {
   });
 }
 
-function authorizer(token) {
+function authorizer(token, header = 'authorization') {
   if (token !== undefined && (typeof token !== 'string' || !/^[A-Za-z0-9_-]{32,256}$/.test(token))) {
     throw new Error('proxyToken 须为 32 至 256 位字母、数字、下划线或连字符');
   }
   const expected = token && Buffer.from('Bearer ' + token);
   return request => {
-    const value = Buffer.from(request.headers.get('authorization') || '');
+    const value = Buffer.from(request.headers.get(header) || '');
     return Boolean(expected && value.length === expected.length && timingSafeEqual(value, expected));
   };
 }
@@ -74,6 +76,9 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
   }
   const isHarness = authorizer(proxyToken);
   const env = options.env || process.env;
+  const brainToken = env.DSH_BOSS_BRAIN_PROXY_TOKEN || undefined;
+  if (conflictsWithProxyToken(brainToken, env, proxyToken)) throw new Error('老板业务代理必须使用独立密钥');
+  const isBossBrainGateway = authorizer(brainToken, BOSS_BRAIN_AUTH_HEADER);
   const bridgeToken = salesEnabled ? env.DSH_SALES_FOLLOWUP_BRIDGE_TOKEN : undefined;
   const audioToken = salesEnabled ? env.DSH_SALES_ASR_BRIDGE_TOKEN : undefined;
   const pulseToken = salesEnabled ? env.WORK_PULSE_SALES_BRIDGE_TOKEN || env.DSH_SALES_WORK_PULSE_BRIDGE_TOKEN : undefined;
@@ -83,7 +88,7 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
   const isPulse = authorizer(pulseToken);
   let mediaGate;
   if (salesEnabled && env.OFFICE_MEDIA_ENABLED === 'true') {
-    try { mediaGate = serviceGate(env, [proxyToken, audioToken, bridgeToken, pulseToken, env.WORK_PULSE_PROXY_TOKEN]); }
+    try { mediaGate = serviceGate(env, [proxyToken, audioToken, bridgeToken, pulseToken, env.WORK_PULSE_PROXY_TOKEN, brainToken]); }
     catch { logger.error('[office] media service authentication unavailable'); }
   }
   const doubaoAsr = salesEnabled && createDoubaoAsr({
@@ -130,6 +135,18 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
 
   async function dispatch(request, trustedTeam = false) {
     const path = new URL(request.url).pathname;
+    if (isDirectCorePath(path)) {
+      // Node fetch also sends Sec-Fetch-Mode. A gateway call has no browser origin or site.
+      if (!trustedTeam && ['origin','sec-fetch-site','sec-fetch-dest'].some(key => request.headers.has(key)))
+        return bossBusinessError(new RequestError(403, '拒绝浏览器直连', { code:'FORBIDDEN_SCOPE' }));
+      if (!trustedTeam && !brainToken && request.headers.has(BOSS_BRAIN_AUTH_HEADER))
+        return bossBusinessError(new RequestError(503));
+      if (!trustedTeam && !isBossBrainGateway(request))
+        return bossBusinessError(new RequestError(401, '需要办公网关专属身份', { code:'LOGIN_REQUIRED' }));
+      if (!core.bossBusinessApi || !isBossBusinessApiPath(path))
+        return bossBusinessError(new RequestError(404, '找不到此操作', { code:'NOT_FOUND' }));
+      return core.bossBusinessApi(request);
+    }
     const probe = path === '/internal/office/v1/media/ready';
     if (path === principalPath || path === authorityPath || path === sessionPath || probe) {
       const principal = path === principalPath;
@@ -224,7 +241,7 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
     // rejected upload. Finish the inbound message or retire the socket first.
     const path = req.url.split('?', 1)[0];
     const respond = async result => {
-      if (isReadToolsPath(path)) {
+      if (isReadToolsPath(path) || isDirectCorePath(path)) {
         result.headers.set('Cache-Control', 'private, no-store');
         result.headers.set('X-Content-Type-Options', 'nosniff');
       }
@@ -238,6 +255,10 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
       const request = localRequest(req, 'http:', trustedOrigins, res);
       await respond(await dispatch(request));
     } catch (error) {
+      if (isDirectCorePath(path)) {
+        if (!res.headersSent && !res.destroyed) await respond(bossBusinessError(error));
+        return;
+      }
       if (isReadToolsPath(path)) {
         if (!res.headersSent && !res.destroyed) await respond(readToolError(error));
         return;
@@ -301,6 +322,7 @@ async function main() {
   let service;
   try {
     const config = readServiceConfig(resolve(values.config));
+    config.brainConfigFile = resolve(values.config);
     service = await startWorkbenchServer({ dataDir, config, logger });
   } catch (error) {
     logger.error('独立工作台启动失败', error.code || error.message);
