@@ -1,13 +1,13 @@
 # 线上现状
 
 > 开发、排查或上线前先读这份。线上状态以这里记录的部署为准。每次部署或切换开关后都要更新。
-> 2026-12-28 18:35 复核。主工作台运行 `251d5e2`，独立进线运行 `92f417f`。两套程序独立发布，夜间备份使用单独的服务覆盖配置。
+> 2026-12-29 00:38 复核。主工作台运行 `9a15d54`，独立进线运行 `92f417f`。两套程序独立发布，夜间备份使用单独的服务覆盖配置。
 
 ## 一、线上版本与服务
 
 | 服务 | 目录 / 单元 | 线上版本 | 说明 |
 |---|---|---|---|
-| 主工作台（电脑、手机 H5、企微侧栏、老板看板、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`、`dsh-office-gateway.service` | **`251d5e2`**（2026-12-28 18:34，上线手动添加/删除客资与飞书播报总表联动、AI 军师双专区电脑/手机端改版；线上既有 24 项生产开关与配置逐字节保持不变） | 在 `3dc45be` 全量能力基础上，新增销售手动添加/删除客资（`POST /sales/m-api/customers`、`DELETE /sales/m-api/customers/:id`，非手动客资前后端双重拒删、有有效成交拦截、飞书新客群卡片播报与客户总表自动建行/删行、计入 22:00 切日「新加好友」且不混入 M1 核对），以及电脑端与手机 H5 同步上线的 AI 军师双专区（业务知识库问答 / 聊单回复助手 + 分类历史）。 |
+| 主工作台（电脑、手机 H5、企微侧栏、老板看板与 AI 公司大脑、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`、`dsh-office-gateway.service` | **`9a15d54`**（2026-12-29 00:37，上线 M1 4C 老板 AI 公司大脑 + 插座 B 与 M2 4D 老板→销售受控指令闭环 + 插座 C + 飞书 Card 2.0 投递；新增独立可逆 `zz-boss-brain-4bcd.conf` 放行 4B/4C/4D 给 4 位显式老板，既有 24 项生产开关逐字节未改动） | 在 `251d5e2` 基础上新增老板看板一级「AI 公司大脑」（DeepSeek 非流式 Function Calling、插座 B 8 项工具、跨会话并发租约与独立预算、服务端反幻觉与优雅降级）及上下级受控指令闭环（插座 C 跨部门总线、老板确认卡、销售电脑端 & 手机 H5「上级交办」、飞书 Card 2.0 定向卡片与版本补偿 `PATCH`、`directive=DIR-...` 直达路由），并预留未来部门标准三件套插座。 |
 | 夜间备份 | `dsh-sales-backup.timer` 和 `dsh-sales-backup.service` | 12 月 23 日起使用[只报告模式](../deploy/linux/backup/README.md) | 独立保留历史归档，观察期暂停自动到期删除。 |
 | 独立企微进线（M1） | `/opt/dsh-sales-intake` · `dsh-sales-intake.service`（`127.0.0.1:8091`） | `92f417f`（2026-12-18 切表） | 负责企微客户联系轮询、接待核验和进线事件供给。发布目标与发布权已切至新客户总表（`XTgub7EhgaV1UNsmOxbcC4qlnFe` / `tblZCYUw01caeJ7P`） |
 | Work Pulse | `plugins/dsh-work-pulse/` · `dsh-work-pulse-core.service` 等 | `da3cca2`（**2026-12-22 12:36 已停用**） | 员工工作脉搏与日报。近期不使用，已停止并取消开机自启，数据和配置保留。恢复前先看下方停用记录 |
@@ -16,7 +16,7 @@
 
 ### 集成版本与分阶段启用范围
 
-本次先部署已验收提交，再同步 GitHub。`main` 对齐主工作台实装提交 `251d5e2`，`integration/sales-rebuild` 另含发布记录更新。运行版本以主机实际程序、开关和部署记录为准。独立 M1 保持 `92f417f`，事件消费开关独立管理。
+本次先部署已验收提交，再同步 GitHub。`main` 对齐主工作台实装提交 `9a15d54`，`integration/sales-rebuild` 另含发布记录更新。运行版本以主机实际程序、开关和部署记录为准。独立 M1 保持 `92f417f`，事件消费开关独立管理。
 
 | 范围 | 当前能力 | 下一步核对 |
 |---|---|---|
@@ -26,6 +26,24 @@
 | 登录与媒体 | 保留移动端同页回跳和大录音上传 | 在手机及电脑的已登录会话核对上传、重复提交、外部转写、回放和撤权 |
 
 ## 二、上线记录
+
+### 2026-12-29 00:37 · 主工作台 9a15d54，上线 AI 公司大脑 4C（老板全局问数 + 插座 B）与 4D（老板→销售受控指令闭环 + 插座 C + 飞书 Card 2.0 投递），放行 4B/4C/4D 开关
+
+- **版本与内容**：生产程序由 `251d5e23704645bcde98d0cfa6733c60a757d7e5` 切至 `9a15d54aa17e11539858a4c7201205ae3f21025e`（合入 M1 `0dcfd5c` 与 M2 `2cddefc`），原有 `core.json`、`core.env`、`Caddyfile` 及既有 24 项业务开关逐字节保持不变：
+  - **M1（4C 老板 AI 公司大脑 + 多部门插座 B，`a3451ac`）**：Core 新增独立老板业务分发器（原 `boss-board/board.mjs` 保持纯 GET）；办公网关用独立服务凭据 `DSH_BOSS_BRAIN_PROXY_TOKEN` 直连 Core 零宽限缓存（绝不透传给个人 Harness）并执行固定 HTTPS 原始 `Origin` CSRF；唯一鉴权 `resolveBossBrainActor` 仅认 `core.json` 显式 `boss` 且双 `ALL` 范围；抽取 4B 公共只读快照执行核心供双入口复用，落地插座 B 注册表并新增 `sales.roster.v1` 与 `sales.customers.search.v1`（仅搜姓名/机构、零手机号与私评泄露）；落地跨会话单并发 SQLite 租约与老板独立预算、DeepSeek 非流式 Function Calling（`deepseek-flash`）、服务端反幻觉与超时优雅降级；老板看板新增一级响应式「AI 公司大脑」页签；同步补齐 B7 本地直提 SOP 书面口径。
+  - **M2（4D 老板→销售受控指令闭环 + 多部门插座 C + 飞书 Card 2.0 投递，`9a15d54`）**：落地跨部门指令总线与销售业务适配器解耦，严格执行 `confirmed_at IS NOT NULL` 零草稿泄露、全操作乐观锁与幂等、客户删除/转交/出池/全面勿扰及员工离职自动系统取消（禁自动转派）、全面勿扰仅限 `internal_check` 硬拦截；老板看板新增 4D 确认卡与「我下发的交办」面板，销售电脑端与手机 H5 新增「上级交办」提醒条/办理页及 `directive=DIR-...` 不透明直达路由；飞书 Card 2.0 通知适配器按发信应用解析 `open_id`（缺映射落 `unmapped` 不改发群聊）、租约领单与 `unknown` 禁盲重发、完成/取消版本补偿 `PATCH`；大脑接入 `directives.draft.v1`（仅拟定草稿、单轮最多 2 次）与 `directives.status.v1`（本人隔离追进度与脱敏回执）。
+- **新增独立隔离凭据与可逆 drop-in 开关**：
+  - 新建隔离凭据文件 `/etc/dsh-sales/boss-brain-proxy.env`（`root:dsh-sales 0640`，64 位随机十六进制 `DSH_BOSS_BRAIN_PROXY_TOKEN`，独立于 `DSH_SALES_CORE_PROXY_TOKEN`）；
+  - 新增 `/etc/systemd/system/dsh-office-gateway.service.d/zz-boss-brain-4bcd.conf`（仅加载 `boss-brain-proxy.env`，且 `personalEnvironment()` 对所有 Harness 子进程剥离 `DSH_BOSS_BRAIN*`/`DSH_BOSS_DIRECTIVES*`）；
+  - 新增 `/etc/systemd/system/dsh-sales-core.service.d/zz-boss-brain-4bcd.conf`（加载 `boss-brain-proxy.env` 并启用 10 项开关：4B 6 项 `DSH_SALES_READ_TOOLS=1` + 4 工具 + 4 位显式老板名单；4C `DSH_BOSS_BRAIN=1` + 同 4 人名单；4D `DSH_BOSS_DIRECTIVES=1` + 同 4 人名单；`DSH_SALES_READ_TOOL_TEAM_SCOPE` 保持关闭，严格只开「老板 ↔ 销售」两级）。
+- **备份恢复点与平滑切服**：北京时间 00:36:54 执行官方 `dsh-backup.sh` 备份（恢复点 `/backup/dsh-sales/20261229-003654`，13 个 SQLite 库，1.2 GB）；00:37 原子切至 `9a15d54` 并重启 `dsh-sales-core` 与 `dsh-office-gateway`（前序程序保留于 `/opt/dsh-sales-workbench-prev-251d5e2-9a15d54`，M1 `92f417f` 与 Caddy 未重启）。
+- **预检与上线后实况验收（2026-12-29 00:38 复核）**：
+  - **云端 Linux Node 24.18.0（候选目录）**：四端构建 `--check`、`verify.mjs --checks` 及 14 组 M1+M2+4B+核心回归测试 **178/178 全绿（0 失败，0 跳过）**；
+  - **公网与运行稳态**：4 服务（`dsh-sales-core`、`dsh-office-gateway`、`dsh-sales-intake`、`caddy`）全 `active`；Core 存储 `ready`、调度运行 **25 项**定时任务（新增 `boss-brain-cleanup` 与 `directive-feishu-cards`）、`inFlight=0`、豆包语音 `volc.seedasr.auc`、飞书机器人 `connected`（`failures=0`）、`model.configured=true`；切服后 Core 与网关错误日志均为 **0**；
+  - **公网 HTTPS 探活**：`office.ipcontenthub.com` 上 `/api/boss-board/v1/brain/meta`、`/api/boss-board/v1/directives`、`/sales/m-api/directives` 与 `sales.ipcontenthub.com` 上 `/api/boss-board/v1/brain/meta`、`/sales/m-api/directives` 未登录均返回 `401` + `cache-control: private, no-store` + `x-content-type-options: nosniff`；`/sales/m/` 下发新产物 `app-f7403c94.css` 与 `app-fecb0e4b.js`；磁盘产物 `boss-board/client.js` 与 `sales-inbox/client.js` 均已验证含最新大脑与上级交办模块。
+- **回退方式**：
+  - **秒级关闭 4B/4C/4D 开关**：删除 `dsh-sales-core.service.d/zz-boss-brain-4bcd.conf` 与 `dsh-office-gateway.service.d/zz-boss-brain-4bcd.conf`，执行 `systemctl daemon-reload && systemctl restart dsh-sales-core dsh-office-gateway`（不影响原 24 项开关与历史数据）；
+  - **回退程序至 `251d5e2`**：停 `dsh-office-gateway` 与 `dsh-sales-core`，另取当前库快照（禁覆盖新数据），换回 `/opt/dsh-sales-workbench-prev-251d5e2-9a15d54` 并移除上述 drop-in 后重启。
 
 ### 2026-12-28 18:34 · 主工作台 251d5e2，上线手动添加/删除客资（含飞书播报与总表联动）及 AI 军师双专区改版
 
