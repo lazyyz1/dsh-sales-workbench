@@ -5,6 +5,7 @@ import { mobileBoard, mobileRadar } from '../modules/mobile-api/boss-radar.mjs';
 import { mobileCustomersRouteSpec, mobileRecordingUploadSpec } from '../modules/mobile-api/customers-routes.mjs';
 import { viewAuditRouteSpec } from '../modules/mobile-api/view-audit.mjs';
 import { teamCohortRouteSpec } from '../modules/team-cohort/routes.mjs';
+import { READ_TOOL_ROUTE_SPECS } from '../modules/read-tools/registry.mjs';
 import { wecomAccountsRouteSpec } from '../modules/mobile-api/wecom-accounts-routes.mjs';
 import { tagSuggestionsRouteSpec } from '../modules/mobile-api/tags.mjs';
 import { dealsRouteSpec, revokeDealRouteSpec } from '../modules/mobile-api/deals-route.mjs';
@@ -54,6 +55,7 @@ export const routeSpecs = [
   wecomAccountsRouteSpec,
   viewAuditRouteSpec,
   teamCohortRouteSpec,
+  ...READ_TOOL_ROUTE_SPECS,
   tagSuggestionsRouteSpec,
   ...momentsRouteSpecs,
   coachRouteSpec, generalCoachRouteSpec, ...chatSpecs,

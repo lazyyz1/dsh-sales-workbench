@@ -22,8 +22,12 @@ const sessionTouchInterval = 5 * 60 * 1000;
 const activeSession = (session, at, limits) => session.until > at && (limits?.[session.key] ?? session.until) > at;
 const hash = value => createHash('sha256').update(value).digest('hex');
 const noCache = { 'cache-control': 'no-store' };
-const teamToken = rawCookie => (rawCookie || '').split(';').map(value => value.trim())
-  .findLast(value => value.startsWith(cookieName + '='))?.slice(cookieName.length + 1);
+function teamToken(rawCookie, unique = false) {
+  const matches = (rawCookie || '').split(';').map(value => value.trim())
+    .filter(value => value.startsWith(cookieName + '='));
+  if (unique && matches.length !== 1) return undefined;
+  return matches.at(-1)?.slice(cookieName.length + 1);
+}
 // Mobile verification already checks the live parent. Also bind a desktop
 // request to the cookie currently in the browser, without touching the session.
 export function matchesDesktopLogin(rawCookie, session) {
@@ -169,8 +173,12 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
     return person?.id === id && person.status === 'active' ? { account, session, person, at, limits } : null;
   }
 
-  function teamSession(rawCookie, appId, tenantKey) {
-    const token = teamToken(rawCookie);
+  function readTeamSession(rawCookie, appId, tenantKey) {
+    return teamSession(rawCookie, appId, tenantKey, { touch:false });
+  }
+
+  function teamSession(rawCookie, appId, tenantKey, { touch = true } = {}) {
+    const token = teamToken(rawCookie, !touch);
     if (!directory || !appId || !tenantKey || !/^[A-Za-z0-9_-]{32}$/.test(token || '')) return null;
     const key = hash(token);
     const ids = storage.read(db => db.prepare('SELECT person_id FROM sales_session_index WHERE session_key = ?').all(key));
@@ -180,7 +188,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
       const { account, session, person, at, limits } = login;
       const { identity } = session;
       if (identity.appId !== appId || identity.tenantKey !== tenantKey) continue;
-      if (limits?.[key] > session.until && at + sessionSeconds * 1000 - session.until >= sessionTouchInterval) {
+      if (touch && limits?.[key] > session.until && at + sessionSeconds * 1000 - session.until >= sessionTouchInterval) {
         records.update(id, row => {
           const current = row?.sessions?.find(item => item.key === key);
           const currentLimits = sessionLimits.get(id);
@@ -367,7 +375,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
   const loginWatermark = () => directory && storage.read(db =>
     db.prepare('SELECT coalesce(max(id), 0) AS epoch FROM people_events').get().epoch);
 
-  return { list, members, localPending, activeSalesMembers, rolesFor, officeRolesFor, boardRolesFor, boardActorFor, boardSummaryOnly, setTeamOwner, teamSession, activeTeamLogin, loginCompanyFeishu, identifyCompanyFeishu, linkWeCom, manage,
+  return { list, members, localPending, activeSalesMembers, rolesFor, officeRolesFor, boardRolesFor, boardActorFor, boardSummaryOnly, setTeamOwner, teamSession, readTeamSession, activeTeamLogin, loginCompanyFeishu, identifyCompanyFeishu, linkWeCom, manage,
     singleReception: person => singleReception(office, person), receptionState: person => receptionState(office, person),
     protectedReception: person => receptionProtected(office, person),
     protectedReceptionState: person => protectedReceptionState(office, person),

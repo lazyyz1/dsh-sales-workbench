@@ -7,6 +7,8 @@ import { readServiceConfig } from './service-config.mjs';
 import { reply } from './core/http.mjs';
 import { RequestError } from './core/request-error.mjs';
 import { routeFor } from './core/routes.mjs';
+import { isReadToolsPath } from './modules/read-tools/registry.mjs';
+import { readToolError } from './modules/read-tools/routes.mjs';
 import { localRequest, trustedHarnessOrigins, writeResponse } from './node-http.mjs';
 import { createSalesGateway, discardRecordingTail } from './sales-team-gateway.mjs';
 import { recordingUploadPath } from './recording-media.mjs';
@@ -222,6 +224,10 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
     // rejected upload. Finish the inbound message or retire the socket first.
     const path = req.url.split('?', 1)[0];
     const respond = async result => {
+      if (isReadToolsPath(path)) {
+        result.headers.set('Cache-Control', 'private, no-store');
+        result.headers.set('X-Content-Type-Options', 'nosniff');
+      }
       if (req.method === 'POST' && !req.complete &&
           (path === recordingUploadPath || mobileRecordingUploadPath.test(path))) {
         await discardRecordingTail(req, res);
@@ -232,6 +238,10 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
       const request = localRequest(req, 'http:', trustedOrigins, res);
       await respond(await dispatch(request));
     } catch (error) {
+      if (isReadToolsPath(path)) {
+        if (!res.headersSent && !res.destroyed) await respond(readToolError(error));
+        return;
+      }
       if (!(error instanceof RequestError)) logger.error('[sales-inbox] 独立入口请求失败', error.code || error.name);
       if (!res.headersSent && !res.destroyed) {
         const officeRequest = req.url?.startsWith('/office-api/');

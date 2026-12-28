@@ -2,7 +2,8 @@ import { salesDocument } from './office-ui.mjs';
 import { readFileSync } from 'node:fs';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { desktopSalesRoute, discardRecordingTail } from '../../sales-inbox/sales-team-gateway.mjs';
+import { desktopSalesRoute, discardRecordingTail, readGatewayBody, readToolRequestError } from '../../sales-inbox/sales-team-gateway.mjs';
+import { isReadToolsPath, READ_TOOL_BODY_LIMIT } from '../../sales-inbox/modules/read-tools/registry.mjs';
 import { createWorkbenchProxy } from '../../sales-inbox/plugin-proxy.mjs';
 import { DEFAULT_LIMITS, MATERIAL_FOCUS_PATH, OVERNIGHT_CARD_PATH, PRIVATE_REVIEW_PATTERN, MOBILE_BEARER_PATTERN } from '../../sales-inbox/modules/shared/contracts.mjs';
 import { salesWorkbenchPath } from '../../sales-inbox/core/team.mjs';
@@ -35,6 +36,11 @@ export function createStandaloneSales({ coreUrl, coreProxyToken, fetchImpl, chec
   return async (req, res, url, checkPilot) => {
     const { pathname:path, searchParams:params } = url;
     const method = req.method;
+    const readTools = isReadToolsPath(path);
+    if (readTools) {
+      const invalid = readToolRequestError(req, url);
+      if (invalid) return fail(res, ...invalid);
+    }
     const personalRead = path === OVERNIGHT_CARD_PATH || PRIVATE_REVIEW_PATTERN.test(path);
     if (personalRead) {
       if (method !== 'GET') return fail(res,405,'METHOD_NOT_ALLOWED','仅支持读取');
@@ -65,10 +71,11 @@ export function createStandaloneSales({ coreUrl, coreProxyToken, fetchImpl, chec
     if (res.destroyed) return;
     const controller = new AbortController();
     res.once('close', () => { if (!res.writableFinished) controller.abort(); });
-    const current = cookie ? await checkCoreSession(cookie,{ desktop:true, bearer, signal:controller.signal }) : {status:'invalid'};
+    const current = cookie ? await checkCoreSession(cookie,{ desktop:true, bearer, readTools, signal:controller.signal }) : {status:'invalid'};
     if (res.destroyed) return;
     if (current.status === 'unavailable') return fail(res,503,'UPSTREAM_UNAVAILABLE','暂时无法核对销售资格');
     if (current.status !== 'ok') {
+      if (readTools && current.denied) return fail(res,403,'FORBIDDEN_SCOPE','无权使用此查询');
       if (current.denied && (personalRead || path === MATERIAL_FOCUS_PATH && current.code === 'MOBILE_ACCESS_REVOKED'))
         return fail(res,403,'MOBILE_SCOPE_FORBIDDEN','仅限本人电脑销售会话');
       if (current.denied) return fail(res,403,current.code || 'PLUGIN_DENIED','当前登录无销售访问权限');
@@ -77,9 +84,9 @@ export function createStandaloneSales({ coreUrl, coreProxyToken, fetchImpl, chec
     }
     const identity = current.data;
     if (!identity.desktopVerified || !identity.pluginRoles.sales || (route?.mobile && !identity.pcVerified))
-      return fail(res,403,personalRead ? 'MOBILE_SCOPE_FORBIDDEN' : 'PLUGIN_DENIED','缺少销售入口权限');
+      return fail(res,403,readTools ? 'FORBIDDEN_SCOPE' : personalRead ? 'MOBILE_SCOPE_FORBIDDEN' : 'PLUGIN_DENIED','缺少销售入口权限');
     if (req.headers['x-sales-employee-id'] !== undefined && req.headers['x-sales-employee-id'] !== identity.personId)
-      return fail(res,403,personalRead || path === MATERIAL_FOCUS_PATH ? 'MOBILE_SCOPE_FORBIDDEN' : 'MOBILE_ACCESS_REVOKED','登录员工已变化，请刷新工作台');
+      return fail(res,403,readTools ? 'FORBIDDEN_SCOPE' : personalRead || path === MATERIAL_FOCUS_PATH ? 'MOBILE_SCOPE_FORBIDDEN' : 'MOBILE_ACCESS_REVOKED','登录员工已变化，请刷新工作台');
     if (checkPilot && !checkPilot(identity)) return;
 
     if (page && params.get('bind') === '1')
@@ -107,8 +114,13 @@ export function createStandaloneSales({ coreUrl, coreProxyToken, fetchImpl, chec
       if (route.screenshot && Number(req.headers['content-length']) > DEFAULT_LIMITS.screenshotRequestMaxBytes)
         return fail(res,413,'BODY_TOO_LARGE','截图请求过大');
     }
+    const body = writing && readTools ? await readGatewayBody(req, READ_TOOL_BODY_LIMIT) : undefined;
+    if (body === null) {
+      res.shouldKeepAlive = false;
+      return fail(res,413,'BODY_TOO_LARGE','提交内容过长');
+    }
     const request = new Request(url, { method:frame ? 'GET' : method, headers, signal:controller.signal,
-      ...(writing && {body:uploadStream(req),duplex:'half'}) });
+      ...(writing && {body:body ?? uploadStream(req),duplex:'half'}) });
     // Never pass a Harness service credential or privileged request mode to the business API.
     const upstream = await forward({ path,access:'team' },request,false);
     if (route.upload && !req.complete) await discardRecordingTail(req, res);
@@ -124,7 +136,7 @@ export function createStandaloneSales({ coreUrl, coreProxyToken, fetchImpl, chec
     }
     if (path.startsWith('/sales/team-static/') && upstream.headers.get('content-encoding') === 'gzip')
       safe['content-encoding'] = 'gzip';
-    if (safe['content-type']?.startsWith('text/event-stream')) {
+    if (!readTools && safe['content-type']?.startsWith('text/event-stream')) {
       safe['x-accel-buffering'] = 'no';
       safe['cache-control'] = 'no-store, no-transform';
     }

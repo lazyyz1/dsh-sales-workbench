@@ -72,6 +72,9 @@ import { createMobileWecomRoutes } from '../modules/merge/wecom-routes.mjs';
 import { createMobileEvidence } from '../modules/merge/evidence-services.mjs';
 import { createTacticRoutes } from '../modules/tactics/routes.mjs';
 import { createTeamCohortRoutes } from '../modules/team-cohort/routes.mjs';
+import { createSalesReadTools } from '../modules/read-tools/index.mjs';
+import { isReadToolsPath, READ_TOOLS_PATH } from '../modules/read-tools/registry.mjs';
+import { readToolError } from '../modules/read-tools/routes.mjs';
 import { createEvidenceRoutes } from '../modules/merge/evidence-routes.mjs';
 import { createPrivateReviews } from '../modules/private-review/index.mjs';
 import { createPrivateReviewWorker } from '../modules/private-review/worker.mjs';
@@ -1101,7 +1104,14 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const customerCoach = { ...coachServices, customerFacts, gradeView:chatGrading.view, customerAccess, chatWorkspace, dossiers, readRecordings:readMaterials,
     readProfile, ratingFor:gradeSuggestions.rating, confirmedBatch:config.confirmedBatch ?? mobileEvidence.confirmedBatch,
     log:row => logger.info?.(row) };
+  const readTools = createSalesReadTools({
+    storage, sourceEnv, logger, now, accounts, explicitBoss, companyIdentity, readProfile,
+    mobileAuth: mobileLogin.mobileAuth, readTeamSession: cookie => office.readTeamSession(cookie),
+    configuredCorps, customerAccess, cohortOptions, daily, ratingFor: gradeSuggestions.rating,
+    customerFactsCompact: chatWorkspace.customerFactsCompact,
+  });
   const handlers = new Map([
+    ...readTools.routes,
     ...mobileLogin.handlers,
     ...createMobileBossRoutes({ mobileAuth: mobileLogin.mobileAuth, storage, now,
       explicitBoss,
@@ -1179,7 +1189,12 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     ['/sales/team', teamRoutes.handleSalesTeam],
     ['/sales/team-api', teamRoutes.handleSalesTeam],
     ['/sales/m', config.mobileSpaHandler ?? createMobileSpaHandler()],
-    ['/sales/m-api', config.mobileApiHandler ?? (() => reply(501, { code: 'NOT_IMPLEMENTED', error: '移动业务接口尚未启用' }))],
+    ['/sales/m-api', (request, ...rest) => {
+      if (request?.url && new URL(request.url).pathname.startsWith(READ_TOOLS_PATH + '/'))
+        return readToolError(new RequestError(404));
+      return config.mobileApiHandler ? config.mobileApiHandler(request, ...rest)
+        : reply(501, { code: 'NOT_IMPLEMENTED', error: '移动业务接口尚未启用' });
+    }],
     ['/sales/team-static', teamRoutes.handleSalesTeam],
     ['/sales/wecom-return', teamRoutes.receiveWecomLogin],
     [disabledCollectorPaths.host, teamRoutes.handleHostWeComOnboarding],
@@ -1207,6 +1222,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       return await (request?.method === 'GET' && projectionReads.has(new URL(request.url).pathname)
         ? withReadProjection(dispatch) : dispatch());
     } catch (error) {
+      if (isReadToolsPath(spec.path) || (spec.path === '/sales/m-api' && isReadToolsPath(URL.parse(request?.url)?.pathname)))
+        return readToolError(error);
       const known = error instanceof RequestError || error instanceof WorkbenchStorageError;
       if (!known) logger.error('[sales-inbox]', error);
       return reply(error.status ?? 500, { error: known ? error.message : '暂时无法读取或保存客资',

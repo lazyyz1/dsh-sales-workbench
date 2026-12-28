@@ -2,6 +2,7 @@ import { actionBucket, bucketOrder } from '../crm-v2/view.mjs';
 import { bossSalesPath } from '../../platform/boss-board.mjs';
 import { wecomEventPath } from '../../wecom-callback.mjs';
 import { validWeComId } from '../../wecom-leads.mjs';
+import { READ_TOOL_ROUTE_SPECS } from '../read-tools/registry.mjs';
 
 export { weComCustomerId, isWeComCustomerId, validWeComId } from '../../wecom-leads.mjs';
 
@@ -164,6 +165,8 @@ export const API_CONTRACTS = Object.freeze([
   group('customers', 'B', route('GET', mobile('/customers'), 'mobile_bearer'),
     route('GET', COHORT_REVIEW_PATH, 'mobile_bearer'), route('GET', mobile('/view-audit'), 'settings:manage')),
   group('teamCohort', 'B', route('GET', TEAM_COHORT_HISTORY_PATH, 'mobile_bearer')),
+  group('readTools', 'B', ...READ_TOOL_ROUTE_SPECS.map(({ method, path }) =>
+    route(method, path, 'mobile_bearer', { desktopParent: true }))),
   // A 侧独立扩展，现有网关与宿主路由共用此声明。
   group('followupPlan', 'A', route('GET', mobile('/customers/followups'), 'mobile_bearer'),
     route('GET', customer + '/followups', 'mobile_bearer'), route('POST', customer + '/followups', sales),

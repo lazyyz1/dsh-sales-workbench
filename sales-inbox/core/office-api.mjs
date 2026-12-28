@@ -140,7 +140,13 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
       (primary && cached?.departmentIds?.length > 1 ? '主部门名称待核实' : cached?.department || person.department || '');
     return { id: person.id, name: person.name, department };
   };
-  const resolveSession = async cookie => accounts.teamSession(cookie, await feishuLogin.teamAppId(), tenant());
+  async function resolveSession(cookie, { touch = true } = {}) {
+    const appId = await feishuLogin.teamAppId();
+    const tenantKey = tenant();
+    if (!touch && (!appId || !tenantKey)) throw new RequestError(503, '无法核验公司登录');
+    return touch ? accounts.teamSession(cookie, appId, tenantKey) : accounts.readTeamSession(cookie, appId, tenantKey);
+  }
+  const readTeamSession = cookie => resolveSession(cookie, { touch:false });
   function unbindImpact(employee, row) {
     return storage.read(db => {
       const customers = db.prepare(`SELECT id FROM customers WHERE owner_id=?
@@ -214,9 +220,22 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
     }
   }
   async function internalSession(request) {
-    const session = await resolveSession(request.headers.get('cookie'));
+    const cookie = request.headers.get('cookie');
+    // Only the authenticated gateway sets this on its two internal checks.
+    if (request.headers.get('x-office-read-tools') === '1') {
+      try {
+        return sessionInfo(request, await readTeamSession(cookie), true);
+      } catch (error) {
+        if (error instanceof RequestError && [401,403].includes(error.status))
+          return errorReply(error.status, '请重新核对电脑登录', error.status === 403 ? 'FORBIDDEN_SCOPE' : 'LOGIN_REQUIRED');
+        return errorReply(503, '暂时无法核对销售资格');
+      }
+    }
+    return sessionInfo(request, await resolveSession(cookie), false);
+  }
+  function sessionInfo(request, session, readTools) {
     if (!session) return errorReply(401, '请先用公司飞书登录');
-    if (request.headers.get('x-office-sales-check') === '1') {
+    if (readTools || request.headers.get('x-office-sales-check') === '1') {
       const person = localPerson(session.person.id);
       if (!salesEnabled || session.salesRevoked || person?.status !== 'active' || !session.pluginRoles?.sales)
         return errorReply(403, '销售资格已变化，请重新登录', 'SALES_ACCESS_REVOKED');
@@ -906,5 +925,5 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
       return errorReply(error.status || 500, error instanceof RequestError ? error.message : '工作台暂时不可用', error instanceof RequestError && error.code);
     }
   }
-  return { handle, internalSession, mobileCallback, mediaPrincipal, authorityCheck, mediaSession, reconcileMedia, mediaReady: () => Boolean(external) };
+  return { handle, internalSession, readTeamSession, mobileCallback, mediaPrincipal, authorityCheck, mediaSession, reconcileMedia, mediaReady: () => Boolean(external) };
 }

@@ -17,6 +17,7 @@ import { disabledCollector } from './collector/protocol.mjs';
 import { feishuCallbackPath } from './core/feishu-oauth.mjs';
 import { publicHttpsOrigin, rateLimit, sanitizedHeaders, wecomReturnCsp, workbenchCsp } from './core/trusted-web.mjs';
 import { wecomAccountPath, wecomAccountsRouteSpec } from './modules/mobile-api/wecom-accounts-routes.mjs';
+import { isReadToolsPath, READ_TOOL_BODY_LIMIT, READ_TOOLS_PATH } from './modules/read-tools/registry.mjs';
 import { API_CONTRACTS, DEFAULT_LIMITS, MOBILE_API_PREFIX, MOBILE_BASE_PATH, MOBILE_BEARER_PATTERN, OVERNIGHT_CARD_PATH,
   PRIVATE_REVIEW_PATTERN, TEAM_COHORT_HISTORY_PATH } from './modules/shared/contracts.mjs';
 
@@ -24,7 +25,8 @@ const mobilePage = path => path === MOBILE_BASE_PATH || path.startsWith(MOBILE_B
 const mobileApi = API_CONTRACTS.flatMap(group => group.routes)
   .filter(route => route.path.startsWith(MOBILE_API_PREFIX + '/'))
   .map(({ method, path }) => ({
-    method, path, matcher: new RegExp('^' + path.replace(':id', String.raw`(?=[A-Za-z0-9_.-]{1,128}(?:/|$))[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*`) + '$'),
+    method, path, matcher: new RegExp('^' + (isReadToolsPath(path) ? RegExp.escape(path) :
+      path.replace(':id', String.raw`(?=[A-Za-z0-9_.-]{1,128}(?:/|$))[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*`)) + '$'),
   }));
 const accountsPath = wecomAccountsRouteSpec.path;
 // POST /boss/radar 已在 API_CONTRACTS 冻结，手机读入口共用 Bearer 转发。
@@ -269,8 +271,40 @@ function clientIp(req, config) {
   return peer;
 }
 
+// Only for rejection and response headers. Forwarding requires an exact registry entry.
+export const inReadToolsNamespace = path => path === READ_TOOLS_PATH || path?.startsWith(READ_TOOLS_PATH + '/');
+
+// Both desktop gateways must reject GET bodies before constructing a Fetch request.
+export function readToolRequestError(req, url) {
+  const directory = url.pathname === READ_TOOLS_PATH;
+  if (req.method !== (directory ? 'GET' : 'POST'))
+    return [405, 'METHOD_NOT_ALLOWED', '操作方式不支持'];
+  const length = Number(req.headers['content-length']);
+  if (url.search) return [400, 'INVALID_ARGUMENT', '此查询不接收网址参数'];
+  if (directory && (length > 0 || req.headers['transfer-encoding']))
+    return [400, 'INVALID_ARGUMENT', '此查询不接收请求体'];
+  if (length > READ_TOOL_BODY_LIMIT) return [413, 'BODY_TOO_LARGE', '提交内容过长'];
+  if (!directory && !/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || ''))
+    return [400, 'INVALID_ARGUMENT', '请提交 JSON 对象'];
+  return null;
+}
+
+export async function readGatewayBody(req, limit) {
+  if (Number(req.headers['content-length']) > limit) return null;
+  const chunks = [];
+  let size = 0;
+  // Keep the socket alive long enough to return a 413 for chunked requests.
+  for await (const chunk of req.iterator({ destroyOnReturn:false })) {
+    size += chunk.length;
+    if (size > limit) return null;
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
 function gatewayHeaders(response) {
-  return response.req?.url?.split('?', 1)[0] === TEAM_COHORT_HISTORY_PATH
+  const path = response.req?.url?.split('?', 1)[0];
+  return path === TEAM_COHORT_HISTORY_PATH || inReadToolsNamespace(path)
     ? { ...responseHeaders, 'cache-control':'private, no-store' } : { ...responseHeaders };
 }
 
@@ -316,6 +350,7 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
         return reply(res, 400, '地址格式有误');
       }
       const rawPath = req.url.split('?', 1)[0];
+      if (inReadToolsNamespace(rawPath) && !isReadToolsPath(rawPath)) return reply(res,404,'找不到此操作');
       if (/%(?:2e|2f|5c)|[\\\s\x00-\x1f\x7f]/i.test(rawPath) ||
           rawPath.split('/').some(segment => segment.startsWith('.') || segment.endsWith('.') || segment.includes('..'))) {
         return reply(res, 404, '找不到此操作');
@@ -376,6 +411,14 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
         (typeof allowFeishuCallback === 'function' ? allowFeishuCallback() : allowFeishuCallback);
       const spa = mobilePage(url.pathname) && ['GET', 'HEAD'].includes(req.method);
       const teamHistory = url.pathname === TEAM_COHORT_HISTORY_PATH;
+      const readTools = isReadToolsPath(url.pathname);
+      if (readTools) {
+        const invalid = readToolRequestError(req, url);
+        if (invalid) {
+          const [status, code, error] = invalid;
+          return reply(res,status,error,code);
+        }
+      }
       if (teamHistory || url.pathname === OVERNIGHT_CARD_PATH || PRIVATE_REVIEW_PATTERN.test(url.pathname)) {
         if (req.method !== 'GET') return reply(res,405,'仅支持读取','METHOD_NOT_ALLOWED');
         if ((!teamHistory && url.search) || Number(req.headers['content-length']) > 0 || req.headers['transfer-encoding'])
@@ -416,8 +459,10 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
         requestHeaders.set('accept-encoding', 'identity');
         if (req.headers['if-none-match']) requestHeaders.set('if-none-match', req.headers['if-none-match']);
       }
-      const sessions = (req.headers.cookie || '').split(';').map(value => value.trim())
-        .filter(value => /^(sales_workbench|sales_feishu_flow)=[A-Za-z0-9_-]{32}$/.test(value) ||
+      const browserCookies = (req.headers.cookie || '').split(';').map(value => value.trim());
+      if (readTools && browserCookies.filter(value => value.startsWith('sales_workbench=')).length > 1)
+        return reply(res,403,'请使用唯一的电脑登录会话','FORBIDDEN_SCOPE');
+      const sessions = browserCookies.filter(value => /^(sales_workbench|sales_feishu_flow)=[A-Za-z0-9_-]{32}$/.test(value) ||
           oauthProvider && /^sales_mobile_oauth=[A-Za-z0-9_-]{1,256}$/.test(value) ||
           oauthProvider === 'feishu' && /^sales_mobile_feishu_flow=[A-Za-z0-9_-]{1,256}$/.test(value) ||
           oauthProvider === 'wecom' && /^sales_mobile_wecom_flow=[A-Za-z0-9_-]{1,256}$/.test(value));
@@ -462,11 +507,12 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
         requestHeaders.set('origin', upstream);
         body = uploadStream(req);
       } else if (writing) {
-        if (!req.headers['content-type']?.startsWith('application/json')) return reply(res, 415, '提交格式有误');
+        if (!readTools && !req.headers['content-type']?.startsWith('application/json')) return reply(res, 415, '提交格式有误');
         requestHeaders.set('content-type', url.pathname === '/sales/team-api/pc-mobile-session'
           ? req.headers['content-type'] : 'application/json');
         requestHeaders.set('origin', upstream);
-        const limit = coach ? DEFAULT_LIMITS.coachJsonMaxBytes
+        const limit = readTools ? READ_TOOL_BODY_LIMIT
+          : coach ? DEFAULT_LIMITS.coachJsonMaxBytes
           : mobileRoute?.path === accountsPath ? wecomAccountsRouteSpec.bodyLimit
           : mobileRoute?.path === MOBILE_API_PREFIX + '/customers/:id/speaker-review' ? DEFAULT_LIMITS.speakerReviewMaxBytes
           : mobileRoute?.path === MOBILE_API_PREFIX + '/customers/:id/screenshots/confirm' ? DEFAULT_LIMITS.screenshotConfirmMaxBytes
@@ -476,16 +522,11 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
             ? DEFAULT_LIMITS.customerJsonMaxBytes
           : url.pathname === recordingPath ? 1024 * 1024
           : /\/(chat|business-profile)$/.test(url.pathname) ? 65536 : 10000;
-        const tooLargeCode = mobileRoute ? 'BODY_TOO_LARGE' : undefined;
-        if (Number(req.headers['content-length']) > limit) return reply(res, 413, '提交内容过长', tooLargeCode);
-        const chunks = [];
-        let size = 0;
-        for await (const chunk of req) {
-          size += chunk.length;
-          if (size > limit) return reply(res, 413, '提交内容过长', tooLargeCode);
-          chunks.push(chunk);
+        body = await readGatewayBody(req, limit);
+        if (body === null) {
+          res.shouldKeepAlive = false;
+          return reply(res, 413, '提交内容过长', mobileRoute ? 'BODY_TOO_LARGE' : undefined);
         }
-        body = Buffer.concat(chunks);
       }
 
       const path = url.pathname + url.search;
@@ -542,13 +583,13 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
         oauthProvider && cookie.startsWith('sales_mobile_oauth=') ||
         oauthProvider === 'feishu' && cookie.startsWith('sales_mobile_feishu_flow=') ||
         oauthProvider === 'wecom' && cookie.startsWith('sales_mobile_wecom_flow='));
-      if (cookies.length) headers['set-cookie'] = cookies.map(cookie => /;\s*secure\b/i.test(cookie) ? cookie : cookie + '; Secure');
+      if (!readTools && cookies.length) headers['set-cookie'] = cookies.map(cookie => /;\s*secure\b/i.test(cookie) ? cookie : cookie + '; Secure');
       if (location) {
         res.writeHead(result.status, { ...headers, location });
         await result.body?.cancel();
         return res.end();
       }
-      if (contentType?.toLowerCase().includes('text/event-stream')) {
+      if (!readTools && contentType?.toLowerCase().includes('text/event-stream')) {
         headers['cache-control'] = 'no-cache, no-transform';
         headers['x-accel-buffering'] = 'no';
         res.writeHead(result.status, headers);
@@ -583,7 +624,8 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       res.writeHead(result.status, headers);
       res.end(output);
     } catch {
-      if (!res.headersSent && !res.destroyed) reply(res, 502, '销售工作台暂不可用');
+      if (!res.headersSent && !res.destroyed)
+        reply(res, isReadToolsPath(req.url.split('?', 1)[0]) ? 503 : 502, '销售工作台暂不可用');
     }
   };
   if (!listener?.certificate) return createServer(options, handle);

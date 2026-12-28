@@ -42,6 +42,13 @@ test('18 API groups expose the exact method/path pairs, owners, authentication a
     ['wecomJsSdk', 'A', ['GET /sales/m-api/wecom/jssdk-sign sales_wecom']],
     ['customers', 'B', ['GET /sales/m-api/customers mobile_bearer', 'GET /sales/m-api/customers/cohort-review/mine mobile_bearer', 'GET /sales/m-api/view-audit settings:manage']],
     ['teamCohort', 'B', ['GET /sales/m-api/team-cohort/history mobile_bearer']],
+    ['readTools', 'B', [
+      'GET /sales/m-api/read-tools mobile_bearer',
+      'POST /sales/m-api/read-tools/sales.summary.v1 mobile_bearer',
+      'POST /sales/m-api/read-tools/sales.cohort.v1 mobile_bearer',
+      'POST /sales/m-api/read-tools/sales.focusCustomers.v1 mobile_bearer',
+      'POST /sales/m-api/read-tools/sales.workItems.v1 mobile_bearer',
+    ]],
     ['followupPlan', 'A', ['GET /sales/m-api/customers/followups mobile_bearer',
       'GET /sales/m-api/customers/:id/followups mobile_bearer', 'POST /sales/m-api/customers/:id/followups sales_wecom',
       'GET /sales/m-api/customers/:id/followups/transcript mobile_bearer', 'POST /sales/m-api/customers/:id/followups/transcript sales_wecom']],
@@ -81,7 +88,7 @@ test('18 API groups expose the exact method/path pairs, owners, authentication a
       'POST /sales/m-api/moments/checkin/:id/undo sales_wecom', 'POST /sales/m-api/moments/nurture sales_wecom',
     ]],
   ];
-  assert.equal(contracts.API_CONTRACTS.length, 18);
+  assert.equal(contracts.API_CONTRACTS.length, 19);
   const seen = new Set();
   for (const [id, owner, operations] of expected) {
     const group = contracts.API_CONTRACTS.find(item => item.id === id);

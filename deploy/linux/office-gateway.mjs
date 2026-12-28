@@ -14,6 +14,8 @@ import { prepareOfficeSidebar } from './office-sidebar.mjs';
 import { profileIsCurrent } from './prepare-profile.mjs';
 import { isHarnessAdmin, isOfficeAdmin, officePlugins } from '../../sales-inbox/plugins-registry.mjs';
 import { COHORT_REVIEW_PATH, MATERIAL_FOCUS_PATH, OVERNIGHT_CARD_PATH, PRIVATE_REVIEW_PATTERN } from '../../sales-inbox/modules/shared/contracts.mjs';
+import { isReadToolsPath } from '../../sales-inbox/modules/read-tools/registry.mjs';
+import { inReadToolsNamespace, readToolRequestError } from '../../sales-inbox/sales-team-gateway.mjs';
 import { salesWorkbenchPath } from '../../sales-inbox/core/team.mjs';
 import { createRequire } from 'node:module';
 
@@ -67,7 +69,11 @@ function pluginForPath(path, params) {
 }
 
 function errorReply(res, status, code, error, details) {
-  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+  const path = res.req?.url?.split('?',1)[0];
+  const headers = inReadToolsNamespace(path)
+    ? { 'cache-control':'private, no-store', 'x-content-type-options':'nosniff' }
+    : { 'cache-control':'no-store' };
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', ...headers });
   res.end(JSON.stringify({ error, code, ...details }));
 }
 
@@ -653,7 +659,7 @@ export function createOfficeGateway({
     return sessionChecks.get(checkKey);
   }
 
-  async function checkCoreSession(rawCookie, { desktop = false, salesOnly = false, bearer, signal } = {}) {
+  async function checkCoreSession(rawCookie, { desktop = false, salesOnly = false, readTools = false, bearer, signal } = {}) {
     try {
       const deadline = AbortSignal.timeout(5000);
       const res = await fetchImpl(`${coreUrl.replace(/\/$/, '')}/internal/office-session`, {
@@ -662,12 +668,13 @@ export function createOfficeGateway({
           authorization: `Bearer ${coreProxyToken}`,
           cookie: rawCookie,
           ...(desktop && { 'x-office-sales-check':'1' }),
+          ...(readTools && { 'x-office-read-tools':'1' }),
           ...(salesOnly && { 'x-office-view':'sales' }),
           ...(desktop && bearer && { 'x-office-pc-bearer':bearer }),
         },
       });
       if (!res.ok) {
-        if (desktop && [401,403].includes(res.status)) {
+        if ((desktop || readTools) && [401,403].includes(res.status)) {
           const data = await res.json().catch(() => ({}));
           return { status:'invalid', denied:res.status === 403,
             code:['MOBILE_SESSION_EXPIRED','MOBILE_ACCESS_REVOKED','MOBILE_SESSION_INVALID','SALES_ACCESS_REVOKED',
@@ -695,7 +702,7 @@ export function createOfficeGateway({
     coreUrl, coreProxyToken, fetchImpl, checkCoreSession, employeeToken, ui,
   });
   const desktop = standaloneSales === true && coreParsed && createSalesProxy();
-  let personalReadProxy;
+  let directReadProxy;
   const rollout = standaloneRollout === undefined ? readStandaloneRollout(env) : standaloneRollout;
 
   // The two switches are independent. Never select a host from a request
@@ -717,10 +724,10 @@ export function createOfficeGateway({
     }
   }
 
-  async function checkRollout(cookies, target, signal) {
+  async function checkRollout(cookies, target, signal, readTools) {
     const token = employeeToken(cookies);
     if (!token) return { status:'invalid' };
-    const checked = await checkCoreSession('sales_workbench=' + token, { signal, salesOnly:target === 'sales' });
+    const checked = await checkCoreSession('sales_workbench=' + token, { signal, salesOnly:target === 'sales', readTools });
     if (checked.status !== 'ok') return checked;
     const selected = pilotIncludes(checked.data, target);
     return selected === null ? { status:'unavailable' } : { ...checked, selected };
@@ -849,6 +856,9 @@ export function createOfficeGateway({
       // Exact loopback-only paths are never accepted by the public path parser.
       if (media.edge && req.url === '/internal/office-media/status') return await media.edge.status(req,res);
       if (media.edge && req.url.split('?')[0] === '/internal/office-media/authorize') return await media.edge.authorize(req,res);
+      const rawPath = req.url.split('?',1)[0];
+      if (inReadToolsNamespace(rawPath) && !isReadToolsPath(rawPath))
+        return errorReply(res,404,'NOT_FOUND','找不到此操作');
       const path = publicPath(req.url);
       if (path === null) { res.writeHead(404); res.end(); return; }
       if (!coreParsed && !path.startsWith('/work-pulse/api/agent/')) {
@@ -872,6 +882,11 @@ export function createOfficeGateway({
       const pathname = parsed.pathname;
 
       // Reject a body before either desktop proxy can strip it from a GET.
+      const readTools = isReadToolsPath(pathname);
+      if (readTools) {
+        const invalid = readToolRequestError(req, parsed);
+        if (invalid) return errorReply(res, ...invalid);
+      }
       const personalRead = pathname === OVERNIGHT_CARD_PATH || PRIVATE_REVIEW_PATTERN.test(pathname);
       if (pathname === COHORT_REVIEW_PATH || pathname === MATERIAL_FOCUS_PATH || personalRead) {
         if (req.method !== 'GET') return errorReply(res,405,'METHOD_NOT_ALLOWED','仅支持读取');
@@ -970,10 +985,11 @@ export function createOfficeGateway({
         const request = new AbortController();
         const cancel = () => request.abort();
         res.once('close', cancel);
-        try { pilot = await checkRollout(cookies, target, request.signal); }
+        try { pilot = await checkRollout(cookies, target, request.signal, readTools); }
         finally { res.off('close', cancel); }
         if (res.destroyed) return;
         if (pilot.status === 'unavailable') return noPilot(res);
+        if (readTools && pilot.denied) return errorReply(res,403,'FORBIDDEN_SCOPE','无权使用此查询');
         if (pilot.status !== 'ok') {
           forgetSession(cookies);
           if (req.method === 'GET' && ['/', '/sales', '/sales/team', '/boss-board'].includes(pathname))
@@ -1008,11 +1024,11 @@ export function createOfficeGateway({
         return;
       }
 
-      // Private results must never pass through a personal Harness instance or its session grace cache.
+      // Private results and management queries must never pass through Harness or its session grace cache.
       if (target === 'sales' && independent) return await desktop(req, res, parsed);
-      if (personalRead) {
-        personalReadProxy ??= desktop || createSalesProxy();
-        return await personalReadProxy(req, res, parsed);
+      if (personalRead || readTools) {
+        directReadProxy ??= desktop || createSalesProxy();
+        return await directReadProxy(req, res, parsed);
       }
       if (['/sales/team-static/standalone.js','/sales/team-static/standalone.css'].includes(pathname))
         return errorReply(res,404,'NOT_FOUND','此入口未启用');
@@ -1084,6 +1100,10 @@ export function createOfficeGateway({
           ? [officeCookie('office_workspace', switchTo, HR_COOKIE_AGE)] : undefined,
       });
     } catch (err) {
+      if (isReadToolsPath(req.url.split('?',1)[0])) {
+        if (!res.headersSent && !res.destroyed) return errorReply(res,503,'UPSTREAM_UNAVAILABLE','暂时无法处理查询');
+        return;
+      }
       if (err.code === 'HARNESS_POOL_BUSY' && !res.headersSent)
         return errorReply(res, 503, 'UPSTREAM_UNAVAILABLE', '原工作台繁忙，请稍后重试');
       logger.error('[office-gateway] request error:', err);

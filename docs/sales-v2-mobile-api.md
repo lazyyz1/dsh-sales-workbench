@@ -107,6 +107,24 @@ A 版顶部横卡只用于电脑客户档案，保留原到期提醒和“我的
 - `actionableRuleVersion` 为 `legacy-v1` 时保留原 actionable 与 items，同时给出 `shadowActionable`，即原名单去掉有效标记后的户数，介于 0 与 actionable 之间。
 - `actionableRuleVersion` 为 `disposition-v1` 时 actionable 和 items 已排除有效标记，省略 shadowActionable。两种版本均与老板同批汇总采用相同的逐户判定，名单不带处置原因或备注。
 
+## 4B 电脑管理只读工具（F1 本地候选，默认关闭）
+
+采用[电脑派生票与父会话双重核验](sales-v2-mobile-auth.md)。仅下列字面路径可用，均不接受 URL 参数。目录不接收请求体。调用使用 JSON 对象，最多 16384 字节，未声明字段一律拒绝。身份、租户、范围和观察时间由服务端确定。响应一律带 `Cache-Control: private, no-store` 和 `X-Content-Type-Options: nosniff`。
+
+| 方法与路径 | 输入与结果 |
+|---|---|
+| `GET /sales/m-api/read-tools` | 返回 `schemaVersion: 1` 与已获准的 `tools`，每项含 `id, title, metricVersion, readOnly, modelCalls, inputSchema` |
+| `POST /sales/m-api/read-tools/sales.summary.v1` | `range` 可取 `today`（默认）、`week`、`month`。支持分组，另可按 `wecomAccount` 分组 |
+| `POST /sales/m-api/read-tools/sales.cohort.v1` | 公司仅可查上个完整业务日。可传 `date`，团队可改传成对的 `from`、`to`，闭区间最多 31 天。日期格式为 `YYYY-MM-DD`，仅限已结束业务日。布尔值 `includeTeamBreakdown` 默认 false，仅团队可开启 |
+| `POST /sales/m-api/read-tools/sales.focusCustomers.v1` | 仅支持分组和团队选择，拒绝 `grades` 与 `stages` |
+| `POST /sales/m-api/read-tools/sales.workItems.v1` | 支持分组。可传 `categories`，必须是 `materialPending, scheduledPlans, cohortReview, ownershipAndIntake, complianceAndRisk` 的非空无重复子集。团队省略公司归属池 |
+
+支持分组的工具接受 `groupBy` 为 `none`（默认）或 `sales`。四项工具均可选单个 `teamId`，仅在团队模式开放时生效，限 1 至 64 位英文字母、数字、下划线或短横线。公司同批继承老板 4A 审批，团队同批继承主管历史批次审批。工作事项的同批分类未获相应审批时为 null 且 `coverage.cohort` 为 `disabled`。
+
+调用返回 `schemaVersion, tool, metricVersion, asOf, timezone, status, scope, coverage, semantics, data`。范围只有 `level` 和不透明的 `scopeVersion`。北京时间 22 点切日，零模型调用，禁止原文和客户级输出。F1 仅提供接口和鉴权，四项计算均返回 `unavailable` 和空值，不能解读为业务零值。
+
+参数错误返回 400 `INVALID_ARGUMENT`，会话失效沿用原 401 或 403，越权或范围变化返回 403 `FORBIDDEN_SCOPE`，未放行或路径不存在返回 404，方法错误返回 405 `METHOD_NOT_ALLOWED`，超限返回 413 `BODY_TOO_LARGE`。授权或数据无法核验时返回脱敏 503。
+
 ## 主管历史批次追踪（P2-E 本地候选）
 
 `GET /sales/m-api/team-cohort/history` 使用工作台 Bearer，无请求体，响应 `Cache-Control: private, no-store`。默认关闭，放行与统计规则见[销售 SOP](sales-sop-rules.md)。独立于原老板汇总和本人名单。
