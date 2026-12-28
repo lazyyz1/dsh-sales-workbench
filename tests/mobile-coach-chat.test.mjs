@@ -803,7 +803,9 @@ test('通用入口 /sales/m/coach：客户列表入口（老板隐藏）、搜�
   await settle();
 
   // 无客户模式提问：不带 customerId / batchIds
-  assert.match(view.textContent, /未选客户 · 仅查知识库/);
+  assert.match(view.textContent, /仅检索公司官方知识库/);
+  assert.equal(view.button('选择客户'), undefined);
+  assert.equal(view.byAria('添加附件'), undefined);
   const genInput = view.byClass('mc-input')[0];
   genInput.value = '有哪些线下课？';
   genInput.dispatchEvent(new Event('input'));
@@ -814,7 +816,8 @@ test('通用入口 /sales/m/coach：客户列表入口（老板隐藏）、搜�
 
   // 打开客户选择器 -> 选勿扰客户 -> 禁止提问，不发 /coach/*，绝不自动切回无客户
   const coachCallsBeforeDnd = reqLog.filter(p => p.startsWith('/coach/')).length;
-  view.button('选择客户').click();
+  view.byAria('聊单回复助手').click();
+  view.button('搜索选择客户').click();
   await settle();
   const picker1 = body.querySelector('dialog');
   assert.ok(reqLog.some(p => p.startsWith('/customers?scope=mine&planBucket=all&archived=1&q=')));
@@ -825,7 +828,7 @@ test('通用入口 /sales/m/coach：客户列表入口（老板隐藏）、搜�
   assert.equal(reqLog.filter(p => p.startsWith('/coach/')).length, coachCallsBeforeDnd, '勿扰客户不得调用 /coach/*');
 
   // 换成同事只读客户 -> 禁止提问
-  view.button('换客户').click();
+  view.button('切换其他客户').click();
   await settle();
   body.querySelector('dialog').all().find(n => n.tag === 'button' && /同事客户/.test(n.textContent)).click();
   await settle();
@@ -833,7 +836,7 @@ test('通用入口 /sales/m/coach：客户列表入口（老板隐藏）、搜�
   assert.equal(view.byClass('mc-input')[0].disabled, true);
 
   // 分页加载并选到已转走(404)客户 -> 禁止提问
-  view.button('换客户').click();
+  view.button('切换其他客户').click();
   await settle();
   body.querySelector('dialog').button('加载更多').click();
   await settle();
@@ -843,13 +846,14 @@ test('通用入口 /sales/m/coach：客户列表入口（老板隐藏）、搜�
   assert.equal(view.byClass('mc-input')[0].disabled, true);
 
   // 手动点击「移除客户」才切回仅查知识库新对话
-  view.byAria('移除客户，开始新对话').click();
+  view.button('切到「业务知识库问答」').click();
   await settle();
-  assert.match(view.textContent, /已移除客户，改为仅查知识库的新对话/);
+  assert.match(view.textContent, /仅检索公司官方知识库/);
   assert.equal(view.byClass('mc-input')[0].disabled, false);
 
   // 选客户 A 发起流式提问，流未回来时立刻切到客户 B -> 客户 A 迟到回包必须丢弃
-  view.button('选择客户').click();
+  view.byAria('聊单回复助手').click();
+  view.button('搜索选择客户').click();
   await settle();
   body.querySelector('dialog').all().find(n => n.tag === 'button' && /张校长/.test(n.textContent)).click();
   await settle();
@@ -861,7 +865,7 @@ test('通用入口 /sales/m/coach：客户列表入口（老板隐藏）、搜�
   view.querySelector('form').dispatchEvent(new Event('submit'));
   await settle(5);
   // 立即切换到客户 B
-  view.button('换客户').click();
+  view.button('切换客户').click();
   await settle();
   body.querySelector('dialog').all().find(n => n.tag === 'button' && /李校长/.test(n.textContent)).click();
   releaseSlow?.();
@@ -894,4 +898,116 @@ test('通用入口 /sales/m/coach：客户列表入口（老板隐藏）、搜�
   await settle();
   assert.equal(chatLog.at(-1).conversationId, 'conv-hist-b', '打开历史对话续聊必须沿用原 conversationId');
   assert.equal(chatLog.at(-1).customerId, customerB);
+});
+
+test('H5 双专区选客、空画像问题分流、分类历史回跳和档案抽屉的旧回调隔离', async t => {
+  const { body } = setupRichDom(t);
+  const ctrl = new AbortController();
+  t.after(() => ctrl.abort());
+  const sends = [];
+  const history = [
+    { conversationId: 'k', customerId: null, title: '政策提问', messages: [] },
+    { conversationId: 'r', customerId: customerA, customerName: '张校长', title: '破冰思路', messages: [] },
+  ];
+  let view, ask;
+  const focus = coachStandalonePage({
+    customerId: customerA, insideDrawer: true, signal: ctrl.signal, currentToken: () => 'test',
+    show: node => { view = node; }, onAskReady: fn => { ask = fn; },
+    request: async path => {
+      if (path.startsWith('/customers?')) return { items: [{ id: customerB, name: '李校长' }] };
+      if (path.startsWith('/coach/suggestions')) return { items: [
+        { id: 'catalog', label: '全产品报价', question: '有哪些产品？' },
+        { id: 'icebreak', label: '破冰', question: '如何破冰？' },
+        { id: 'pain_call', label: '约电话', question: '如何约电话？' },
+      ] };
+      if (path.startsWith('/coach/conversations?')) return { items: history };
+      if (path.startsWith('/coach/conversations/')) return history.find(item => path.endsWith('/' + item.conversationId));
+      if (path.endsWith('/followups')) return { canEdit: true, restriction: null, items: [] };
+      if (path.endsWith('/profile')) return {};
+      const id = path.split('/').pop();
+      return { canEdit: true, access: { actions: { coach: true } }, customer: { id, name: id === customerA ? '张校长' : '李校长' } };
+    },
+    openStream: async (path, { json, onChunk }) => {
+      assert.equal(path, '/coach/chat');
+      sends.push(json);
+      onChunk(sse([
+        ['meta', { customerId: json.customerId || null, conversationId: json.conversationId || 'new', requestId: json.requestId, generation: json.generation, knowledge: [] }],
+        ['answer', { messageId: 'a', text: '合成回答', refs: [], drafts: [] }], ['done', {}],
+      ]));
+    },
+  });
+  await settle();
+  assert.equal(view.dataset.mode, 'reply');
+  assert.ok(view.button('破冰') && view.button('约电话'));
+  assert.equal(view.button('全产品报价'), undefined);
+  const oldAsk = ask;
+  view.byAria('业务知识库问答').click();
+  await settle();
+  assert.equal(view.dataset.mode, 'kb');
+  assert.ok(view.button('全产品报价'));
+  assert.equal(view.button('破冰'), undefined);
+  await oldAsk('不应发送');
+  assert.equal(sends.length, 0);
+  view.byAria('聊单回复助手').click();
+  await settle();
+  assert.equal(view.querySelector('form'), undefined);
+  view.byClass('mc-recent')[0].click();
+  await settle();
+  assert.match(view.textContent, /当前聊单客户：李校长/);
+  const submit = async () => {
+    const input = view.byClass('mc-input')[0];
+    input.value = '继续问';
+    input.dispatchEvent(new Event('input'));
+    view.querySelector('form').dispatchEvent(new Event('submit'));
+    await settle();
+  };
+  await submit();
+  assert.equal(sends.at(-1).customerId, customerB);
+  for (const [tab, item, excluded] of [['知识库问答', history[0], history[1]], ['聊单回复', history[1], history[0]]]) {
+    view.byAria('历史对话').click();
+    await settle();
+    const dialog = body.querySelector('dialog');
+    assert.match(dialog.textContent, /政策提问知识库.*破冰思路聊单张校长/);
+    dialog.button(tab).click();
+    assert.ok(!dialog.textContent.includes(excluded.title));
+    dialog.byClass('mc-history-item')[0].click();
+    await settle();
+    assert.equal(view.dataset.mode, item.customerId ? 'reply' : 'kb');
+    await submit();
+    assert.equal(sends.at(-1).customerId, item.customerId || undefined);
+    assert.equal(sends.at(-1).conversationId, item.conversationId);
+  }
+  view.byAria('业务知识库问答').click();
+  focus();
+  await settle();
+  await ask('怎么自然地问预算？');
+  assert.equal(sends.at(-1).customerId, customerA);
+  assert.equal(sends.at(-1).conversationId, undefined);
+});
+
+test('H5 从档案切到知识库时取消客户详情，迟到的回包不能创建聊单会话', async t => {
+  setupRichDom(t);
+  const ctrl = new AbortController();
+  t.after(() => ctrl.abort());
+  let release, pending, view;
+  const calls = [];
+  coachStandalonePage({
+    customerId: customerA, signal: ctrl.signal, show: node => { view = node; },
+    request: async (path, { signal }) => {
+      calls.push(path);
+      if (path === '/customers/' + customerA) {
+        pending = signal;
+        return new Promise(resolve => { release = resolve; });
+      }
+      return { items: [] };
+    },
+  });
+  assert.equal(view.dataset.mode, 'reply');
+  view.byAria('业务知识库问答').click();
+  assert.equal(pending.aborted, true);
+  release({ customer: { id: customerA, name: '迟到客户' }, canEdit: true, access: { actions: { coach: true } } });
+  await settle();
+  assert.equal(view.dataset.mode, 'kb');
+  assert.doesNotMatch(view.textContent, /迟到客户/);
+  assert.deepEqual(calls, ['/customers/' + customerA, '/coach/suggestions']);
 });

@@ -1,6 +1,7 @@
 import { coachChatBuildRequest, coachChatCreateTurn, coachChatFinish, coachChatReduce, coachChatRetryRequest, coachDraftNeedsPriceCheck, coachDraftPlainText, coachExtractPastedImages, coachHistoryToMessages, coachIsEnterSend, coachIsNoKnowledgeFallback, coachLimits, coachLockCodes, coachMarkdownToPlainText, coachParseInlineTokens, coachParseMarkdownBlocks, coachResolveCitations, coachRevokeClearCodes, coachSameCitations, coachStageLabels, coachWarningText, createSseParser, screenshotCoachEligible } from '../coach-logic.js';
 import { copyDraftText, draftLength } from '../draft-logic.js';
 import { errorMessages, streamRevocation } from '../errors.js';
+import { profilePartitionGroups } from '../profile-facts.js';
 import { pageConfirm } from '../page-dialog.js';
 import { recordingUploadError } from '../recording-compress.js';
 import { mobileAudioAccept, mobileAudioExtension, uploadRecordingFile } from '../recording-logic.js';
@@ -232,6 +233,7 @@ export function createCoachChat({
   onConversationChange = null,
   onRevoked = null,
   onOpenHistory = null,
+  onOpenPicker = null,
   toolbarSlot = null,
   showInlineHeader = false,
   isInsideDrawer = false,
@@ -245,6 +247,7 @@ export function createCoachChat({
   let messages = [];
   let conversationId = '';
   let suggestions = [];
+  let profileGap = null;
   const batches = [];
   const contextBatches = [];
   const draftChoiceMap = new Map();
@@ -337,7 +340,8 @@ export function createCoachChat({
   const receiptSlot = element('div', undefined, 'mc-receipt-slot');
   receiptSlot.hidden = true;
 
-  // 推荐问题（对话前横向可滑，开始后收起）
+  // H5 推荐问题紧跟空态标题。企微侧栏保留输入区横向列表。
+  const showQuestionCards = !cid || Boolean(onOpenPicker);
   const suggestionsWrap = element('div', undefined, 'mc-suggestions');
   suggestionsWrap.setAttribute('role', 'region');
   suggestionsWrap.setAttribute('aria-label', '推荐问题');
@@ -404,8 +408,7 @@ export function createCoachChat({
   shotMenuItem.type = 'button';
   shotMenuItem.setAttribute('role', 'menuitem');
   shotMenuItem.append(iconSvg('camera', 16), element('span', '聊天截图'));
-  if (!cid) shotMenuItem.append(element('small', '需先选客户'));
-  else if (!canUploadScreenshot) shotMenuItem.append(element('small', '当前不可用'));
+  if (!canUploadScreenshot) shotMenuItem.append(element('small', '当前不可用'));
   shotMenuItem.addEventListener('click', () => {
     setAttachOpen(false);
     if (!cid || !canUploadScreenshot || readOnly || running || uploading || locked || gone) return;
@@ -426,7 +429,15 @@ export function createCoachChat({
     pastedInput.focus?.();
   });
 
-  attachMenu.append(shotMenuItem, pasteMenuItem);
+  if (cid) attachMenu.append(shotMenuItem);
+  if (cid && onOpenPicker) {
+    const swap = actionButton('切换客户', () => { setAttachOpen(false); onOpenPicker(); });
+    swap.className = 'mc-attach-item';
+    swap.setAttribute('role', 'menuitem');
+    swap.prepend(iconSvg('user', 16));
+    attachMenu.append(swap);
+  }
+  attachMenu.append(pasteMenuItem);
 
   let audioMenuItem = null;
   if (cid && canUploadRecording && !readOnly) {
@@ -453,7 +464,7 @@ export function createCoachChat({
   questionInput.rows = 1;
   questionInput.setAttribute('aria-label', cid ? '向军师提问关于 ' + (customerName || '当前客户') : '向军师提问');
   // 360 宽侧栏只放得下约 12 个字，提示再长会折行被截断。
-  questionInput.placeholder = cid ? '问问怎么回复或推进…' : '输入产品、课程或话术问题…';
+  questionInput.placeholder = cid ? '问问怎么回复或推进…' : '输入产品、报价、交付或合规制度问题…';
   if (cid && enablePasteImages) questionInput.title = '支持 Ctrl+V 粘贴聊天截图';
 
   // 发送 / 停止 共用一个位置
@@ -475,13 +486,14 @@ export function createCoachChat({
   composerForm.noValidate = true;
 
   const composerRow = element('div', undefined, 'mc-composer-row');
-  composerRow.append(attachWrap, questionInput, sendStopBtn);
+  if (cid) composerRow.append(attachWrap);
+  composerRow.append(questionInput, sendStopBtn);
   composerForm.append(attChips, composerRow);
 
   // 企微侧栏底部轻工具行：拖入提示 + 传完截图自动问军师开关（不放进对话页「挖出痛点」）
   const footBar = element('div', undefined, 'mc-dock-foot');
   const lockHint = element('small', undefined, 'mc-foot-hint');
-  lockHint.append(iconSvg('lock', 12), element('span', cid ? '仅供内部参考，不会自动回复客户' : '仅查知识库，不读取客户资料'));
+  lockHint.append(iconSvg('lock', 12), element('span', cid ? '未核价草稿不可复制或发送 · 不会自动回复客户' : '仅查知识库，不读取客户资料'));
   footBar.append(lockHint);
   let autoAskCheckbox = null;
   if (autoAskToggle && cid && canUploadScreenshot && !readOnly) {
@@ -494,7 +506,10 @@ export function createCoachChat({
     footBar.append(toggleLabel);
   }
 
-  dock.append(jumpBtn, shotSlot, receiptSlot, suggestionsWrap, pastePanel, noticeEl, composerForm, footBar, imagePicker, audioPicker);
+  dock.append(jumpBtn, shotSlot, receiptSlot);
+  if (!showQuestionCards) dock.append(suggestionsWrap);
+  dock.append(pastePanel, noticeEl, composerForm, footBar);
+  if (cid) dock.append(imagePicker, audioPicker);
   root.append(streamWrap, dock);
 
   // 后台截图识别状态条
@@ -631,13 +646,13 @@ export function createCoachChat({
 
   function renderSuggestions() {
     suggestionsWrap.replaceChildren();
-    if (locked || gone || messages.length > 0 || !suggestions.length) {
+    if (locked || gone || messages.length > 0 || (!suggestions.length && !profileGap)) {
       suggestionsWrap.hidden = true;
       return;
     }
     suggestionsWrap.hidden = false;
     const list = element('div', undefined, 'mc-suggestions-list');
-    for (const item of suggestions) {
+    for (const item of profileGap ? [...suggestions.slice(0, 3), profileGap] : suggestions) {
       const chip = element('button', item.label || item.question, 'mc-sug-chip');
       chip.type = 'button';
       chip.disabled = running || uploading || Boolean(locked) || gone;
@@ -1094,12 +1109,13 @@ export function createCoachChat({
       iconBox.append(iconSvg('sparkles', 20));
       empty.append(
         iconBox,
-        element('h2', cid ? '和军师聊聊「' + (customerName || '当前客户') + '」' : '有什么想问的？'),
+        element('h2', cid ? '和军师聊聊「' + (customerName || '当前客户') + '」' : '想核对哪项业务？'),
         element('p', cid
-          ? '已关联客户资料与沟通记录，直接提问、粘贴聊天或上传截图都可以。'
-          : '只查知识库，需要结合客户资料时可在上方选择客户。')
+          ? '可以问如何破冰、回应顾虑或约定下一步。'
+          : '查官方口径、适用条件和原文出处。')
       );
       streamInner.append(empty);
+      if (showQuestionCards) streamInner.append(suggestionsWrap);
       jumpBtn.hidden = true;
       return;
     }
@@ -1202,6 +1218,26 @@ export function createCoachChat({
     }
   }
 
+  async function loadProfileGap() {
+    try {
+      const profile = await request('/customers/' + encodeURIComponent(cid) + '/profile', { signal });
+      if (!live() || revoked || !profile?.groups || (profile.id && profile.id !== cid)) return;
+      const { missing } = profilePartitionGroups(profile.groups);
+      const gap = ['decision', 'budget', 'needs', 'scale'].map(key => missing.find(item => item.key === key)).find(Boolean);
+      if (!gap) return;
+      profileGap = { label: '怎么问' + gap.label + '？', question: '请结合现有画像，用自然不生硬的方式向客户了解「' + gap.label + '」，不要像查户口' };
+      renderSuggestions();
+    } catch (error) {
+      if (!live() || revoked) return;
+      const kind = streamRevocation(error.code);
+      if (kind || coachRevokeClearCodes.has(error.code)) {
+        const token = currentToken();
+        clearAndRevoke(error.code, error.message, kind || 'session');
+        if (kind === 'session') revokeSession(token, error.message);
+      }
+    }
+  }
+
   async function loadSuggestions() {
     if (locked || gone || revoked || readOnly || isContactBlocked() || !live()) {
       suggestions = [];
@@ -1213,22 +1249,23 @@ export function createCoachChat({
     sugCtrl = ctrl;
     const onScopeAbort = () => ctrl.abort();
     signal.addEventListener('abort', onScopeAbort, { once: true });
-    const reqGen = generation;
     const path = cid ? '/coach/suggestions?customerId=' + encodeURIComponent(cid) : '/coach/suggestions';
     try {
       const res = await request(path, { signal: ctrl.signal });
-      if (ctrl.signal.aborted || !live() || revoked || reqGen !== generation) return;
+      if (ctrl.signal.aborted || !live() || revoked) return;
       suggestions = (Array.isArray(res?.items) ? res.items : [])
         .filter(item => item && typeof item.id === 'string' && typeof item.question === 'string' && item.question.trim())
+        .filter(item => ['catalog', 'compare', 'policy'].includes(item.id) === !cid)
         .slice(0, 5)
         .map(item => ({
           id: item.id,
           label: typeof item.label === 'string' && item.label.trim() ? item.label.trim() : item.question.trim(),
           question: item.question.trim(),
         }));
+      if (!cid) suggestions.push({ label: '交付流程与边界', question: '各课程如何交付？哪些服务不在交付范围内？' });
       renderSuggestions();
     } catch (failure) {
-      if (ctrl.signal.aborted || !live() || revoked || reqGen !== generation) return;
+      if (ctrl.signal.aborted || !live() || revoked) return;
       const code = failure?.code;
       const rev = streamRevocation(code);
       if (rev === 'customer') clearAndRevoke(code, failure.message, 'customer');
@@ -1292,6 +1329,13 @@ export function createCoachChat({
     running = false;
     conversationId = conv.conversationId || '';
     messages = coachHistoryToMessages(conv.messages);
+    questionInput.value = '';
+    pastedInput.value = '';
+    pasteOpen = false;
+    pastePanel.hidden = true;
+    draftStore?.delete?.(draftKey);
+    resizeTextarea();
+    syncPasteUi();
     draftChoiceMap.clear();
     planReceiptMap.clear();
     setAttachOpen(false);
@@ -1800,6 +1844,7 @@ export function createCoachChat({
   renderStream();
   syncComposerState();
   void loadSuggestions();
+  if (cid && onOpenPicker && !locked && !readOnly) void loadProfileGap();
 
   return {
     root,

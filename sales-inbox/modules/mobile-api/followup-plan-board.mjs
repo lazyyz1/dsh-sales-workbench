@@ -10,7 +10,7 @@ import { correctedOrganizations } from './plan-profile-edit.mjs';
 
 export const planBuckets = ['all', 'late', 'today', 'wait', 'done', 'stop'];
 export const uploadStates = ['all', 'uploaded', 'unuploaded'];
-export const planSorts = ['uncontacted', 'newest', 'oldest', 'plan', 'unuploaded', 'grade'];
+export const planSorts = ['uncontacted', 'newest', 'oldest', 'plan', 'unuploaded', 'grade', 'recentTouch'];
 export const accountKey = lead => lead.wecom.corpId + ':' + lead.wecom.memberId;
 // 同公司有销售资格即可读（customer-access 已判定）；未升级的旧客户没有计划。
 export const mayReadPlans = (actor, lead, access) => Boolean(access && lead?.crmV2);
@@ -186,6 +186,11 @@ export function planPage(rows, cursor, limit, sort = 'plan') {
     const { planBucket, planSummary, planRestriction, enteredAt, hasUploadedMaterial } = row.extra;
     const ms = timestampMs(enteredAt);
     const timeKey = Number.isFinite(ms) ? (sort === 'oldest' ? ms : -ms) : Number.MAX_SAFE_INTEGER;
+    if (sort === 'recentTouch') {
+      const touched = timestampMs(row.lead.crmV2.lastTouchAt);
+      row.order = [Number.isFinite(touched) ? -touched : Number.MAX_SAFE_INTEGER, timeKey, row.lead.id];
+      continue;
+    }
     if (sort === 'unuploaded') {
       row.order = [hasUploadedMaterial ? 1 : 0, timeKey, row.lead.id];
       continue;

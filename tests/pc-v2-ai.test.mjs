@@ -189,8 +189,8 @@ test('AI 军师说明只供参考，附件入口区分企微截图与粘贴文�
     .flatMap(box => findNodes(box, n => n.tag === 'p'))[0];
   assert.ok(emptyP, '无客户空白页应有简短引导句');
   assert.ok(Array.from(text(emptyP)).length <= 26, '无客户空白页说明应精简避免宽屏孤字换行: ' + text(emptyP));
-  assert.equal(findNodes(generalTree, n => n.tag === 'button' && /上传聊天截图/.test(text(n)))[0].props.disabled, true);
-  assert.equal(findNodes(generalTree, n => n.tag === 'button' && /粘贴聊天文本/.test(text(n)))[0].props.disabled, false);
+  assert.equal(findNodes(generalTree, n => n.tag === 'button' && /上传聊天截图|选择客户/.test(text(n))).length, 0);
+  assert.equal(findNodes(generalTree, n => n.tag === 'button' && /粘贴参考文本/.test(text(n)))[0].props.disabled, false);
 });
 
 test('朋友圈面板和制图已从电脑端产物移除，只保留下线错误提示', () => {

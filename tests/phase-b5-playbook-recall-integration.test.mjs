@@ -235,6 +235,21 @@ function coach(f,interrupt) {
   return {calls,options,post,history};
 }
 
+test('双专区 chat 无客户时仅查官方知识，开启打法库也不召回内部案例',async t=>{
+  const f=await fixture(t);
+  await f.seed();
+  const c=coach(f);
+  const response=await createChatRoute(c.options)(new Request('http://localhost/sales/m-api/coach/chat',{
+    method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+f.mobileToken()},
+    body:JSON.stringify({question:'如何了解客户需求',requestId:'kb-only'})}));
+  assert.match(await response.text(),/event: done/);
+  assert.equal(c.calls.length,1);
+  assert.equal(c.calls[0].internalTactics,undefined);
+  assert.ok(c.calls[0].knowledge.length);
+  await c.post('chat');
+  assert.equal(c.calls[1].internalTactics[0].usage_scope,'internal_playbook');
+});
+
 for (const mode of ['sidebar','general','chat']) test('B15/B31/B32 军师独立召回、屏蔽内部字段及重放 '+mode,async t=>{
   const f=await fixture(t);
   await f.seed();

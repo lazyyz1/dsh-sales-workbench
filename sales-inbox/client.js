@@ -7148,11 +7148,40 @@ function screenshotDraftImages(item, localFiles) {
     }
 
     function CoachCustomerChip({ name, warn = false, onSwap, onRemove }) {
-      return h('span', { className: 'cx-cust-chip', 'data-warn': warn || undefined },
-        h('button', { type: 'button', className: 'cx-cust-main', title: '换客户（会开始新对话）', 'aria-label': '换客户，当前：' + name, onClick: onSwap },
-          h('span', { className: 'cut' }, name), visIcon('chevron-down', 12)),
-        h('button', { type: 'button', className: 'cx-cust-remove', 'aria-label': '移除客户，开始新对话',
-          title: '移除客户（将开始新对话，改为仅查知识库）', onClick: onRemove }, visIcon('x', 12)));
+      return h('span', { className: 'cx-customer-actions' },
+        visButton(warn ? '切换其他客户' : '切换客户 · ' + name, onSwap, 'plain', 'chevron-down'),
+        warn && visButton('切到「业务知识库问答」', onRemove, 'plain cx-kb-link', null,
+          { 'aria-label': '移除客户，开始新对话' }),
+        !warn && onRemove && visButton('查业务', onRemove, 'txt cx-kb-link'));
+    }
+
+    function CoachRecentCustomers({ onPick, onSearch, onRevoked }) {
+      const [items, setItems] = useState(null);
+      const [error, setError] = useState('');
+      useEffect(() => {
+        const ctrl = new AbortController();
+        v2Request('/customers?scope=mine&planBucket=all&archived=1&sort=recentTouch&limit=12', { signal: ctrl.signal })
+          .then(res => {
+            if (ctrl.signal.aborted) return;
+            setItems((res.items || []).filter(item => item.id && !item.readOnly && item.canEdit !== false &&
+              !item.contactRestricted && item.access?.actions?.coach !== false && !item.planRestriction).slice(0, 4));
+          })
+          .catch(failure => {
+            if (ctrl.signal.aborted) return;
+            if (v2Revocation(failure.code) === 'session') onRevoked(failure.message || '会话失效，请重新登录。');
+            else setError('暂时无法读取最近客户，请使用搜索。');
+          });
+        return () => ctrl.abort();
+      }, []);
+      return h('div', { className: 'cx-body' }, h('div', { className: 'cx-stream' },
+        h('div', { className: 'cx-stream-inner' }, h('div', { className: 'cx-empty cx-choose' },
+          h('h2', null, '先选一位客户，再帮你出回复话术'),
+          visButton('搜索选择客户', onSearch, 'primary', 'search'),
+          h('p', { role: 'status' }, error || (!items ? '正在读取最近客户…' : items.length
+            ? '我的已建档客户 · 最近跟进优先' : '暂无可快捷选择的客户')),
+          items?.length > 0 && h('div', { className: 'cx-recent' }, ...items.map(item =>
+            h('button', { type: 'button', key: item.id, onClick: () => onPick(item) },
+              h('strong', { className: 'cut' }, visTitle(item)), visGrade(item), visPill(crmStages[item.stage] || '阶段待核'))))))));
     }
 
     function coachSafeUrl(url) {
@@ -7883,7 +7912,7 @@ function screenshotDraftImages(item, localFiles) {
       currentId && h('button', {
         type: 'button', className: 'cx-picker-clear',
         onClick: () => onClear?.(),
-      }, visIcon('x', 14), h('span', null, '不选客户（仅查知识库，开始新对话）')),
+      }, h('span', null, '切到「业务知识库问答」')),
       error && h('div', { className: 'cx-picker-error', role: 'alert' },
         h('span', null, error),
         visButton('重试', () => setRetryTick(n => n + 1), 'txt')),
@@ -7909,7 +7938,7 @@ function screenshotDraftImages(item, localFiles) {
         visButton(loadingMore ? '正在加载…' : '加载更多', () => void loadMore(), 'txt', null, { disabled: loadingMore }))));
     }
 
-    function CoachHistoryDrawer({ open, currentId, activeConversationId, onPick, onClose, onRevoked }) {
+    function CoachHistoryDrawer({ open, activeConversationId, onPick, onClose, onRevoked }) {
       const [filter, setFilter] = useState('all');
       const [items, setItems] = useState([]);
       const [nextCursor, setNextCursor] = useState('');
@@ -7920,10 +7949,14 @@ function screenshotDraftImages(item, localFiles) {
       const [retryTick, setRetryTick] = useState(0);
       const openReqRef = useRef(null);
       const moreRef = useRef(null);
-      const effectiveFilter = filter === 'customer' && currentId ? 'customer' : 'all';
+      const visibleItems = items.filter(item => filter === 'all' || (item.customerId ? 'reply' : 'kb') === filter);
 
       useEffect(() => {
         if (!open) {
+          setFilter('all');
+          setItems([]);
+          setLoadingMore(false);
+          setNextCursor('');
           openReqRef.current?.abort();
           openReqRef.current = null;
           setOpeningId('');
@@ -7935,7 +7968,6 @@ function screenshotDraftImages(item, localFiles) {
         setLoading(true);
         setError('');
         const params = new URLSearchParams({ limit: '20' });
-        if (effectiveFilter === 'customer' && currentId) params.set('customerId', currentId);
         v2Request('/coach/conversations?' + params.toString(), { signal: ctrl.signal })
           .then(res => {
             if (ctrl.signal.aborted) return;
@@ -7955,7 +7987,7 @@ function screenshotDraftImages(item, localFiles) {
           moreRef.current?.abort();
           openReqRef.current?.abort();
         };
-      }, [open, effectiveFilter, currentId, retryTick]);
+      }, [open, retryTick]);
 
       async function loadMore() {
         if (!nextCursor || loadingMore || loading) return;
@@ -7965,7 +7997,6 @@ function screenshotDraftImages(item, localFiles) {
         setLoadingMore(true);
         try {
           const params = new URLSearchParams({ limit: '20', cursor: nextCursor });
-          if (effectiveFilter === 'customer' && currentId) params.set('customerId', currentId);
           const res = await v2Request('/coach/conversations?' + params.toString(), { signal: ctrl.signal });
           if (ctrl.signal.aborted) return;
           const extra = Array.isArray(res?.items) ? res.items : [];
@@ -7991,6 +8022,10 @@ function screenshotDraftImages(item, localFiles) {
         try {
           const data = await v2Request('/coach/conversations/' + encodeURIComponent(item.conversationId), { signal: ctrl.signal });
           if (ctrl.signal.aborted) return;
+          if (data?.conversationId !== item.conversationId || (data.customerId || null) !== (item.customerId || null)) {
+            setError('历史对话与所选客户不一致，请重新读取。');
+            return;
+          }
           onPick?.(data);
         } catch (failure) {
           if (ctrl.signal.aborted) return;
@@ -8021,18 +8056,19 @@ function screenshotDraftImages(item, localFiles) {
       h('div', { className: 'cx-drawer-head' },
         h('strong', { className: 'row' }, visIcon('history', 16), '历史对话'),
         visTool('x', '关闭历史对话', onClose, 'cx-pop-close')),
-      currentId && h('div', { className: 'cx-drawer-tabs', role: 'group', 'aria-label': '历史对话筛选' },
-        visButton('全部对话', () => setFilter('all'), effectiveFilter === 'all' ? 'on' : '', null, { 'aria-pressed': effectiveFilter === 'all' }),
-        visButton('当前客户', () => setFilter('customer'), effectiveFilter === 'customer' ? 'on' : '', null, { 'aria-pressed': effectiveFilter === 'customer' })),
+      h('div', { className: 'cx-drawer-tabs', role: 'group', 'aria-label': '历史对话筛选' },
+        ...[['all', '全部'], ['kb', '知识库问答'], ['reply', '聊单回复']].map(([key, label]) =>
+          visButton(label, () => setFilter(key), filter === key ? 'on' : '', null,
+            { key, 'aria-pressed': filter === key, disabled: Boolean(openingId) }))),
       error && h('div', { className: 'cx-picker-error', role: 'alert' },
         h('span', null, error),
         visButton('重试', () => setRetryTick(n => n + 1), 'txt')),
       h('div', { className: 'cx-drawer-body' },
         !error && loading && h('div', { className: 'cx-picker-state', role: 'status' }, '正在读取历史对话…'),
-        !error && !loading && !items.length && h('div', { className: 'cx-picker-state' },
-          effectiveFilter === 'customer' ? '这位客户还没有历史对话。' : '还没有历史对话。'),
-        items.length > 0 && h('ul', { className: 'cx-history-list' },
-          ...items.map(item => h('li', { key: item.conversationId },
+        !error && !loading && !visibleItems.length && h('div', { className: 'cx-picker-state' },
+          nextCursor ? '已加载的对话中没有此分类，可继续加载。' : '暂无此类历史对话。'),
+        visibleItems.length > 0 && h('ul', { className: 'cx-history-list' },
+          ...visibleItems.map(item => h('li', { key: item.conversationId },
             h('button', {
               type: 'button',
               className: 'cx-history-item',
@@ -8042,8 +8078,8 @@ function screenshotDraftImages(item, localFiles) {
             },
             h('span', { className: 'cx-history-title cut' }, item.title || '未命名对话'),
             h('span', { className: 'cx-history-meta' },
-              h('span', { className: 'pill' + (item.customerId ? ' blue' : '') },
-                item.customerId ? (item.customerName || '已选客户') : '知识库'),
+              h('span', { className: 'cx-history-badge', 'data-kind': item.customerId ? 'reply' : 'kb' }, item.customerId ? '聊单' : '知识库'),
+              item.customerId && h('span', { className: 'cut' }, item.customerName || '已选客户'),
               h('small', null, openingId === item.conversationId ? '正在打开…' : when(item.updatedAt))))))),
         nextCursor && h('div', { className: 'cx-picker-foot' },
           visButton(loadingMore ? '正在加载…' : '加载更多', () => void loadMore(), 'txt', null, { disabled: loadingMore })))));
@@ -8832,13 +8868,6 @@ function screenshotDraftImages(item, localFiles) {
         flex-wrap: wrap;
       `}
       }
-      .cx-cust-chip { display: inline-flex; align-items: center; min-width: 0; border-radius: 7px; background: var(--blue-soft); color: var(--focus); }
-      .cx-cust-chip[data-warn="true"] { background: var(--orange-soft); color: var(--warn); }
-      .cx-cust-chip button { border: 0; background: none; color: inherit; }
-      .cx-cust-chip button:hover { background: none; opacity: .75; }
-      .cx-cust-main { max-width: 240px; padding: 2px 4px 2px 9px; }
-      .cx-cust-remove { width: 24px; padding: 0; }
-      .cx-cust-pick-btn { color: var(--muted); }
       .cx-att-chip {
         display: inline-flex;
         align-items: center;
@@ -9096,7 +9125,6 @@ function screenshotDraftImages(item, localFiles) {
         .cx-dock { padding: 8px 12px 12px; }
         .cx-bubble-user { max-width: 88%; }
         .cx-sug small { display: none; }
-        .cx-cust-main { max-width: 170px; }
       }
       ` : `
         white-space: nowrap;
@@ -9114,9 +9142,89 @@ function screenshotDraftImages(item, localFiles) {
         .cx-dock { padding: 8px 12px 12px; }
         .cx-bubble-user { max-width: 88%; }
         .cx-sug small { display: none; }
-        .cx-cust-main { max-width: 170px; }
       }
       `}
+
+      /* 两种外壳共用的军师分区 */
+      .cx-shell {
+        --cx-kb: #1E5F99;
+        --cx-reply: #bd4936;
+        --cx-tone: var(--cx-kb);
+        --cx-tint: color-mix(in srgb, var(--cx-tone) 8%, var(--card));
+        --cx-line: color-mix(in srgb, var(--cx-tone) 29%, var(--card));
+        container: coach / inline-size;
+      }
+      [data-theme=dark] .cx-shell { --cx-kb: #88c4fa; --cx-reply: #ff9d87; }
+      .cx-shell[data-mode=reply] { --cx-tone: var(--cx-reply); }
+      .cx-shell .cx-topbar { flex-wrap: wrap; gap: 8px; padding: 10px 16px; }
+      .cx-modes, .cx-empty .cx-suggestions, .cx-recent {
+        display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; border: 0;
+      }
+      .cx-modes { flex: 1 1 505px; max-width: 700px; }
+      .cx-shell [data-kind=kb] { --kind: var(--cx-kb); }
+      .cx-shell [data-kind=reply] { --kind: var(--cx-reply); }
+      .cx-modes .cx-mode {
+        display: flex; align-items: center; justify-content: flex-start; gap: 10px;
+        padding: 10px 13px; border: 1px solid var(--line); background: var(--card);
+        border-radius: 12px; color: var(--heading); text-align: left; white-space: normal;
+      }
+      .cx-modes .cx-mode[aria-pressed=true], .cx-modes .cx-mode:hover:not(:disabled) {
+        border-color: var(--kind); background: color-mix(in srgb, var(--kind) 8%, var(--card)); color: var(--kind);
+      }
+      .cx-mode svg { color: var(--kind); flex: none; }
+      .cx-mode strong { font-size: 14px; }
+      .cx-mode small { display: block; font-size: 12px; color: var(--muted); font-weight: 400; margin-top: 3px; }
+      .cx-mode b, .cx-history-badge {
+        color: var(--kind); background: color-mix(in srgb, var(--kind) 12%, var(--card));
+        border-radius: 5px; font-size: 11px; padding: 2px 6px; font-weight: 600; flex: none;
+      }
+      .cx-mode b { margin-left: 8px; white-space: nowrap; }
+      .cx-history-meta small { flex: none; margin-left: auto; }
+      .cx-shell .cx-drawer-tabs button { padding-inline: 4px; }
+      .cx-shell .cx-drawer-tabs button.on:last-child { background: color-mix(in srgb, var(--cx-reply) 10%, var(--card)); color: var(--cx-reply); border-color: var(--cx-reply); }
+      .cx-context {
+        display: flex; flex-wrap: wrap; align-items: center; gap: 6px 9px; flex: none;
+        margin: 0 16px; padding: 6px 12px; border-radius: 10px;
+        background: var(--cx-tint); color: var(--cx-tone); border: 1px solid var(--cx-line); font-size: 12px;
+      }
+      .cx-context strong { font-size: 13px; max-width: 100%; }
+      .cx-scope { background: var(--card); padding: 2px 8px; border-radius: 20px; }
+      .cx-context button { margin-left: auto; color: inherit; font-size: 12px; }
+      .cx-shell .cx-empty .cx-sug, .cx-shell .cx-recent button {
+        background: var(--card); display: flex; flex-direction: column-reverse; align-items: flex-start;
+        border: 1px solid var(--line); border-radius: 12px; gap: 6px; min-width: 0;
+        padding: 14px; font-size: 13px; white-space: normal; line-height: 1.55; color: var(--ink);
+      }
+      .cx-shell .cx-empty .cx-sug { justify-content: flex-end; }
+      .cx-shell .cx-empty .cx-sug .cut { white-space: normal; overflow-wrap: anywhere; }
+      .cx-shell .cx-empty .cx-sug small { display: block; color: var(--cx-tone); font-weight: 600; font-size: 13px; }
+      .cx-shell .cx-empty .cx-sug:hover:not(:disabled), .cx-shell .cx-recent button:hover {
+        border-color: var(--cx-line); background: var(--cx-tint);
+      }
+      .cx-shell .cx-recent button { flex-direction: row; align-items: center; }
+      .cx-recent strong { margin-right: auto; }
+      .cx-choose { text-align: center; }
+      .cx-choose > button { justify-self: center; }
+      .cx-customer-actions { display: flex; flex-wrap: wrap; gap: 5px; min-width: 0; }
+      .cx-customer-actions .cx-kb-link { color: var(--cx-kb); }
+      .cx-composer .cx-customer-actions button:first-child { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 180px; }
+      .cx-composer .cx-customer-actions svg { vertical-align: middle; }
+      .cx-shell .cx-composer:focus-within { border-color: var(--cx-tone); box-shadow: 0 0 0 3px var(--cx-tint); }
+      .cx-shell .cx-send-btn.primary, .cx-shell .cx-choose > button { background: var(--cx-tone); color: var(--card); border-color: var(--cx-tone); }
+      @container coach (max-width: 760px) {
+        .cx-modes { max-width: none; flex-basis: 100%; }
+        .cx-modes .cx-mode { padding: 8px; }
+        .cx-mode svg { display: none; }
+        .cx-context { margin-inline: 8px; }
+        .cx-context .cx-scope { display: none; }
+        .cx-topbar-actions { margin-left: auto; }
+      }
+      @container coach (max-width: 540px) {
+        .cx-empty .cx-suggestions, .cx-recent { grid-template-columns: 1fr; }
+        .cx-mode strong { font-size: 13px; }
+        .cx-mode b { padding-inline: 3px; margin-left: 3px; }
+        .cx-shell .cx-composer-foot { flex-wrap: wrap; }
+      }
     `;
 
     // —— 电脑端调用 V2 业务接口（/sales/m-api）——
@@ -10329,7 +10437,7 @@ function screenshotDraftImages(item, localFiles) {
         if (!files.length) return;
         event.preventDefault();
         if (!cid) {
-          setNotice({ error: true, text: '请先选择一位企微客户，再粘贴聊天截图。' });
+          setNotice({ error: true, text: '请切到聊单回复助手，选择企微客户后再粘贴截图。' });
           return;
         }
         if (!canShot || typeof onPasteImages !== 'function') {
@@ -10357,10 +10465,14 @@ function screenshotDraftImages(item, localFiles) {
       const disabled = running || Boolean(locked) || Boolean(planRevocationError);
       const hasMessages = messages.length > 0;
       const asked = new Set(messages.filter(m => m.role === 'user').map(m => m.text));
-      // 画像读到了但一项内容都没有：如实说明，推荐问题留出位置给知识库和破冰。
+      // 服务端为旧版混排场景与产品问题，新版按专区分流。
       const blankProfile = Boolean(cid && facts?.groups && !profilePartitionGroups(facts.groups).groups.length);
       const profileAsks = cid ? coachProfileQuestions(facts) : [];
-      const askList = [...(blankProfile ? profileAsks.slice(0, 1) : profileAsks), ...suggestions].filter(item => !asked.has(item.question)).slice(0, 3);
+      const scoped = suggestions.filter(item => ['catalog', 'compare', 'policy'].includes(item.id) === !cid);
+      const choices = !cid ? [...scoped, { id: 'delivery', local: true, label: '交付流程与边界', question: '各课程如何交付？哪些服务不在交付范围内？' }]
+        : blankProfile || suggestions.some(item => item.id === 'catalog') ? [...scoped, ...profileAsks.slice(0, 1)]
+        : [...profileAsks.slice(0, 2), ...scoped];
+      const askList = choices.filter(item => !asked.has(item.question)).slice(0, 4);
       const suggestionNode = h(CoachSuggestions, {
         items: askList,
         compact: hasMessages,
@@ -10392,12 +10504,12 @@ function screenshotDraftImages(item, localFiles) {
             h('p', null, locked)),
           !locked && !hasMessages && h('div', { className: 'cx-empty' },
             h('div', null,
-              h('h2', null, cid ? '和军师聊聊「' + customerName + '」' : '有什么想问的？'),
+              h('h2', null, cid ? '和军师聊聊「' + customerName + '」' : '想核对哪项业务？'),
               h('p', null, cid
                 ? blankProfile
                   ? '他还没有画像。军师会按知识库回答，并给出可参考的话术。'
                   : '已带上他的画像和沟通记录，直接问就行。'
-                : '只查知识库，需要结合客户资料时在下方选择客户。')),
+                : '查官方口径、适用条件和原文出处。')),
             suggestionNode),
           ...messages.map(msg => msg.role === 'divider'
             ? h('div', { key: msg.id, className: 'cx-divider', role: 'status' }, h('span', null, msg.text))
@@ -10436,7 +10548,7 @@ function screenshotDraftImages(item, localFiles) {
             hasMessages && suggestionNode,
             pasteOpen && h('div', { className: 'cx-paste-panel' },
               h('div', { className: 'line' },
-                h('strong', { className: 'row' }, visIcon('file-description', 14), '粘贴聊天文本'),
+                h('strong', { className: 'row' }, visIcon('file-description', 14), cid ? '粘贴聊天文本' : '粘贴参考文本'),
                 h('div', { className: 'row' },
                   h('small', { className: pLen > coachChatLimits.pasted ? 'red' : undefined }, pLen + '/' + coachChatLimits.pasted + ' 字'),
                   pasted && visButton('清空', () => setPasted(''), 'txt'),
@@ -10445,7 +10557,7 @@ function screenshotDraftImages(item, localFiles) {
                 rows: 4,
                 value: pasted,
                 disabled,
-                'aria-label': '粘贴聊天文本',
+                'aria-label': cid ? '粘贴聊天文本' : '粘贴参考文本',
                 placeholder: cid ? '粘贴尚未录入工作台的聊天记录作为本轮参考…' : '粘贴需要参考的对话或文字材料…',
                 onChange: e => setPasted(e.target.value),
               })),
@@ -10466,7 +10578,7 @@ function screenshotDraftImages(item, localFiles) {
                 '截图 ' + batch.count + ' 条',
                 h('button', { type: 'button', 'aria-label': '移除这批截图', disabled, onClick: () => setBatches?.(list => list.filter((_, at) => at !== idx)) }, '×'))),
               pasted.trim() && h('span', { className: 'cx-att-chip' },
-                h('button', { type: 'button', onClick: () => setPasteOpen(true) }, '聊天文本 ' + pLen + ' 字'),
+                h('button', { type: 'button', onClick: () => setPasteOpen(true) }, (cid ? '聊天文本 ' : '参考文本 ') + pLen + ' 字'),
                 h('button', { type: 'button', 'aria-label': '移除粘贴文本', disabled, onClick: () => setPasted('') }, '×'))),
             h('textarea', {
               ref: inputRef,
@@ -10476,8 +10588,8 @@ function screenshotDraftImages(item, localFiles) {
               disabled,
               'aria-label': cid ? '向军师提问关于 ' + customerName : '向军师提问',
               placeholder: cid
-                ? '问问怎么回复或推进…（Enter 发送，可直接粘贴截图）'
-                : '输入产品、课程或话术问题…（Enter 发送）',
+                ? canShot ? '问问怎么回复或推进…（Enter 发送，可直接粘贴截图）' : '问问怎么回复或推进…'
+                : '输入产品、报价、交付或合规制度问题…',
               onChange: e => setQuestion(e.target.value),
               onCompositionStart: () => { composingRef.current = true; },
               onCompositionEnd: () => { composingRef.current = false; },
@@ -10490,10 +10602,9 @@ function screenshotDraftImages(item, localFiles) {
               onPaste: handlePaste,
             }),
             h('div', { className: 'cx-composer-foot' },
-              cid
-                ? h(CoachCustomerChip, { name: customerName, onSwap: () => onOpenPicker?.(), onRemove: () => onRemoveCustomer?.() })
-                : visButton('选择客户', () => onOpenPicker?.(), 'cx-cust-pick-btn', 'plus', { 'aria-label': '选择提问客户' }),
-              h('div', { className: 'cx-attach-wrap', ref: attachWrapRef },
+              cid && h(CoachCustomerChip, { name: customerName, onSwap: onOpenPicker, onRemove: onRemoveCustomer }),
+              !cid ? visButton('粘贴参考文本', () => setPasteOpen(true), 'cx-attach-btn', 'file-description', { disabled })
+              : h('div', { className: 'cx-attach-wrap', ref: attachWrapRef },
                 h('button', {
                   type: 'button',
                   className: 'cx-attach-btn',
@@ -10510,7 +10621,7 @@ function screenshotDraftImages(item, localFiles) {
                     disabled: disabled || !cid || !canShot || typeof onAttachScreenshot !== 'function',
                     onClick: () => { setAttachOpen(false); onAttachScreenshot?.(); },
                   }, visIcon('photo', 14), h('span', null, '上传聊天截图'),
-                    !cid ? h('small', null, '需先选客户') : !canShot && h('small', null, '当前不可用')),
+                    !canShot && h('small', null, '当前不可用')),
                   h('button', {
                     type: 'button',
                     role: 'menuitem',
@@ -10528,7 +10639,7 @@ function screenshotDraftImages(item, localFiles) {
                     title: 'Enter 发送，Shift+Enter 换行',
                   })))),
             h('small', { className: 'cx-foot-hint' }, visIcon('lock', 12),
-              cid ? '仅供内部参考，不会自动回复客户' : '仅查知识库，不读取客户资料'))));
+              cid ? '未核价草稿不可复制或发送 · 不会自动回复客户' : '仅查知识库，不读取客户资料'))));
     }
     // —— 聊天截图入档：选图 → 识别 → 逐条核对修改 → 保存到聊天记录 ——
     // 哪些客户值得上传由销售自己判断；AI 只负责识别，保存前每条都能改，谁说的识别不出来必须人工选。
@@ -15210,7 +15321,7 @@ function screenshotDraftImages(item, localFiles) {
       const noteRequest = useRef(null);
       const path = '/customers/' + encodeURIComponent(id);
       function showRail(tab = 'portrait') {
-        if (tab === 'coach' && onOpenCoach) { onOpenCoach(id); return; }
+        if (tab === 'coach' && onOpenCoach) { onOpenCoach(id, '', coachReturn); return; }
         setActiveTab(tab);
         setCenterFeed('profile');
       }
@@ -15527,7 +15638,7 @@ function screenshotDraftImages(item, localFiles) {
       };
       function triggerCoachFromContext(question = '') {
         openPopup(null);
-        onOpenCoach?.(id, typeof question === 'string' ? question : '');
+        onOpenCoach?.(id, typeof question === 'string' ? question : '', coachReturn);
       }
       function notifyCustomerMediaUpdated() {
         setProfileRevision(n => n + 1);
@@ -19580,7 +19691,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
           onRevoked: code => {
             setSessionRevoked(true);
             if (v2Revocation(code) === 'session') onSessionRevoked?.(code);
-            else onCustomerRevoked?.();
+            else onCustomerRevoked?.(code);
           },
           onAttachScreenshot: canShot && allowWrite ? () => shotPickerRef.current?.click() : undefined,
           onPasteImages: canShot && allowWrite ? files => void shotUploadRef.current?.(files) : undefined,
@@ -19611,10 +19722,17 @@ function callPendingList({request,signal,onSelect,customerId}) {
         plan.editor);
     }
 
+    function coachEntryFor(customerId, question, resume) {
+      if (!customerId) return null;
+      const text = typeof question === 'string' ? question.trim() : '';
+      if (!text && resume?.customerId === customerId) return { resume };
+      return { seed: { id: coachRequestId(), customerId, question: text } };
+    }
+
     // 独立对话式「AI 军师」工作页：选了客户就带客户资料，没选客户只查知识库；
     // 勿扰与只读客户严格提示限制、绝不自动切到无客户提问；切客卸载子会话防串写
     function CoachModuleHost({ selectedId, onSelectCustomer, onOpenCustomer, coachSeed = null, onConsumeSeed = null, resume = null, onResumeUsed = null }) {
-      const [currentId, setCurrentId] = useState(() => coachSeed?.customerId || selectedId || '');
+      const [currentId, setCurrentId] = useState(() => coachSeed?.customerId || resume?.customerId || selectedId || '');
       const [detailState, setDetailState] = useState({ id: '', data: null, loading: false, error: '' });
       const [pickerOpen, setPickerOpen] = useState(false);
       const [historyOpen, setHistoryOpen] = useState(false);
@@ -19623,7 +19741,9 @@ function callPendingList({request,signal,onSelect,customerId}) {
       const [resetNonce, setResetNonce] = useState(0);
       const [transitionNote, setTransitionNote] = useState('');
       const [hostLocked, setHostLocked] = useState('');
-      const prevSelectedIdRef = useRef(selectedId || '');
+      // selectedId 仅表示本次显式入口。客户列表的焦点不驱动军师会话。
+      const [choosing, setChoosing] = useState(false);
+      const resumeRef = useRef(null);
       const detailScopeRef = useRef(null);
       const convNonceRef = useRef(0);
       // 画像栏：宽屏常驻右侧可收起，内容区较窄时改为浮层、默认收起
@@ -19632,7 +19752,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
       const [narrow, setNarrow] = useState(false);
       const [railSeed, setRailSeed] = useState(null);
       const [running, setRunning] = useState(false);
-      const [revokedId, setRevokedId] = useState('');
+      const [revoked, setRevoked] = useState(null);
       const [factsRevision, setFactsRevision] = useState(0);
       const shellRef = useRef(null);
 
@@ -19650,9 +19770,10 @@ function callPendingList({request,signal,onSelect,customerId}) {
         onResumeUsed?.();
         if (!resume.conversationId || coachSeed || resume.customerId !== currentId) return;
         const controller = new AbortController();
+        resumeRef.current = controller;
         v2Request('/coach/conversations/' + encodeURIComponent(resume.conversationId), { signal: controller.signal })
           .then(conv => {
-            if (!controller.signal.aborted && conv?.customerId === resume.customerId) openHistoryConversation(conv);
+            if (!controller.signal.aborted && conv?.customerId === resume.customerId && conv.conversationId === resume.conversationId) openHistoryConversation(conv);
           })
           .catch(() => {
             if (!controller.signal.aborted) setTransitionNote('刚才的对话没能恢复，可在「历史」中打开');
@@ -19663,33 +19784,12 @@ function callPendingList({request,signal,onSelect,customerId}) {
       useEffect(() => {
         setRailFloatOpen(false);
         setRailSeed(null);
-        setRevokedId('');
+        setRevoked(null);
         if (!currentId || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
         const onUpdated = event => { if (event?.detail?.id === currentId) setFactsRevision(n => n + 1); };
         window.addEventListener('sales-customer-updated', onUpdated);
         return () => window.removeEventListener('sales-customer-updated', onUpdated);
       }, [currentId]);
-
-      useEffect(() => {
-        if (selectedId && selectedId !== prevSelectedIdRef.current) {
-          setDetailState({ id: selectedId, data: null, loading: true, error: '' });
-          setCurrentId(selectedId);
-          setHydratedConv(null);
-          setActiveConversationId('');
-          setTransitionNote('');
-        }
-        prevSelectedIdRef.current = selectedId || '';
-      }, [selectedId]);
-
-      useEffect(() => {
-        if (coachSeed?.id && coachSeed.customerId && coachSeed.customerId !== currentId) {
-          setDetailState({ id: coachSeed.customerId, data: null, loading: true, error: '' });
-          setCurrentId(coachSeed.customerId);
-          setHydratedConv(null);
-          setActiveConversationId('');
-          setTransitionNote('');
-        }
-      }, [coachSeed?.id, coachSeed?.customerId]);
 
       function loadCustomerDetail(targetId, signal) {
         if (!targetId) {
@@ -19713,7 +19813,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
               setDetailState({ id: targetId, data: null, loading: false, error: '' });
               return;
             }
-            setDetailState({ id: targetId, data: null, loading: false, error: failure.message || '读取客户详情失败，请重试。' });
+            setDetailState({ id: targetId, data: null, loading: false, error: failure.status === 404 ? '客户已转交或不在你名下，无法继续提问。' : failure.message || '读取客户详情失败，请重试。' });
           });
       }
 
@@ -19728,38 +19828,37 @@ function callPendingList({request,signal,onSelect,customerId}) {
         setPickerOpen(false);
         const nextId = item?.id || '';
         if (!nextId || nextId === currentId) return;
+        startNewChat();
+        setChoosing(false);
         const nextName = visTitle(item);
         setDetailState({ id: nextId, data: null, loading: true, error: '' });
         setCurrentId(nextId);
-        setHydratedConv(null);
-        setActiveConversationId('');
         setTransitionNote('已切换为「' + nextName + '」，已开始新对话');
-        prevSelectedIdRef.current = nextId;
         onSelectCustomer?.(nextId);
       }
 
-      function removeCustomer() {
-        setPickerOpen(false);
-        if (!currentId) return;
-        setDetailState({ id: '', data: null, loading: false, error: '' });
+      function switchMode(reply) {
+        if (hostLocked || reply === Boolean(currentId || choosing)) return;
+        startNewChat();
         setCurrentId('');
-        setHydratedConv(null);
-        setActiveConversationId('');
-        setResetNonce(n => n + 1);
-        setTransitionNote('已移除客户，改为仅查知识库的新对话');
+        setChoosing(reply);
+        if (currentId) setTransitionNote('已移除客户，改为仅查知识库的新对话');
       }
 
       function startNewChat() {
+        resumeRef.current?.abort();
+        onConsumeSeed?.();
+        setRailSeed(null);
         setHistoryOpen(false);
         setPickerOpen(false);
         setHydratedConv(null);
         setActiveConversationId('');
         setTransitionNote('');
-        setResetNonce(n => n + 1);
       }
 
       function openHistoryConversation(conv) {
-        setHistoryOpen(false);
+        startNewChat();
+        setChoosing(false);
         const targetCid = typeof conv?.customerId === 'string' && conv.customerId ? conv.customerId : '';
         convNonceRef.current += 1;
         setHydratedConv({ nonce: convNonceRef.current, conv });
@@ -19769,7 +19868,6 @@ function callPendingList({request,signal,onSelect,customerId}) {
           setDetailState({ id: targetCid, data: null, loading: Boolean(targetCid), error: '' });
           setCurrentId(targetCid);
           if (targetCid) {
-            prevSelectedIdRef.current = targetCid;
             onSelectCustomer?.(targetCid);
           }
         }
@@ -19778,18 +19876,20 @@ function callPendingList({request,signal,onSelect,customerId}) {
       const detail = detailState.id === currentId ? detailState.data : null;
       const card = detail?.customer && detail.customer.id === currentId ? detail.customer : null;
       const actions = detail?.access?.actions;
-      const restricted = Boolean(card?.contactRestricted);
+      const reply = Boolean(currentId || choosing);
+      const lost = revoked?.id === currentId ? revoked : null;
+      const restricted = Boolean(card?.contactRestricted || lost?.code === 'CONTACT_RESTRICTED');
       const canEdit = Boolean(detail && card && !detail.readOnly && detail.canEdit === true &&
         !card.readOnly && card.canEdit !== false);
-      const canCoach = Boolean(canEdit && !restricted && actions?.coach === true);
+      const canCoach = Boolean(canEdit && !restricted && !lost && actions?.coach === true);
       const canShot = Boolean(canCoach && workbenchCustomerId(currentId) &&
         actions?.uploadScreenshot === true && actions?.confirmScreenshot === true);
       const detailPending = Boolean(currentId && (detailState.loading || detailState.id !== currentId));
       const detailError = currentId && !detailPending && detailState.id === currentId ? detailState.error : '';
       const activeSeed = coachSeed && (!coachSeed.customerId || coachSeed.customerId === currentId) ? coachSeed : null;
       const blockedCustomerName = card ? visTitle(card) : '当前客户';
-      const facts = useCustomerFactsProfile(card ? currentId : '', factsRevision);
-      const showRail = Boolean(card && !hostLocked && revokedId !== currentId);
+      const showRail = Boolean(canCoach && !hostLocked);
+      const facts = useCustomerFactsProfile(showRail ? currentId : '', factsRevision);
       const railShown = showRail && (narrow ? railFloatOpen : railOpen);
       const toggleRail = () => (narrow ? setRailFloatOpen : setRailOpen)(cur => !cur);
       const openCustomer = (id, source = null) => onOpenCustomer?.(id, { source, conversationId: activeConversationId });
@@ -19798,12 +19898,17 @@ function callPendingList({request,signal,onSelect,customerId}) {
         setRailSeed({ id: 'rail:' + Date.now(), customerId: currentId, question: coachGapQuestion(label) });
       } : null;
 
-      return h('section', { className: 'sales-visual cx-shell', 'aria-label': 'AI 军师', ref: shellRef, 'data-narrow': narrow || undefined },
+      return h('section', { className: 'sales-visual cx-shell', 'aria-label': 'AI 军师', ref: shellRef, 'data-mode': reply ? 'reply' : 'kb', 'data-narrow': narrow || undefined },
         h('header', { className: 'cx-topbar' },
-          h('div', { className: 'cx-topbar-title' },
-            h('h1', null, 'AI 军师')),
+          h('div', { className: 'cx-modes', role: 'group', 'aria-label': 'AI 军师功能分区' },
+            ...[[false, '业务知识库问答', '查业务', '查产品、报价、政策与红线 · 不绑客户'],
+              [true, '聊单回复助手', '帮聊单', '客户画像 + 知识库 + 成交案例出话术']].map(([isReply, name, badge, hint]) =>
+              h('button', { key: name, type: 'button', className: 'cx-mode', 'data-kind': isReply ? 'reply' : 'kb',
+                disabled: Boolean(hostLocked), 'aria-pressed': reply === isReply, onClick: () => switchMode(isReply) },
+                visIcon(isReply ? 'message-circle' : 'file-description', 19),
+                h('span', null, h('strong', null, name), h('b', null, badge), h('small', null, hint))))),
           h('div', { className: 'cx-topbar-actions' },
-            visButton('新对话', startNewChat, 'plain', 'plus', { disabled: Boolean(hostLocked) }),
+            visButton('新对话', () => { startNewChat(); setResetNonce(n => n + 1); }, 'plain', 'plus', { disabled: Boolean(hostLocked || reply && !canCoach) }),
             visButton('历史', () => setHistoryOpen(cur => !cur), 'plain', 'history', {
               disabled: Boolean(hostLocked),
               'aria-label': '历史对话',
@@ -19814,6 +19919,15 @@ function callPendingList({request,signal,onSelect,customerId}) {
               'aria-controls': 'coach-profile-rail',
             }))),
 
+        !hostLocked && !reply && h('div', { className: 'cx-context' },
+          h('strong', null, '仅检索公司官方知识库'),
+          ...['官方价目与档位', '课程与交付方案', '销售制度与红线'].map(label => h('span', { className: 'cx-scope', key: label }, label)),
+          visButton('要帮具体客户写回复？切到聊单助手 →', () => switchMode(true), 'txt')),
+        showRail && h('div', { className: 'cx-context' },
+          h('strong', { className: 'cut', title: visTitle(card) }, '当前聊单客户：' + visTitle(card)),
+          visGrade(card), visPill(crmStages[card.stage] || '阶段待核'),
+          h('span', null, '已结合：客户画像 · 官方知识库 · 成交案例战法'),
+          visButton('切换客户', () => setPickerOpen(true), 'plain', 'chevron-down')),
         h('div', { className: 'cx-main' }, hostLocked
           ? h('div', { className: 'cx-body' },
             h('div', { className: 'cx-stream' },
@@ -19821,6 +19935,8 @@ function callPendingList({request,signal,onSelect,customerId}) {
                 h('section', { className: 'cx-state-card', 'data-tone': 'warn', role: 'alert' },
                   h('strong', null, '暂不可使用 AI 军师'),
                   h('p', null, hostLocked)))))
+          : choosing ? h(CoachRecentCustomers, { onPick: selectCustomer, onSearch: () => setPickerOpen(true),
+              onRevoked: message => setHostLocked(message) })
           : !currentId
             ? h(CoachChatPanel, {
               key: 'coach-session:general',
@@ -19831,8 +19947,6 @@ function callPendingList({request,signal,onSelect,customerId}) {
               seedTrigger: activeSeed,
               onSeedUsed: () => onConsumeSeed?.(),
               onOpenCustomer: openCustomer,
-              onOpenPicker: () => setPickerOpen(true),
-              onRemoveCustomer: removeCustomer,
               hydratedConv: hydratedConv && !hydratedConv.conv?.customerId ? hydratedConv : null,
               resetNonce,
               transitionNote,
@@ -19850,11 +19964,11 @@ function callPendingList({request,signal,onSelect,customerId}) {
                 facts: facts.mode === 'facts' ? facts.profile : null,
                 onRunningChange: setRunning,
                 onMaterialChanged: () => setFactsRevision(n => n + 1),
-                onCustomerRevoked: () => setRevokedId(currentId),
+                onCustomerRevoked: code => setRevoked({ id: currentId, code }),
                 onOpenCustomer: openCustomer,
                 onLocate: source => openCustomer(currentId, source),
                 onOpenPicker: () => setPickerOpen(true),
-                onRemoveCustomer: removeCustomer,
+                onRemoveCustomer: () => switchMode(false),
                 hydratedConv: hydratedConv && hydratedConv.conv?.customerId === currentId ? hydratedConv : null,
                 resetNonce,
                 transitionNote,
@@ -19866,35 +19980,14 @@ function callPendingList({request,signal,onSelect,customerId}) {
                   h('div', { className: 'cx-stream-inner' },
                     detailPending && h('section', { className: 'cx-state-card', role: 'status' },
                       h(ReadStatus, { text: '正在核验客户资料与军师权限…', compact: true })),
-                    !detailPending && detailError && h('section', { className: 'cx-state-card', 'data-tone': 'warn', role: 'alert' },
-                      h('strong', null, '读取客户资料失败'),
-                      h('p', null, detailError),
-                      h('div', { className: 'row' },
-                        visButton('重新读取', () => loadCustomerDetail(currentId, detailScopeRef.current?.signal), '', 'refresh'))),
-                    !detailPending && !detailError && card && restricted && h('section', { className: 'cx-state-card', 'data-tone': 'warn', role: 'alert' },
-                      h('strong', null, '客户已设勿扰 / 限制联系'),
-                      h('p', null, '系统已暂停该客户的 AI 军师话术生成与主动跟进。如需查询通用知识，请手动移除当前客户标签。')),
-                    !detailPending && !detailError && card && !restricted && !canCoach && h('section', { className: 'cx-state-card', role: 'status' },
-                      h('strong', null, !canEdit ? '同事负责的客户（只读）' : '当前客户暂不可使用 AI 军师'),
-                      h('p', null, !canEdit ? '仅负责人本人可对该客户使用 AI 军师。' : '当前会话或权限不支持对该客户生成军师建议。')))),
-                h('div', { className: 'cx-dock' },
-                  h('div', { className: 'cx-dock-inner' },
-                    h('div', { className: 'cx-composer', 'data-disabled': 'true' },
-                      h('textarea', {
-                        className: 'cx-input',
-                        rows: 2,
-                        disabled: true,
-                        value: '',
-                        readOnly: true,
-                        'aria-label': '当前客户不可提问',
-                        placeholder: detailPending ? '正在核验客户资料…'
-                          : restricted ? '该客户已设勿扰，暂停军师提问'
-                            : !canEdit ? '同事负责的客户为只读，无法向军师提问'
-                              : '当前客户暂不可使用 AI 军师',
-                      }),
-                      h('div', { className: 'cx-composer-foot' },
-                        h(CoachCustomerChip, { name: blockedCustomerName, warn: restricted, onSwap: () => setPickerOpen(true), onRemove: removeCustomer }),
-                        visButton('发送', undefined, 'primary cx-send-btn', null, { disabled: true })))))),
+                    !detailPending && h('section', { className: 'cx-state-card', 'data-tone': 'warn', role: 'alert' },
+                      h('strong', null, restricted ? '客户已设勿扰 / 限制联系'
+                        : detailError ? '无法读取客户资料'
+                        : lost && lost.code !== 'READ_ONLY' ? '客户已转交或不在你名下'
+                        : !canEdit || lost ? '同事负责的客户（只读）' : '当前客户暂不可使用 AI 军师'),
+                      h('p', null, detailError || '已暂停为「' + blockedCustomerName + '」生成话术与跟进建议。'),
+                      detailError && visButton('重新读取', () => loadCustomerDetail(currentId, detailScopeRef.current?.signal), '', 'refresh'),
+                      h(CoachCustomerChip, { name: blockedCustomerName, warn: true, onSwap: () => setPickerOpen(true), onRemove: () => switchMode(false) }))))),
           railShown && narrow && h('div', { className: 'cx-rail-veil', onClick: () => setRailFloatOpen(false) }),
           railShown && h(CoachProfileRail, {
             key: 'coach-rail:' + currentId,
@@ -19915,12 +20008,11 @@ function callPendingList({request,signal,onSelect,customerId}) {
           currentId,
           hasConversation: Boolean(activeConversationId),
           onSelect: selectCustomer,
-          onClear: removeCustomer,
+          onClear: () => switchMode(false),
           onClose: () => setPickerOpen(false),
         }),
         h(CoachHistoryDrawer, {
           open: historyOpen,
-          currentId,
           activeConversationId,
           onPick: openHistoryConversation,
           onClose: () => setHistoryOpen(false),
@@ -20066,7 +20158,13 @@ function callPendingList({request,signal,onSelect,customerId}) {
         !(entered && onboarding.canEnterWorkbench) &&
         data?.wecomBindingStatus !== 'verified' && !onboarding.steps?.some(step => step.id === 'wecom' && step.status === 'verified');
 
-      const go = next => {
+      const [coachEntry, setCoachEntry] = useState(0);
+      const go = (next, entry = null) => {
+        if (next === 'coach') {
+          setCoachEntry(n => n + 1);
+          setCoachSeed(entry?.seed || null);
+          setCoachReturn(entry?.resume || null);
+        }
         setRoute(next);
         setSettingsOpen(false);
         setFeedback(null);
@@ -20155,7 +20253,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
         setFeedback(null);
         if (module === 'coach') {
           if (params.customerId) setSelectedCustomerId(params.customerId);
-          go('coach');
+          go('coach', coachEntryFor(params.customerId));
           return { ok: true, module: 'coach' };
         }
         if (module === 'customers') {
@@ -20276,7 +20374,8 @@ function callPendingList({request,signal,onSelect,customerId}) {
       useEffect(() => {
         const onHash = () => {
           const next = linkedTab(window.location.hash);
-          if (next) { setSettingsOpen(false); setRoute(next); }
+          if (next === 'coach') go(next);
+          else if (next) { setSettingsOpen(false); setRoute(next); }
           else if (linkedSettingsSection() !== null) { setSettingsSection(linkedSettingsSection()); setSettingsOpen(true); }
           else if (window.location.hash === '#sales-boss-board' && boardAccess) { openStandaloneBoard(); }
         };
@@ -20466,7 +20565,8 @@ function callPendingList({request,signal,onSelect,customerId}) {
         }
         if (tab === 'coach' && useV2Workbench) {
           return h(CoachModuleHost, {
-            selectedId: selectedCustomerId,
+            key: coachEntry,
+            selectedId: coachEntry === 0 ? linkedId : '',
             onSelectCustomer: setSelectedCustomerId,
             onOpenCustomer: (id, { source = null, conversationId = '' } = {}) => {
               setCoachReturn({ nonce: Date.now(), customerId: id, source, conversationId });
@@ -20526,14 +20626,9 @@ function callPendingList({request,signal,onSelect,customerId}) {
               onAdmin: standaloneTeamWeb && boardAccess ? () => window.location.assign('/boss-board') : null,
               onQuality: teamMode && canViewRedline && data?.person ? () => go('redline') : null,
               switchView: data?.viewMode ? () => void switchViewMode() : null, viewMode: data?.viewMode,
-              onOpenCoach: (cid, question) => {
+              onOpenCoach: (cid, question, resume) => {
                 if (cid) setSelectedCustomerId(cid);
-                if (typeof question === 'string' && question.trim()) {
-                  setCoachSeed({ id: Date.now() + ':' + Math.random().toString(36).slice(2, 6), customerId: cid || '', question: question.trim() });
-                } else {
-                  setCoachSeed(null);
-                }
-                go('coach');
+                go('coach', coachEntryFor(cid, question, resume));
               },
               coachReturn,
               onEvidenceShown: () => setCoachReturn(cur => cur && { ...cur, source: null }),

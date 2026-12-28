@@ -81,7 +81,7 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
   const agenda = bossViewer ? null : mobileAgenda(request, signal);
   let composer, planData, coaching, profilePlan, tabBar, metaLine, gradeHintSlot;
   let focusId = new URLSearchParams(location.search).get('plan');
-  let selectedEvidence, pendingSuggestion, submitScreenshot, titleLabel, updateCoach, askCoachQuestion, pendingGapQuestion;
+  let selectedEvidence, pendingSuggestion, submitScreenshot, titleLabel, updateCoach, focusCoach, askCoachQuestion, pendingGapQuestion;
   let autoSuggest = true;
   let tagSuggestions = null;
   let tagSuggestionsLoaded = false;
@@ -1027,13 +1027,9 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
     if (!canWriteCustomer() || !may('coach') || model.detail?.customer?.contactRestricted || ['stop', 'closed', 'wait'].includes(planData?.restriction)) return;
     const question = '请结合现有画像，用自然不生硬的方式向客户了解「' + label + '」，不要像查户口';
     if (coachDrawer) {
-      if (askCoachQuestion) {
-        openView('coach');
-        askCoachQuestion(question);
-      } else {
-        pendingGapQuestion = question;
-        openView('coach');
-      }
+      openView('coach');
+      if (askCoachQuestion) askCoachQuestion(question);
+      else pendingGapQuestion = question;
     } else {
       location.href = homePath + 'c/' + encodeURIComponent(id) + '/coach';
     }
@@ -1165,14 +1161,15 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
     if (key === 'coach') {
       if (!coaching) {
         coaching = element('div', undefined, 'chat-coach-view');
-        coachDrawer({ signal, customerId: id, insideDrawer: true, refreshPlans: plans.refresh,
+        focusCoach = coachDrawer({ signal, customerId: id, insideDrawer: true, refreshPlans: plans.refresh,
           getContext:() => planData,
           onProfile:() => openView('profile'),
           onQuote:entry => inspect(entry,'客户最近的沟通'),
           onContextReady(fn) { updateCoach = fn; },
           onAskReady(fn) {
             askCoachQuestion = fn;
-            if (pendingGapQuestion) {
+            if (!fn) pendingGapQuestion = null;
+            else if (pendingGapQuestion) {
               const q = pendingGapQuestion;
               pendingGapQuestion = null;
               queueMicrotask(() => fn(q));
@@ -1188,7 +1185,8 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
           contactBlocked: () => !may('coach') || !canWriteCustomer() || model.detail?.customer?.contactRestricted || ['stop','closed','wait'].includes(planData?.restriction),
           ready(send) {
             submitScreenshot = send;
-            if (pendingSuggestion) {
+            if (!send) pendingSuggestion = null;
+            else if (pendingSuggestion) {
               const receipt = pendingSuggestion;
               pendingSuggestion = null;
               queueMicrotask(() => send(receipt));
@@ -1196,7 +1194,7 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
           }, show: view => {
           if (!signal.aborted) coaching.replaceChildren(view);
         } });
-      }
+      } else focusCoach?.();
       updateCoach?.();
       rail.body.replaceChildren(coaching);
     }
@@ -1246,9 +1244,9 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
     updateCoach?.();
     if (inWecom && autoSuggest && may('coach') && canWriteCustomer() && screenshotCoachEligible(result) &&
         !model.detail.customer.contactRestricted && !['stop','closed','wait'].includes(planData?.restriction)) {
+      openView('coach');
       if (!submitScreenshot) pendingSuggestion = result;
       else submitScreenshot(result);
-      openView('coach');
     }
   }
 

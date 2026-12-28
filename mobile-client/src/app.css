@@ -1496,61 +1496,98 @@ main.coach-shell {
   min-width: 0;
   flex-wrap: wrap;
 }
-.mc-pick-cust-btn {
-  min-height: 40px;
-  padding: 0 13px;
-  border-radius: 999px;
-  border-style: dashed;
-  font-size: 13px;
-  color: var(--heading);
+/* H5 军师分区。企微侧栏保持当前联系人锁定。 */
+.coach-standalone, .mc-history-sheet {
+  --mc-kb: #1E5F99;
+  --mc-reply: #bd4936;
+  --mc-tone: var(--mc-kb);
 }
-.mc-context-hint { font-size: 12px; color: var(--muted); }
-.mc-cust-chip {
-  display: inline-flex;
-  align-items: center;
-  min-width: 0;
-  max-width: 100%;
-  border-radius: 999px;
-  background: var(--blue-soft);
-  border: 1px solid var(--blue-stroke);
-  color: var(--blue);
+[data-theme=dark] .coach-standalone, [data-theme=dark] .mc-history-sheet {
+  --mc-kb: #88c4fa;
+  --mc-reply: #ff9d87;
 }
-.mc-cust-chip[data-warn="true"] {
-  background: var(--amber-soft);
-  border-color: var(--amber-stroke);
-  color: var(--amber);
-}
-.mc-cust-chip-name {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-height: 40px;
-  padding: 0 4px 0 12px;
-  min-width: 0;
-  overflow: hidden;
-  font-size: 13px;
-  font-weight: 500;
-}
-.mc-cust-chip-name > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.mc-cust-chip-remove {
-  min-width: 40px;
-  min-height: 40px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  border-radius: 0 999px 999px 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+.coach-standalone[data-mode=reply] { --mc-tone: var(--mc-reply); }
+.mc-modes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+  padding: 8px 10px;
   flex: none;
 }
-.mc-cust-chip-remove:hover:not(:disabled) { background: rgba(128, 128, 128, 0.14); }
-.mc-swap-btn { min-height: 40px; padding: 0 10px; font-size: 12.5px; flex: none; }
+.mc-mode {
+  --kind: var(--mc-kb);
+  display: block;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+  color: var(--heading);
+  text-align: left;
+  padding: 9px;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.mc-mode[data-kind=reply] { --kind: var(--mc-reply); }
+.mc-mode[aria-pressed=true] {
+  color: var(--kind);
+  border-color: var(--kind);
+  background: color-mix(in srgb, var(--kind) 8%, var(--card));
+}
+.mc-mode b {
+  margin-left: 5px;
+  background: color-mix(in srgb, var(--kind) 12%, var(--card));
+  color: var(--kind);
+  padding: 2px 4px;
+  border-radius: 5px;
+  font-size: 10px;
+  white-space: nowrap;
+}
+.mc-mode small { display: block; margin-top: 4px; font-size: 11px; color: var(--muted); }
+.mc-context-bar {
+  background: color-mix(in srgb, var(--mc-tone) 7%, var(--card));
+  border: 1px solid color-mix(in srgb, var(--mc-tone) 23%, var(--card));
+  color: var(--mc-tone);
+  border-radius: 10px;
+  margin: 0 10px;
+  padding: 4px 8px 7px;
+  font-size: 12px;
+  gap: 3px 6px;
+}
+.mc-context-bar .mc-name { min-width: 95px; flex: 1; overflow-wrap: anywhere; }
+.mc-context-bar small { width: 100%; font-size: 11px; }
+.mc-context-bar .action { min-height: 32px; padding: 0 3px; font-size: 11px; margin-left: auto; background: transparent; border: 0; color: inherit; }
+.mc-scopes { display: flex; flex-wrap: wrap; gap: 4px; font-size: 10.5px; }
+.mc-scopes span { padding: 2px 6px; border-radius: 18px; background: var(--card); }
+.mc-select { padding: 20px 14px; text-align: center; }
+.mc-select h2 { font-size: 16px; color: var(--heading); }
+.mc-select p { font-size: 12px; color: var(--muted); margin-top: 24px; }
+.mc-select .action.mc-recent { display: flex; width: 100%; padding: 12px; margin: 8px 0; gap: 8px; justify-content: flex-start; }
+.mc-recent strong, .mc-history-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-right: auto; }
+.mc-block-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.mc-block-actions .action:last-child { color: var(--mc-kb); }
+.coach-standalone .mc-send-btn[data-mode=send], .mc-select > .action:first-of-type { color: var(--card); background: var(--mc-tone); border-color: var(--mc-tone); }
+.coach-standalone .mc-empty-icon, .coach-standalone .mc-sug-chip {
+  background: color-mix(in srgb, var(--mc-tone) 6%, var(--card));
+  color: var(--mc-tone);
+  border-color: color-mix(in srgb, var(--mc-tone) 22%, var(--card));
+}
+.coach-standalone .mc-suggestions { width: 100%; max-width: 460px; margin: 0 auto; }
+.coach-standalone .mc-suggestions-list { display: grid; gap: 10px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.coach-standalone .mc-suggestions-list .mc-sug-chip { min-height: 48px; white-space: normal; overflow-wrap: anywhere; padding: 8px; }
+.coach-standalone:has(.mc-chat[data-kb-open=true]) :is(.mc-mode small, .mc-scopes, .mc-context-bar small, .mc-empty-icon) { display: none; }
+.coach-standalone:has(.mc-chat[data-kb-open=true]) .mc-mode { padding-block: 5px; }
+.coach-standalone .mc-sug-chip { border-radius: 10px; }
+@media (max-width: 365px) {
+  .mc-mode { padding: 6px; font-size: 12px; }
+  .mc-mode b { margin-left: 3px; padding: 2px; }
+}
+@media (max-height: 480px) {
+  .mc-mode small, .mc-context-bar .mc-scopes, .mc-context-bar small { display: none; }
+}
+@media (max-height: 620px) {
+  .coach-standalone .mc-empty-icon { display: none; }
+  .mc-modes { padding-block: 4px; }
+  .coach-standalone .mc-empty { margin-top: 0; }
+}
 
 /* 抽屉内顶部条 */
 .mc-chat-inline-bar {
@@ -2376,11 +2413,14 @@ main.coach-shell {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.mc-history-tag.is-customer {
-  background: var(--blue-soft);
-  border-color: var(--blue-stroke);
-  color: var(--blue);
+.mc-history-sheet .mc-history-tag {
+  --kind: var(--mc-kb);
+  background: color-mix(in srgb, var(--kind) 10%, var(--card));
+  color: var(--kind);
+  border-color: transparent;
+  flex: none;
 }
+.mc-history-sheet .mc-history-tag.is-customer { --kind: var(--mc-reply); }
 .mc-history-meta small { font-size: 11px; color: var(--subtle); white-space: nowrap; flex: none; }
 .mc-sheet-foot { display: flex; justify-content: center; padding-top: 10px; }
 .mc-sheet-foot .action { min-height: 40px; min-width: 120px; }
