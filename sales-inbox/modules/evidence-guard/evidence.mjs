@@ -1,4 +1,5 @@
 import { installTacticSourceTriggers } from '../tactics/schema.mjs';
+import { installPlaybookSourceTriggers } from '../playbook/source-triggers.mjs';
 import { installSourceTriggers } from '../private-review/schema.mjs';
 import { screenshotCall } from '../../customer-media.mjs';
 import { createHash, randomUUID } from 'node:crypto';
@@ -94,6 +95,7 @@ export function ensureEvidenceSchema(db) {
     // Batch revocation may leave shared messages live. Watch both tombstones.
     installSourceTriggers(db,'evidence');
     installTacticSourceTriggers(db,'evidence');
+    installPlaybookSourceTriggers(db, 'evidence');
     if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='evidence_native_state'").get()) return;
     db.exec(`CREATE TABLE IF NOT EXISTS evidence_native_state (
       tenant_id TEXT NOT NULL, corp_id TEXT NOT NULL, source TEXT NOT NULL, native_id TEXT NOT NULL,

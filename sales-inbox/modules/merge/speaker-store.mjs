@@ -1,5 +1,6 @@
 import { autoResumeDisposition } from '../disposition/index.mjs';
 import { installTacticSourceTriggers } from '../tactics/schema.mjs';
+import { installPlaybookSourceTriggers } from '../playbook/source-triggers.mjs';
 import { installSourceTriggers } from '../private-review/schema.mjs';
 import { assessCall } from '../../markdown-calls.mjs';
 import { recordArchiveChange } from '../../followup-submissions.mjs';
@@ -18,6 +19,7 @@ export function setupSpeakerStore(db) {
     "actor TEXT NOT NULL,at TEXT NOT NULL,body TEXT NOT NULL, PRIMARY KEY(tenant,corp,customer,id,version))");
   installSourceTriggers(db,'speaker');
   installTacticSourceTriggers(db,'speaker');
+  installPlaybookSourceTriggers(db, 'speaker');
 }
 const keys = scope=>[scope.tenantId,scope.corpId,scope.customerId];
 const present = db=>db.prepare("SELECT 1 FROM sqlite_schema WHERE name='transcript_materials'").get();

@@ -1,5 +1,6 @@
 import { ensureDispositionSchema } from '../modules/disposition/schema.mjs';
 import { ensureTacticSchema } from '../modules/tactics/schema.mjs';
+import { installPlaybookSourceTriggers } from '../modules/playbook/source-triggers.mjs';
 import { ensurePrivateReviewSchema } from '../modules/private-review/schema.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { ensureFeishuCardEvents } from './feishu-card-events.mjs';
@@ -47,6 +48,7 @@ export function ensureSchema(db) {
   ensureDispositionSchema(db);
   ensurePrivateReviewSchema(db);
   ensureTacticSchema(db);
+  installPlaybookSourceTriggers(db, 'core');
   db.exec(`CREATE TABLE IF NOT EXISTS coach_knowledge_snapshot (
     id INTEGER PRIMARY KEY CHECK(id=1), scope TEXT NOT NULL, body TEXT NOT NULL CHECK(json_valid(body))
   )`);

@@ -3,6 +3,7 @@ import { existsSync, linkSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { assertActorCurrent, actorId, canReadOwner, canWriteOwner } from './platform/authorization.mjs';
 import { installTacticSourceTriggers } from './modules/tactics/schema.mjs';
+import { installPlaybookSourceTriggers } from './modules/playbook/source-triggers.mjs';
 import { installSourceTriggers } from './modules/private-review/schema.mjs';
 import { autoResumeDisposition } from './modules/disposition/index.mjs';
 import { businessOwnerAt, communicationMember } from './business-ownership.mjs';
@@ -77,6 +78,7 @@ export function createRecordings({ sourceEnv, enqueuePrivateReview, storage, fol
     `);
       installSourceTriggers(db,'audio');
       installTacticSourceTriggers(db,'audio');
+      installPlaybookSourceTriggers(db, 'audio');
     }));
   }
   init();

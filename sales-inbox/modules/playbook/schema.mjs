@@ -1,3 +1,5 @@
+import { installPlaybookSourceTriggers } from './source-triggers.mjs';
+
 // V2.2.2 §4.5. The deny list must also work before private reviews have been installed.
 const registry = `
 CREATE TABLE IF NOT EXISTS sales_playbook_meta (
@@ -703,6 +705,7 @@ export function ensurePlaybookSchema(db) {
       db.exec(registrationTriggers('sales_playbook_feishu_docs',true));
       db.exec(registrationTriggers('sales_playbook_create_intents',true));
       db.exec(registrationTriggers('sales_playbook_sync_ops',false));
+      installPlaybookSourceTriggers(db, 'all');
     }
     db.exec('RELEASE playbook_schema');
     return ready;
