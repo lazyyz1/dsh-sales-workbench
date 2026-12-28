@@ -1,4 +1,5 @@
 // Offline only. Never initialize a workbench, run a consumer or load host settings.
+import { createHash } from 'node:crypto';
 import { closeSync, existsSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import { DatabaseSync, constants as sqlite } from 'node:sqlite';
@@ -60,7 +61,7 @@ const reads = new Set([sqlite.SQLITE_READ,sqlite.SQLITE_SELECT,sqlite.SQLITE_FUN
 function authorizeRead(action,name,arg) {
   if (action===sqlite.SQLITE_PRAGMA && (name==='table_info' ||
       arg===null && ['query_only','schema_version'].includes(name))) return sqlite.SQLITE_OK;
-  if (!reads.has(action) || /^(sales_private_review|sales_tactic_|sales_case_)/i.test(name)) return sqlite.SQLITE_DENY;
+  if (!reads.has(action) || /^(sales_private_review|sales_tactic_|sales_case_|sales_playbook_)/i.test(name)) return sqlite.SQLITE_DENY;
   return sqlite.SQLITE_OK;
 }
 
@@ -83,22 +84,47 @@ export function readonlyCopyPath(dbPath, allowReadonlyCopy = false) {
   return {path,before};
 }
 
-export async function verifyBoss4aCopy({dbPath, allowReadonlyCopy = false, ...context}) {
+function checkedHash(path, fp) {
+  const hash = createHash('sha256');
+  const buffer = Buffer.allocUnsafe(1024 * 1024);
+  const fd = openSync(path,'r');
+  try {
+    let bytes;
+    while ((bytes = readSync(fd,buffer)) > 0) hash.update(buffer.subarray(0,bytes));
+  } finally { closeSync(fd); }
+  const digest = hash.digest('hex');
+  if (!equal(fp,fingerprint(path))) throw new Error('COPY_CHANGED');
+  return digest;
+}
+
+export async function withReadonlyCopy(dbPath, allowReadonlyCopy, verify) {
   const {path,before} = readonlyCopyPath(dbPath,allowReadonlyCopy);
+  const sha256Before = checkedHash(path,before);
   const db = new DatabaseSync(path,{readOnly:true});
+  let report;
   try {
     db.exec('PRAGMA query_only=ON; BEGIN');
+    report = await verify(db);
+  } finally {
+    try { db.close(); } finally {
+      const after = fingerprint(path);
+      const sha256After = checkedHash(path,after);
+      if (realpathSync(dbPath)!==path || !equal(before,after) || sha256Before!==sha256After)
+        throw new Error('COPY_CHANGED');
+    }
+  }
+  return {...report, fileUnchanged:true, fileHashUnchanged:true};
+}
+
+export async function verifyBoss4aCopy({dbPath, allowReadonlyCopy = false, ...context}) {
+  return withReadonlyCopy(dbPath,allowReadonlyCopy,async db => {
     db.setAuthorizer(authorizeRead);
     checkReadOnly(db);
     try {
       const report = await verifyBoss4aSnapshot({...context,db});
-      return {...report, readOnly:true, fileUnchanged:true};
+      return {...report, readOnly:true};
     } finally { checkReadOnly(db); }
-  } finally {
-    try { db.close(); } finally {
-      if (!equal(before,fingerprint(path))) throw new Error('COPY_CHANGED');
-    }
-  }
+  });
 }
 
 function inspectIntake(db,tenantKey,at,window,observedCheckpoint) {
@@ -376,6 +402,7 @@ export async function main(args=process.argv.slice(2)) {
     if (values.json) console.log(JSON.stringify(report));
     else {
       console.log(`4A ${report.verdict}  ${report.businessDate}  ${report.tenantKey}  ${report.asOf}`);
+      console.log('fileUnchanged',report.fileUnchanged,'fileHashUnchanged',report.fileHashUnchanged);
       console.log(`覆盖 ${report.coverage.complete?'完整':'不足'}  回执 ${report.coverage.receipts??'未知'}  暂停 ${report.coverage.paused}`);
       for (const [name,row] of Object.entries(report.modes))
         console.log(`${name}  ${row.status}  同批 ${row.total??'未知'}  可复核 ${row.actionable??'未知'}  对账 ${report.parity[name].status}`);
