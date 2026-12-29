@@ -1,3 +1,4 @@
+import { coachReplyHistory } from '../coach-screenshot-ocr.js';
 import { businessTimestamp } from '../customer-logic.js';
 import { gradeBadge } from '../customer-presentation.js';
 import { streamRevocation } from '../errors.js';
@@ -105,7 +106,7 @@ export function openCoachHistorySheet({
       content.append(st);
       return;
     }
-    const visible = items.filter(item => filter === 'all' || (item.customerId ? 'reply' : 'kb') === filter);
+    const visible = items.filter(item => filter === 'all' || (coachReplyHistory(item) ? 'reply' : 'kb') === filter);
     if (!errorText && !loading && !visible.length) {
       const hint = nextCursor ? '已加载的对话中没有此分类，可继续加载。'
         : effectiveCustomerFilter() ? '这位客户还没有历史对话。' : '暂无此类历史对话。';
@@ -121,11 +122,11 @@ export function openCoachHistorySheet({
         if (item.conversationId === activeConversationId) btn.dataset.active = 'true';
         const title = element('span', item.title || '未命名对话', 'mc-history-title');
         const meta = element('span', undefined, 'mc-history-meta');
-        const badge = element('span', item.customerId ? '聊单' : '知识库',
-          'mc-history-tag' + (item.customerId ? ' is-customer' : ''));
+        const badge = element('span', coachReplyHistory(item) ? '聊单' : '知识库',
+          'mc-history-tag' + (coachReplyHistory(item) ? ' is-customer' : ''));
         const time = element('small', openingId === item.conversationId ? '正在打开…' : coachHistoryTime(item.updatedAt));
         meta.append(badge);
-        if (item.customerId) meta.append(element('span', item.customerName || '已选客户', 'mc-history-name'));
+        if (coachReplyHistory(item)) meta.append(element('span', item.customerName || '未绑客户', 'mc-history-name'));
         meta.append(time);
         btn.append(title, meta);
         btn.addEventListener('click', () => void openConversation(item));
@@ -231,9 +232,9 @@ export function openCoachHistorySheet({
     try {
       const data = await request('/coach/conversations/' + encodeURIComponent(item.conversationId), { signal: ctrl.signal });
       if (ctrl.signal.aborted || sheetSignal.aborted) return;
-      if (data?.conversationId !== item.conversationId || (data.customerId || null) !== (item.customerId || null) ||
+      if (data?.conversationId !== item.conversationId || coachReplyHistory(data) !== coachReplyHistory(item) || (data.customerId || null) !== (item.customerId || null) ||
           lockCustomer && (data.customerId || null) !== (currentCustomerId || null)) {
-        errorText = '该对话不属于当前客户。';
+        errorText = '历史对话与所选客户或模式不一致，请重新读取。';
         return;
       }
       sheet.close();

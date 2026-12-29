@@ -1,3 +1,4 @@
+import { coachReplyHistory } from '../coach-screenshot-ocr.js';
 import { stageLabels } from '../customer-logic.js';
 import { gradeBadge } from '../customer-presentation.js';
 import { streamRevocation } from '../errors.js';
@@ -37,8 +38,6 @@ export function coachStandalonePage({
 
   let currentId = originId;
   let reply = Boolean(originId);
-  let recent = null;
-  let recentError = '';
   const atOrigin = () => insideDrawer && currentId === originId;
   let currentLabel = '';
   let detail = null;
@@ -157,8 +156,9 @@ export function coachStandalonePage({
     const targetCid = typeof conv.customerId === 'string' && conv.customerId ? conv.customerId : '';
     transitionNote = '';
     activeConversationId = conv.conversationId || '';
-    reply = Boolean(targetCid);
-    if (targetCid === currentId && chatSession && !detailGone && !planRestricted) {
+    const sameMode = reply === coachReplyHistory(conv);
+    reply = coachReplyHistory(conv);
+    if (sameMode && targetCid === currentId && chatSession && !detailGone && !planRestricted) {
       chatSession.hydrateConversation(conv);
       return;
     }
@@ -207,7 +207,8 @@ export function coachStandalonePage({
 
   function mountChatForCurrent(cs) {
     const isCustomer = Boolean(currentId && detail?.customer?.id === currentId);
-    if (reply !== isCustomer || cs.aborted) return;
+    if (cs.aborted || (currentId && (!isCustomer || currentReadOnly() || currentRestricted()))) return;
+    const unlinked = reply && !currentId;
     const embedded = atOrigin();
     const card = isCustomer ? detail.customer : null;
     const actions = detail?.access?.actions;
@@ -251,6 +252,9 @@ export function coachStandalonePage({
       currentToken,
       revokeSession,
       customerId: isCustomer ? currentId : null,
+      coachMode: reply ? 'reply' : 'knowledge',
+      canUploadTempScreenshot: unlinked,
+      recentSlot: unlinked ? recentCustomers(cs) : null,
       customerName: card ? coachPageTitle(card) : '',
       canUploadScreenshot: screenshotsAllowed,
       canUploadRecording: recordingAllowed,
@@ -258,14 +262,14 @@ export function coachStandalonePage({
       onCreatePlan: embedded ? drawer.onNextStep : isCustomer ? openPlanModal : null,
       onViewPlan: embedded ? drawer.onProfile : isCustomer ? openPlanOverview : null,
       getPlanData: () => embedded ? drawer.getContext?.() : planData,
-      onOpenPicker: isCustomer ? openPicker : null,
+      onOpenPicker: reply ? openPicker : null,
       isInsideDrawer: insideDrawer,
       isContactBlocked: () => Boolean(isCustomer && (currentRestricted() || currentReadOnly())),
       readOnly: isCustomer ? currentReadOnly() : false,
-      draftStore: coachDrafts,
+      draftStore: unlinked ? null : coachDrafts,
       draftKey: isCustomer ? currentId : '__general__',
       transitionNote,
-      enablePasteImages: screenshotsAllowed,
+      enablePasteImages: screenshotsAllowed || !currentId,
       onScreenshotSaved: receipt => {
         if (cs.aborted) return;
         if (Number.isSafeInteger(receipt?.customerVersion) && detail) {
@@ -288,7 +292,7 @@ export function coachStandalonePage({
       onConversationChange: id => { if (!cs.aborted) activeConversationId = id; },
       onRevoked: (code, message) => {
         if (cs.aborted) return;
-        if (streamRevocation(code) === 'session') hostLocked = message || '登录已失效，请重新登录。';
+        if (unlinked || streamRevocation(code) === 'session') hostLocked = message || '登录已失效，请重新登录。';
         else if (code === 'READ_ONLY' && detail) detail.readOnly = true;
         else if (code === 'CONTACT_RESTRICTED') planRestricted = true;
         draw();
@@ -317,25 +321,7 @@ export function coachStandalonePage({
       detailLoading = false;
       detailError = '';
       detailGone = false;
-      if (!reply) mountChatForCurrent(cs);
-      else {
-        recent = null;
-        recentError = '';
-        draw();
-        request('/customers?scope=mine&planBucket=all&archived=1&sort=recentTouch&limit=12', { signal: cs })
-          .then(res => {
-            if (cs.aborted) return;
-            recent = (res.items || []).filter(item => item.id && !item.readOnly && item.canEdit !== false &&
-              !item.contactRestricted && item.access?.actions?.coach !== false && !item.planRestriction).slice(0, 4);
-            draw();
-          })
-          .catch(error => {
-            if (cs.aborted) return;
-            if (streamRevocation(error.code) === 'session') return revokeSession(currentToken(), error.message);
-            recentError = '暂时无法读取最近客户，请使用搜索。';
-            draw();
-          });
-      }
+      mountChatForCurrent(cs);
       return;
     }
     detailLoading = true;
@@ -482,7 +468,7 @@ export function coachStandalonePage({
     modes.setAttribute('aria-label', 'AI 军师功能分区');
     for (const [isReply, name, badge, hint] of [
       [false, '业务知识库问答', '查业务', '查产品、报价、政策与红线 · 不绑客户'],
-      [true, '聊单回复助手', '帮聊单', '客户画像 + 知识库 + 成交案例出话术'],
+      [true, '聊单回复助手', '帮聊单', '上传聊天截图或关联客户，帮你写回复'],
     ]) {
       const btn = actionButton('', () => switchMode(isReply));
       btn.className = 'mc-mode';
@@ -495,21 +481,30 @@ export function coachStandalonePage({
     return modes;
   }
 
-  function renderSelection() {
-    const body = element('div', undefined, 'mc-stream mc-select');
-    const search = actionButton('搜索选择客户', openPicker);
-    search.prepend(iconSvg('search', 16));
-    body.append(element('h2', '先选一位客户，再帮你出回复话术'), search,
-      element('p', recentError || (!recent ? '正在读取最近客户…' : recent.length
-        ? '我的已建档客户 · 最近跟进优先' : '暂无可快捷选择的客户')));
-    for (const item of recent || []) {
-      const btn = actionButton('', () => selectCustomer(item));
-      btn.classList.add('mc-recent');
-      btn.append(element('strong', coachPageTitle(item)), gradeBadge(item.grade?.grade),
-        element('span', stageLabels[item.stage] || '阶段待核', 'stage-label'));
-      body.append(btn);
-    }
-    return body;
+  function recentCustomers(cs) {
+    const strip = element('div', undefined, 'mc-recent-strip');
+    const token = currentToken();
+    request('/customers?scope=mine&planBucket=all&archived=1&sort=recentTouch&limit=12', { signal: cs })
+      .then(res => {
+        if (cs.aborted || currentToken() !== token) return;
+        const items = (res.items || []).filter(item => item.id && !item.readOnly && item.canEdit !== false &&
+          !item.contactRestricted && item.access?.actions?.coach !== false && !item.planRestriction).slice(0, 4);
+        if (!items.length) return;
+        strip.append(element('small', '最近跟进'));
+        for (const item of items) {
+          const btn = actionButton(coachPageTitle(item), () => { if (!cs.aborted) selectCustomer(item); });
+          btn.classList.add('mc-recent');
+          strip.append(btn);
+        }
+      })
+      .catch(error => {
+        if (cs.aborted || currentToken() !== token || streamRevocation(error.code) !== 'session') return;
+        hostLocked = error.message || '登录已失效，请重新登录。';
+        customerScope.abort();
+        draw();
+        revokeSession(token, hostLocked);
+      });
+    return strip;
   }
 
   function renderContextBar() {
@@ -519,6 +514,11 @@ export function coachStandalonePage({
         actionButton('要帮具体客户写回复？切到聊单助手 →', () => switchMode(true)));
       const scopes = element('div', undefined, 'mc-scopes');
       for (const text of ['官方价目与档位', '课程与交付方案', '销售制度与红线']) scopes.append(element('span', text));
+      bar.append(scopes);
+    } else if (!currentId) {
+      bar.append(element('strong', '未绑客户 · 临时聊单分析'), actionButton('关联客户', openPicker));
+      const scopes = element('div', undefined, 'mc-scopes');
+      for (const text of ['直接传聊天截图', '官方知识库 + 实战打法', '不写入客户档案']) scopes.append(element('span', text));
       bar.append(scopes);
     } else {
       const card = detail?.customer;
@@ -571,9 +571,9 @@ export function coachStandalonePage({
     main.append(head);
     if (!hostLocked) {
       main.append(renderModes());
-      if (!reply || currentId) main.append(renderContextBar());
+      main.append(renderContextBar());
     }
-    main.append(hostLocked || blocked ? renderBlockedBody() : reply && !currentId ? renderSelection() : chatSession.root);
+    main.append(hostLocked || blocked ? renderBlockedBody() : chatSession.root);
     show(main);
   }
 

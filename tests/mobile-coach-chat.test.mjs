@@ -817,7 +817,7 @@ test('通用入口 /sales/m/coach：客户列表入口（老板隐藏）、搜�
   // 打开客户选择器 -> 选勿扰客户 -> 禁止提问，不发 /coach/*，绝不自动切回无客户
   const coachCallsBeforeDnd = reqLog.filter(p => p.startsWith('/coach/')).length;
   view.byAria('聊单回复助手').click();
-  view.button('搜索选择客户').click();
+  view.button('关联客户').click();
   await settle();
   const picker1 = body.querySelector('dialog');
   assert.ok(reqLog.some(p => p.startsWith('/customers?scope=mine&planBucket=all&archived=1&q=')));
@@ -853,7 +853,7 @@ test('通用入口 /sales/m/coach：客户列表入口（老板隐藏）、搜�
 
   // 选客户 A 发起流式提问，流未回来时立刻切到客户 B -> 客户 A 迟到回包必须丢弃
   view.byAria('聊单回复助手').click();
-  view.button('搜索选择客户').click();
+  view.button('关联客户').click();
   await settle();
   body.querySelector('dialog').all().find(n => n.tag === 'button' && /张校长/.test(n.textContent)).click();
   await settle();
@@ -950,7 +950,8 @@ test('H5 双专区选客、空画像问题分流、分类历史回跳和档案�
   assert.equal(sends.length, 0);
   view.byAria('聊单回复助手').click();
   await settle();
-  assert.equal(view.querySelector('form'), undefined);
+  assert.ok(view.querySelector('form'));
+  assert.ok(view.button('上传聊天截图'));
   view.byClass('mc-recent')[0].click();
   await settle();
   assert.match(view.textContent, /当前聊单客户：李校长/);

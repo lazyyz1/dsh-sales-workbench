@@ -15,6 +15,7 @@
   "report-reviews.js",
   "reports.js",
   "progress.js",
+  "../../mobile-client/src/coach-screenshot-ocr.js",
   "coach-visual.js",
   "../../mobile-client/src/voice/recording-logic.js",
   "v2-ai.js",

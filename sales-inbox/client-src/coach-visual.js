@@ -211,9 +211,8 @@
         !warn && onRemove && visButton('查业务', onRemove, 'txt cx-kb-link'));
     }
 
-    function CoachRecentCustomers({ onPick, onSearch, onRevoked }) {
+    function CoachRecentCustomers({ onPick, onRevoked }) {
       const [items, setItems] = useState(null);
-      const [error, setError] = useState('');
       useEffect(() => {
         const ctrl = new AbortController();
         v2Request('/customers?scope=mine&planBucket=all&archived=1&sort=recentTouch&limit=12', { signal: ctrl.signal })
@@ -225,19 +224,13 @@
           .catch(failure => {
             if (ctrl.signal.aborted) return;
             if (v2Revocation(failure.code) === 'session') onRevoked(failure.message || '会话失效，请重新登录。');
-            else setError('暂时无法读取最近客户，请使用搜索。');
           });
         return () => ctrl.abort();
       }, []);
-      return h('div', { className: 'cx-body' }, h('div', { className: 'cx-stream' },
-        h('div', { className: 'cx-stream-inner' }, h('div', { className: 'cx-empty cx-choose' },
-          h('h2', null, '先选一位客户，再帮你出回复话术'),
-          visButton('搜索选择客户', onSearch, 'primary', 'search'),
-          h('p', { role: 'status' }, error || (!items ? '正在读取最近客户…' : items.length
-            ? '我的已建档客户 · 最近跟进优先' : '暂无可快捷选择的客户')),
-          items?.length > 0 && h('div', { className: 'cx-recent' }, ...items.map(item =>
-            h('button', { type: 'button', key: item.id, onClick: () => onPick(item) },
-              h('strong', { className: 'cut' }, visTitle(item)), visGrade(item), visPill(crmStages[item.stage] || '阶段待核'))))))));
+      if (!items?.length) return null;
+      return h('div', { className: 'cx-recent' }, h('small', null, '最近跟进'),
+        ...items.map(item => h('button', { type: 'button', key: item.id, onClick: () => onPick(item) },
+          h('strong', { className: 'cut' }, visTitle(item)), visGrade(item))));
     }
 
     function coachSafeUrl(url) {
@@ -1005,7 +998,7 @@
       const [retryTick, setRetryTick] = useState(0);
       const openReqRef = useRef(null);
       const moreRef = useRef(null);
-      const visibleItems = items.filter(item => filter === 'all' || (item.customerId ? 'reply' : 'kb') === filter);
+      const visibleItems = items.filter(item => filter === 'all' || (coachReplyHistory(item) ? 'reply' : 'kb') === filter);
 
       useEffect(() => {
         if (!open) {
@@ -1078,8 +1071,8 @@
         try {
           const data = await v2Request('/coach/conversations/' + encodeURIComponent(item.conversationId), { signal: ctrl.signal });
           if (ctrl.signal.aborted) return;
-          if (data?.conversationId !== item.conversationId || (data.customerId || null) !== (item.customerId || null)) {
-            setError('历史对话与所选客户不一致，请重新读取。');
+          if (data?.conversationId !== item.conversationId || coachReplyHistory(data) !== coachReplyHistory(item) || (data.customerId || null) !== (item.customerId || null)) {
+            setError('历史对话与所选客户或模式不一致，请重新读取。');
             return;
           }
           onPick?.(data);
@@ -1134,8 +1127,8 @@
             },
             h('span', { className: 'cx-history-title cut' }, item.title || '未命名对话'),
             h('span', { className: 'cx-history-meta' },
-              h('span', { className: 'cx-history-badge', 'data-kind': item.customerId ? 'reply' : 'kb' }, item.customerId ? '聊单' : '知识库'),
-              item.customerId && h('span', { className: 'cut' }, item.customerName || '已选客户'),
+              h('span', { className: 'cx-history-badge', 'data-kind': coachReplyHistory(item) ? 'reply' : 'kb' }, coachReplyHistory(item) ? '聊单' : '知识库'),
+              coachReplyHistory(item) && h('span', { className: 'cut' }, item.customerName || '未绑客户'),
               h('small', null, openingId === item.conversationId ? '正在打开…' : when(item.updatedAt))))))),
         nextCursor && h('div', { className: 'cx-picker-foot' },
           visButton(loadingMore ? '正在加载…' : '加载更多', () => void loadMore(), 'txt', null, { disabled: loadingMore })))));
@@ -2223,7 +2216,7 @@
       [data-theme=dark] .cx-shell { --cx-kb: #88c4fa; --cx-reply: #ff9d87; }
       .cx-shell[data-mode=reply] { --cx-tone: var(--cx-reply); }
       .cx-shell .cx-topbar { flex-wrap: wrap; gap: 8px; padding: 10px 16px; }
-      .cx-modes, .cx-empty .cx-suggestions, .cx-recent {
+      .cx-modes, .cx-empty .cx-suggestions {
         display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; border: 0;
       }
       .cx-modes { flex: 1 1 505px; max-width: 700px; }
@@ -2267,16 +2260,16 @@
       .cx-shell .cx-empty .cx-sug:hover:not(:disabled), .cx-shell .cx-recent button:hover {
         border-color: var(--cx-line); background: var(--cx-tint);
       }
-      .cx-shell .cx-recent button { flex-direction: row; align-items: center; }
-      .cx-recent strong { margin-right: auto; }
-      .cx-choose { text-align: center; }
-      .cx-choose > button { justify-self: center; }
+      .cx-temp-actions, .cx-recent, .cx-ocr-progress { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+      .cx-recent, .cx-ocr-progress { color: var(--muted); font-size: 13px; }
+      .cx-shell .cx-recent button { flex-direction: row; align-items: center; padding: 4px 10px; border-radius: 18px; max-width: 190px; }
+      .cx-temp-preview { max-height: 110px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
       .cx-customer-actions { display: flex; flex-wrap: wrap; gap: 5px; min-width: 0; }
       .cx-customer-actions .cx-kb-link { color: var(--cx-kb); }
       .cx-composer .cx-customer-actions button:first-child { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 180px; }
       .cx-composer .cx-customer-actions svg { vertical-align: middle; }
       .cx-shell .cx-composer:focus-within { border-color: var(--cx-tone); box-shadow: 0 0 0 3px var(--cx-tint); }
-      .cx-shell .cx-send-btn.primary, .cx-shell .cx-choose > button { background: var(--cx-tone); color: var(--card); border-color: var(--cx-tone); }
+      .cx-shell .cx-send-btn.primary, .cx-shell .cx-temp-actions .primary { background: var(--cx-tone); color: var(--card); border-color: var(--cx-tone); }
       @container coach (max-width: 760px) {
         .cx-modes { max-width: none; flex-basis: 100%; }
         .cx-modes .cx-mode { padding: 8px; }
@@ -2286,7 +2279,7 @@
         .cx-topbar-actions { margin-left: auto; }
       }
       @container coach (max-width: 540px) {
-        .cx-empty .cx-suggestions, .cx-recent { grid-template-columns: 1fr; }
+        .cx-empty .cx-suggestions { grid-template-columns: 1fr; }
         .cx-mode strong { font-size: 13px; }
         .cx-mode b { padding-inline: 3px; margin-left: 3px; }
         .cx-shell .cx-composer-foot { flex-wrap: wrap; }

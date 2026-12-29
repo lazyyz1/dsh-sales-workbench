@@ -215,7 +215,7 @@
       const [transitionNote, setTransitionNote] = useState('');
       const [hostLocked, setHostLocked] = useState('');
       // selectedId 仅表示本次显式入口。客户列表的焦点不驱动军师会话。
-      const [choosing, setChoosing] = useState(false);
+      const [replyMode, setReplyMode] = useState(Boolean(currentId));
       const resumeRef = useRef(null);
       const detailScopeRef = useRef(null);
       const convNonceRef = useRef(0);
@@ -302,7 +302,7 @@
         const nextId = item?.id || '';
         if (!nextId || nextId === currentId) return;
         startNewChat();
-        setChoosing(false);
+        setReplyMode(true);
         const nextName = visTitle(item);
         setDetailState({ id: nextId, data: null, loading: true, error: '' });
         setCurrentId(nextId);
@@ -311,10 +311,10 @@
       }
 
       function switchMode(reply) {
-        if (hostLocked || reply === Boolean(currentId || choosing)) return;
+        if (hostLocked || reply === replyMode) return;
         startNewChat();
         setCurrentId('');
-        setChoosing(reply);
+        setReplyMode(reply);
         if (currentId) setTransitionNote('已移除客户，改为仅查知识库的新对话');
       }
 
@@ -331,7 +331,7 @@
 
       function openHistoryConversation(conv) {
         startNewChat();
-        setChoosing(false);
+        setReplyMode(coachReplyHistory(conv));
         const targetCid = typeof conv?.customerId === 'string' && conv.customerId ? conv.customerId : '';
         convNonceRef.current += 1;
         setHydratedConv({ nonce: convNonceRef.current, conv });
@@ -349,7 +349,6 @@
       const detail = detailState.id === currentId ? detailState.data : null;
       const card = detail?.customer && detail.customer.id === currentId ? detail.customer : null;
       const actions = detail?.access?.actions;
-      const reply = Boolean(currentId || choosing);
       const lost = revoked?.id === currentId ? revoked : null;
       const restricted = Boolean(card?.contactRestricted || lost?.code === 'CONTACT_RESTRICTED');
       const canEdit = Boolean(detail && card && !detail.readOnly && detail.canEdit === true &&
@@ -371,17 +370,17 @@
         setRailSeed({ id: 'rail:' + Date.now(), customerId: currentId, question: coachGapQuestion(label) });
       } : null;
 
-      return h('section', { className: 'sales-visual cx-shell', 'aria-label': 'AI 军师', ref: shellRef, 'data-mode': reply ? 'reply' : 'kb', 'data-narrow': narrow || undefined },
+      return h('section', { className: 'sales-visual cx-shell', 'aria-label': 'AI 军师', ref: shellRef, 'data-mode': replyMode ? 'reply' : 'kb', 'data-narrow': narrow || undefined },
         h('header', { className: 'cx-topbar' },
           h('div', { className: 'cx-modes', role: 'group', 'aria-label': 'AI 军师功能分区' },
             ...[[false, '业务知识库问答', '查业务', '查产品、报价、政策与红线 · 不绑客户'],
-              [true, '聊单回复助手', '帮聊单', '客户画像 + 知识库 + 成交案例出话术']].map(([isReply, name, badge, hint]) =>
+              [true, '聊单回复助手', '帮聊单', '上传聊天截图或关联客户，帮你写回复']].map(([isReply, name, badge, hint]) =>
               h('button', { key: name, type: 'button', className: 'cx-mode', 'data-kind': isReply ? 'reply' : 'kb',
-                disabled: Boolean(hostLocked), 'aria-pressed': reply === isReply, onClick: () => switchMode(isReply) },
+                disabled: Boolean(hostLocked), 'aria-pressed': replyMode === isReply, onClick: () => switchMode(isReply) },
                 visIcon(isReply ? 'message-circle' : 'file-description', 19),
                 h('span', null, h('strong', null, name), h('b', null, badge), h('small', null, hint))))),
           h('div', { className: 'cx-topbar-actions' },
-            visButton('新对话', () => { startNewChat(); setResetNonce(n => n + 1); }, 'plain', 'plus', { disabled: Boolean(hostLocked || reply && !canCoach) }),
+            visButton('新对话', () => { startNewChat(); setResetNonce(n => n + 1); }, 'plain', 'plus', { disabled: Boolean(hostLocked || (currentId && !canCoach)) }),
             visButton('历史', () => setHistoryOpen(cur => !cur), 'plain', 'history', {
               disabled: Boolean(hostLocked),
               'aria-label': '历史对话',
@@ -392,10 +391,14 @@
               'aria-controls': 'coach-profile-rail',
             }))),
 
-        !hostLocked && !reply && h('div', { className: 'cx-context' },
+        !hostLocked && !replyMode && h('div', { className: 'cx-context' },
           h('strong', null, '仅检索公司官方知识库'),
           ...['官方价目与档位', '课程与交付方案', '销售制度与红线'].map(label => h('span', { className: 'cx-scope', key: label }, label)),
           visButton('要帮具体客户写回复？切到聊单助手 →', () => switchMode(true), 'txt')),
+        !hostLocked && replyMode && !currentId && h('div', { className: 'cx-context' },
+          h('strong', null, '未绑客户 · 临时聊单分析'),
+          ...['直接传聊天截图', '官方知识库 + 实战打法', '不写入客户档案'].map(label => h('span', { className: 'cx-scope', key: label }, label)),
+          visButton('关联客户', () => setPickerOpen(true), 'plain', 'user')),
         showRail && h('div', { className: 'cx-context' },
           h('strong', { className: 'cut', title: visTitle(card) }, '当前聊单客户：' + visTitle(card)),
           visGrade(card), visPill(crmStages[card.stage] || '阶段待核'),
@@ -408,11 +411,12 @@
                 h('section', { className: 'cx-state-card', 'data-tone': 'warn', role: 'alert' },
                   h('strong', null, '暂不可使用 AI 军师'),
                   h('p', null, hostLocked)))))
-          : choosing ? h(CoachRecentCustomers, { onPick: selectCustomer, onSearch: () => setPickerOpen(true),
-              onRevoked: message => setHostLocked(message) })
           : !currentId
             ? h(CoachChatPanel, {
-              key: 'coach-session:general',
+              key: replyMode ? 'coach-session:unlinked' : 'coach-session:general',
+              coachMode: replyMode ? 'reply' : 'knowledge',
+              onOpenPicker: () => setPickerOpen(true),
+              recentSlot: replyMode ? h(CoachRecentCustomers, { onPick: selectCustomer, onRevoked: setHostLocked }) : null,
               employeeId,
               customerId: null,
               card: null,

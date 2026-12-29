@@ -1,4 +1,5 @@
 import { errorMessages, invalidatesSession } from './errors.js';
+import { coachScreenshotOcrPath } from './coach-screenshot-ocr.js';
 import { readSessionMedia } from '../../sales-inbox/customer-media.mjs';
 
 export class MobileRequestError extends Error {
@@ -18,6 +19,9 @@ export function createApi({ session, onInvalidSession, fetchImpl = fetch, timeou
       const error = new MobileRequestError(errorMessages.MOBILE_SESSION_INVALID, 'MOBILE_SESSION_INVALID', 401);
       if (!signal?.aborted) onInvalidSession?.(error);
       throw error;
+    }
+    if (path === coachScreenshotOcrPath && (signal?.aborted || token !== session.read()?.token)) {
+      throw new MobileRequestError('会话已变更，已取消截图识别。', 'PAGE_LEFT');
     }
     const headers = new Headers({ accept: 'application/json' });
     if (token) headers.set('authorization', 'Bearer ' + token);
