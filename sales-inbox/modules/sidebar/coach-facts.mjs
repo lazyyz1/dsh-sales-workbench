@@ -117,10 +117,10 @@ const attribution=new RegExp('('+subject.source+').{0,12}?(?:承诺|答应|同�
 const openAttribution=new RegExp(subject.source+'.{0,12}?(?:承诺|答应|同意|确认|约好|说好|保证)(?:了|过|会|要|可以|愿意|如下|内容如下)?(?:[：:]?(?:按.{1,8}|先|会先))?[：:]?$');
 const uncertain=new RegExp('还没|没有|并未|尚未|不曾|未核|待核|转述|是否|(?:请|先|需|需要|须|要|去|再)(?:核实|核对)|(?:核实|核对|确认|问)一下|问问|求证|查证|据说|听说|疑似|(?:并非|不是).{0,6}'+subject.source+'|(?:没|未|不)(?:承诺|答应|同意|确认|约好|说好|保证)');
 const topicBreak=/^(?:但是|但|不过|然而|而|并且|而且|且|只是|同时|另外|至于|关于)/;
-const circumstancePart=/(?:目前|当前|现在|当时|此前|之前|仍|还)?在[^,，;；。！？!?]{1,24}?(?:的情况下|的前提下|期间|之前|时|前)/;
-const circumstance=new RegExp('('+subject.source+')'+circumstancePart.source+'(?=(?:已|已经|也|仍|还是|就|便|都|均)?(?:承诺|答应|同意|确认|约好|说好|保证|还没|没有|并未|尚未|不曾|没|未|不))','g');
+const circumstanceBody=/(?<!现|正|存|所|实|内|外|潜|自)在[^,，;；。！？!?]{1,24}?(?:的情况下|的前提下|期间|之前|时|前)/;
+const circumstance=new RegExp('('+subject.source+'[^,，;；。！？!?]{0,10}?)'+circumstanceBody.source+'(?=(?:已|已经|也|仍|还是|就|便|都|均)?(?:承诺|答应|同意|确认|约好|说好|保证|还没|没有|并未|尚未|不曾|没|未|不))','g');
 const stripCircumstance=s=>s.replace(circumstance,'$1');
-const postAttribution=new RegExp('('+subject.source+')(?:'+circumstancePart.source+')?.{0,12}?(?:承诺|答应|同意|确认|约好|说好|保证)');
+const postAttribution=new RegExp('('+subject.source+')(?:[^,，;；。！？!?]{0,10}?'+circumstanceBody.source+')?.{0,12}?(?:承诺|答应|同意|确认|约好|说好|保证)');
 const stative=/(?:(?:还没|没有|并未|尚未|不曾|暂未|未经|没|未|待|有待|尚待|亟待)(?:核实|核对|核|确认|证实|查证|考证|确定|定)|不确定|不属实|转述|是否属实|存疑)/;
 const modalVerify=/(?:(?:仍|还|尚)?(?:需|需要|须|要)|请|先)(?:核实|核对|证实|查证|考证|确认|确定)|是否(?:属实|核实|核对|证实|确认|确定)/;
 const directTail=new RegExp('^[”’"》』】]?(?:(?:(?:这?一?(?:件事|事|说法|承诺|约定|消息|情况|点)|的(?:说法|承诺|约定|消息|内容)|本身)(?:真伪|真假)?(?:是否属实)?(?:目前|暂时|当前|至今)?(?:还|仍|尚|暂|仅|只|仅为|只是|系|属于|有)?(?:'+stative.source+'|'+modalVerify.source+'))|(?:(?:是否属实)?(?:目前|暂时|当前|至今)?(?:还|仍|尚|暂|仅|只|仅为|只是|系|属于|有)?'+stative.source+'))[。！？!?]*$');
