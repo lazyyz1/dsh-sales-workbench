@@ -285,6 +285,15 @@ export function createFeishuApi({ appId: configuredAppId, appSecret, fetchImpl =
     return id;
   }
 
+  async function patchCardMessage(messageId, { card, preSend, signal }) {
+    if (typeof messageId !== 'string' || !/^om_[A-Za-z0-9_-]{1,125}$/.test(messageId) ||
+        !object(card) || card.schema !== '2.0') throw invalidArguments('飞书卡片或消息标识无效。');
+    return authorized('/im/v1/messages/' + enc(messageId), {
+      method:'PATCH', preSend, signal, retryLimit:0, retryInvalidToken:false,
+      payload:{ content:JSON.stringify(card) },
+    });
+  }
+
   async function uploadMedia({ fileName, buffer, parentType = 'docx_image', parentNode, contentType = 'image/png' }) {
     if (!tokenValue(parentNode) || !fileName || !Buffer.isBuffer(buffer) || !buffer.length) {
       throw invalidArguments('飞书素材上传参数有误。');
@@ -529,7 +538,7 @@ export function createFeishuApi({ appId: configuredAppId, appSecret, fetchImpl =
     }
   }
 
-  const api = { call, accessToken, authorized, replyMessage, replyCardMessage, uploadMedia, followupPermissions, status: () => ({ token: lastTokenResult,
+  const api = { call, accessToken, authorized, replyMessage, replyCardMessage, patchCardMessage, uploadMedia, followupPermissions, status: () => ({ token: lastTokenResult,
     permissionHints: [...new Set(permissions.values())] }) };
   return Object.defineProperty(api, 'appId', { value: appId, enumerable: true });
 }

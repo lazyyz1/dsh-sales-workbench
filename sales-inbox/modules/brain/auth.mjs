@@ -5,7 +5,8 @@ import { validBotOpenId } from '../../core/feishu-bot-config.mjs';
 import { bossCohortEnabled } from '../merge/auto-filing-policy.mjs';
 import { BRAIN_CONTEXT_HEADER } from './contract.mjs';
 import { bossBrainEntryEnabled, bossBrainEnabled, bossDirectivesEntryEnabled, bossDirectivesEnabled,
-  feishuBossBrainEntryEnabled, feishuBossBrainEnabled, brainSwitchHash } from './policy.mjs';
+  feishuBossBrainEntryEnabled, feishuBossBrainEnabled, feishuBossDirectivesEnabled,
+  feishuBossDirectivesEntryEnabled, brainSwitchHash } from './policy.mjs';
 
 const missing = () => new RequestError(404, '找不到此操作', { code:'NOT_FOUND' });
 const denied = () => new RequestError(403, '没有老板业务权限', { code:'FORBIDDEN_SCOPE' });
@@ -92,16 +93,27 @@ export function readOnlyBoardActor(grant, assertCurrent) {
     scopeOf:key => permissions.includes(key) ? actor.scopeOf(key) : undefined });
 }
 
-// Only original web and read-only DM actors for this Core receive tool grants.
+// Callback credentials never receive tool grants.
 const grants = new WeakMap();
 export function isBrainGrant(actor, { accounts, sourceEnv }) {
   const grant = grants.get(actor);
   return !!grant && grant.accounts === accounts && grant.env === sourceEnv;
 }
 
-export function resolveFeishuBossDmActor({ accounts, companyIdentity, explicitBoss, sourceEnv:env,
-  appId, tenantKey, openId, businessDate, historyScope, channel = 'feishu_dm_readonly' }) {
-  if (channel !== 'feishu_dm_readonly' || !validBotOpenId(openId) ||
+export function resolveFeishuBossDmActor(input) {
+  if (input.channel !== undefined && input.channel !== 'feishu_dm_readonly') return null;
+  return resolveFeishuActor(input, 'feishu_dm');
+}
+
+export function resolveFeishuBossDirectiveActor(input) {
+  if (!feishuBossDirectivesEntryEnabled(input?.sourceEnv)) return null;
+  return resolveFeishuActor(input, 'feishu_directive');
+}
+
+function resolveFeishuActor({ accounts, companyIdentity, explicitBoss, sourceEnv:env,
+  appId, tenantKey, openId, businessDate, historyScope }, channel) {
+  const callback = channel === 'feishu_directive';
+  if (!validBotOpenId(openId) ||
       ![appId,tenantKey].every(id => typeof id === 'string' && id.trim() && id === id.trim())) return null;
 
   function resolve() {
@@ -110,6 +122,9 @@ export function resolveFeishuBossDmActor({ accounts, companyIdentity, explicitBo
     // people_feishu is per app. The login app on people may legitimately differ.
     const person = directory.resolvePerson({ feishuTenant:tenantKey, feishuAppId:appId, feishuOpenId:openId });
     const personId = person?.id;
+    const directivesDraftAllowed = feishuBossDirectivesEnabled(env,personId);
+    if ((callback && !directivesDraftAllowed) ||
+        (directivesDraftAllowed && typeof directory.feishuOpenIdFor !== 'function')) return null;
     if (!feishuBossBrainEnabled(env,personId) || person.feishu_tenant !== tenantKey || person.status !== 'active' ||
         person.sales_removed || person.roster_dismissed || person.placeholder || person.company_departure_source ||
         (directory.feishuOpenIdFor && directory.feishuOpenIdFor(personId,appId,tenantKey) !== openId)) return null;
@@ -119,10 +134,12 @@ export function resolveFeishuBossDmActor({ accounts, companyIdentity, explicitBo
     const day = businessDate();
     if (!boardActor || typeof day !== 'string' || !day) return null;
     const authVersion = createHash('sha256').update(JSON.stringify([
-      'feishu_dm', tenantKey, appId, openId, personId, grant.salesEpoch, day, accounts.officeRolesFor(person).sales,
+      channel, tenantKey, appId, openId, personId, grant.salesEpoch, day, accounts.officeRolesFor(person).sales,
       boardActor.permissions, bossCohortEnabled(env,personId), bossDirectivesEnabled(env,personId), historyScope?.(personId),
+      ...(directivesDraftAllowed ? [directivesDraftAllowed] : []),
     ])).digest('hex');
-    return { ...grant, channel:'feishu_dm', sessionKind:'feishu_dm', readOnlyChannel:true, appId, openId,
+    return { ...grant, channel, sessionKind:'feishu_dm', appId, openId,
+      ...(!callback && { directivesDraftAllowed, readOnlyChannel:!directivesDraftAllowed }),
       personName:person.name, scopeLevel:'ALL', boardActor, authVersion, businessDate:day, switchHash:brainSwitchHash(env) };
   }
   const initial = resolve();
@@ -137,7 +154,7 @@ export function resolveFeishuBossDmActor({ accounts, companyIdentity, explicitBo
     return snapshot ? checked() : Promise.resolve().then(checked);
   }
   const actor = Object.freeze({ ...initial, reverify });
-  grants.set(actor, { accounts, env });
+  if (!callback) grants.set(actor, { accounts, env });
   return actor;
 }
 

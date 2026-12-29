@@ -10,7 +10,7 @@ export function ensureFeishuCardEvents(db) {
 }
 
 export function createFeishuCardEvents(storage, logger = console) {
-  return ({ tenant, appId, eventId, actionHash, processedAt }, process) =>
+  return ({ tenant, appId, eventId, actionHash, processedAt }, process, { busyTimeoutMs } = {}) =>
     storage.transaction(() => storage.read(db => {
       const key = [tenant, appId, eventId];
       const previous = db.prepare(`SELECT action_hash, response_json FROM feishu_card_events
@@ -26,5 +26,5 @@ export function createFeishuCardEvents(storage, logger = console) {
       db.prepare('INSERT INTO feishu_card_events VALUES (?, ?, ?, ?, ?, ?)')
         .run(...key, actionHash, processedAt, JSON.stringify(result));
       return result;
-    }));
+    }), busyTimeoutMs ? { busyTimeoutMs } : undefined);
 }

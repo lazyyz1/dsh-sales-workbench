@@ -4,6 +4,7 @@ import { replyUuid } from '../../store/feishu-bot-events.mjs';
 import { definitelyRejected, validMessageId } from '../directives/notifications/feishu-card.mjs';
 import { readSnapshot } from '../mobile-api/shared.mjs';
 import { resolveFeishuBossDmActor } from './channel-auth.mjs';
+import { buildBossDraftPreviewCard } from './feishu-draft-cards.mjs';
 import { feishuBossBrainEntryEnabled } from './policy.mjs';
 import { cleanAnswer } from './output.mjs';
 
@@ -61,10 +62,12 @@ function figures({ toolId, data:d, title, status }) {
   return [title,date,lines.join(' · '),status === 'partial' && '数据覆盖不全，缺项未计为零。'].filter(Boolean).join('\n');
 }
 
-function replyCard(result, code) {
+function replyCard(result, code, draftAllowed = false) {
   const facts = result?.cards?.map(figures).filter(Boolean) ?? [];
+  const answer = cleanAnswer(result?.answer || '');
   const summary = !facts.length ? notices.get(code) ?? unavailable :
-    result.degraded ? 'AI 总结暂时不可用，以下为本轮核实的数据。' : cleanAnswer(result.answer || '');
+    result.degraded ? 'AI 总结暂时不可用，以下为本轮核实的数据。' :
+      draftAllowed && /[\p{N}零〇一二三四五六七八九十百千万亿两]/u.test(answer) ? '本轮已核实的数据如下。' : answer;
   const text = [summary,...facts].filter(Boolean).join('\n\n');
   return { schema:'2.0', config:{ enable_forward:false },
     header:{ template:'blue', title:{ tag:'plain_text', content:'老板大脑 · 只读查询' } },
@@ -73,6 +76,7 @@ function replyCard(result, code) {
 
 export function createFeishuBossDmQueue({ storage, accounts, companyIdentity, explicitBoss, sourceEnv = {},
   businessDate, historyScope, brainStore, orchestrator, feishu, readBotConfig, sandbox,
+  directiveBus = null, draftCards = null, publicOrigin = () => null,
   enabled = () => false, now = Date.now, logger = console }) {
   const write = (work, options) => storage.transaction(() => storage.read(work),options);
   const permitted = () => !storage.readOnly && feishuBossBrainEntryEnabled(sourceEnv) && enabled() === true &&
@@ -169,30 +173,54 @@ export function createFeishuBossDmQueue({ storage, accounts, companyIdentity, ex
         if ([401,403,404].includes(error.status)) return finish(job,phase,'blocked','AUTH_REVOKED');
         code = notices.has(error.code) ? error.code : 'BOSS_BRAIN_UNAVAILABLE';
       }
-      const card = replyCard(result,code);
+      const drafts = draftCards && actor.directivesDraftAllowed ? result?.draftDirectives?.slice(0,2) ?? [] : [];
+      // Roster/customer lookups are prerequisites for drafting. Keep genuine aggregate queries
+      // in a separate read-only reply so later PATCHes cannot erase their figures.
+      const aggregate = drafts.length && result.cards?.some(item =>
+        !['sales.roster.v1','sales.customers.search.v1'].includes(item.toolId) && figures(item));
+      const summary = !drafts.length ? replyCard(result,code,actor.directivesDraftAllowed) :
+        aggregate ? replyCard({ ...result, answer:'本轮已核实的数据如下。' }) : null;
       const saved = write(db => {
         actor.reverify({ snapshot:true });
         const at = now();
         return db.prepare(`UPDATE feishu_boss_dm_tasks SET status='replying',lease_until=?,
           conversation_id=?,request_id=?,question_text=NULL,card_json=?,updated_at=? WHERE status='running' AND ${leased}`)
-          .run(at+60000,result?.conversationId ?? conversationId,result?.requestId ?? null,JSON.stringify(card),
+          .run(at+60000,result?.conversationId ?? conversationId,result?.requestId ?? null,summary && JSON.stringify(summary),
             at,...leaseArgs(job,at)).changes;
       });
       if (!saved) return;
       phase = 'replying';
       const api = feishu.application();
-      function preSend() {
+      function checkCurrent(directive) {
         blocked = true;
-        if (!current(job,phase,stopped) || !api || api.appId !== job.app_id ||
+        const live = current(job,phase,stopped);
+        if (!live || !api || api.appId !== job.app_id ||
             (feishu.appId && feishu.appId() !== job.app_id) || (feishu.tenantKey && feishu.tenantKey() !== job.tenant_key))
           throw new Error('DM_BLOCKED');
+        if (directive && directiveBus) {
+          const [draft] = directiveBus.listForBoss(live,{ id:directive.id,status:'draft' }).items;
+          if (!draft || draft.version !== directive.version || draft.confirmedAt !== null) throw new Error('DRAFT_CHANGED');
+        }
         blocked = false;
       }
-      preSend();
-      const id = await api.replyCardMessage(job.message_id, { card, inGroup:false, uuid:job.reply_uuid,
-        preSend, signal:AbortSignal.timeout(30000) });
-      if (validMessageId(id)) finish(job,phase,'sent',code,id);
-      else finish(job,phase,'unknown','INVALID_RECEIPT');
+      let firstId;
+      for (const directive of summary ? [...drafts,null] : drafts) {
+        const createdAt = now();
+        const card = directive ? buildBossDraftPreviewCard(directive,{ createdAt,publicOrigin:publicOrigin() }) : summary;
+        const uuid = firstId ? replyUuid(job.tenant_key,job.app_id,job.message_id,directive?.id ?? 'boss-dm-summary')
+          : job.reply_uuid;
+        const preSend = () => checkCurrent(directive);
+        preSend();
+        const id = await api.replyCardMessage(job.message_id,{ card,inGroup:false,uuid,preSend,signal:AbortSignal.timeout(30000) });
+        if (!validMessageId(id)) return finish(job,phase,'unknown','INVALID_RECEIPT');
+        firstId ??= id;
+        if (directive) write(db => {
+          if (!db.prepare(`SELECT 1 FROM feishu_boss_dm_tasks WHERE status='replying' AND ${leased}`)
+            .get(...leaseArgs(job,now()))) throw new Error('DM_LEASE_LOST');
+          draftCards.registerDraftCard(db,{ actor,chatId:job.chat_id,openMessageId:id,directive,card,createdAt });
+        });
+      }
+      finish(job,phase,'sent',code,firstId);
     } catch (error) {
       if (phase === 'running' || blocked || error?.code === 'SANDBOX_BLOCKED')
         return finish(job,phase,'blocked','CONTEXT_INVALID');
