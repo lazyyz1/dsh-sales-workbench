@@ -179,6 +179,8 @@ test('假承诺只按归因和原话所在的分句核对，不借后句待核�
     assert.equal(unsafeAdvice(source,'客户在余款待核实时已承诺“'+quote+'”。'),true);
     assert.equal(unsafeAdvice(source,'客户在付款方式未确定时已承诺“'+quote+'”。'),true);
     assert.equal(unsafeAdvice(source,'客户在付款方式尚未确定时已承诺“'+quote+'”。'),true);
+    assert.equal(unsafeAdvice(source,'客户在付款方式尚未确定的情况下已承诺“'+quote+'”。'),true);
+    assert.equal(unsafeAdvice(source,'客户在余款待核实的情况下已承诺“'+quote+'”。'),true);
     assert.equal(unsafeAdvice(source,'客户在时间未定的情况下已承诺“'+quote+'”。'),true);
     assert.equal(unsafeAdvice(source,'客户已承诺“'+quote+'”待证实另外一笔款项。'),true);
     assert.equal(unsafeAdvice(source,'客户已承诺“'+quote+'”这一说法属实。'),true);
@@ -189,6 +191,8 @@ test('假承诺只按归因和原话所在的分句核对，不借后句待核�
     assert.equal(unsafeAdvice(source,'客户已确认上课时间，付款方面先了解“'+quote+'”的说法。'),false);
     assert.equal(unsafeAdvice(source,'客户已承诺“'+quote+'”的说法尚未核实。'),false);
     assert.equal(unsafeAdvice(source,'客户已承诺“'+quote+'”这一说法有待核实。'),false);
+    assert.equal(unsafeAdvice(source,'客户已承诺“'+quote+'”这一说法没确认。'),false);
+    assert.equal(unsafeAdvice(source,'客户已承诺“'+quote+'”这一说法没有确认。'),false);
     for (const okTail of ['未证实','目前未证实','未经核实','未经证实','未核对','目前未核对','亟待核实','暂未确认',
       '未经确认','待确认','有待确认','尚待确认','亟待确认','是否属实目前未证实','是否属实目前未核对']) {
       assert.equal(unsafeAdvice(source,'客户已承诺“'+quote+'”'+okTail+'。'),false,okTail);
