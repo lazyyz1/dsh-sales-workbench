@@ -41,9 +41,10 @@ export function createMobileAiBudget({ storage, mobileAi = {}, privateReviewDail
     });
   }
 
-  async function run(actor, call, { timeoutMs = defaultTimeoutMs, prepare, category = 'interactive', customerId } = {}) {
+  async function run(actor, call, { timeoutMs = defaultTimeoutMs, prepare, tryDirect, category = 'interactive', customerId } = {}) {
     if (!enabled) throw new RequestError(503, '手机端 AI 未启用', { code: 'AI_DISABLED' });
-    if (!prepare) reserve(actor, category, customerId);
+    const direct = category === 'interactive' && typeof tryDirect === 'function';
+    if (!prepare && !direct) reserve(actor, category, customerId);
     const controller = new AbortController();
     let timer;
     const deadline = new Promise((_, reject) => {
@@ -56,12 +57,19 @@ export function createMobileAiBudget({ storage, mobileAi = {}, privateReviewDail
     try {
       async function prepareAndCall() {
         // 异步校验截图也计入总时限，未确认批次不占用模型名额。
-        const prepared = await prepare(controller.signal);
+        const prepared = await prepare?.(controller.signal);
         controller.signal.throwIfAborted();
+        // 只允许服务端的交互式查询在同一时限内尝试免模型回答。未命中仍须先占额度。
+        if (direct) {
+          assertActorCurrent(actor);
+          const answer = await tryDirect(controller.signal, prepared);
+          controller.signal.throwIfAborted();
+          if (answer != null) return answer;
+        }
         reserve(actor, category, customerId);
         return call(controller.signal, prepared);
       }
-      const result = await Promise.race([deadline, prepare ? prepareAndCall() : call(controller.signal)]);
+      const result = await Promise.race([deadline, prepare || direct ? prepareAndCall() : call(controller.signal)]);
       assertActorCurrent(actor);
       return result;
     } catch (error) {

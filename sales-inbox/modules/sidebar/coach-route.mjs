@@ -19,6 +19,7 @@ import { projectPortrait } from '../crm-v2/portrait.mjs';
 import { crmCardView } from '../crm-v2/view.mjs';
 import { scanTextRedlines } from '../evidence-guard/redline.mjs';
 import { beginChat, previousTurns } from './coach-chat-store.mjs';
+import { tryDirectAnswer } from './coach-direct-answer.mjs';
 import { asksPrivate } from './knowledge-index.mjs';
 import { canAnswerWithoutLookup } from './coach-chat-intent.mjs';
 import { answerChat, batchesCurrent, parseChat, privateQueryNotice, reviewDraftPrices, whileActive } from './coach-chat.mjs';
@@ -303,7 +304,7 @@ function createRoute(options, generalOnly, chat = false) {
         return false;
       });
       if (turn.saved && excluded.length) throw changed();
-      const turns = turn.saved ? [] : previousTurns(valid.map(row=>reviewDraftPrices(row,index,pricing,stamps)));
+      const turns = turn.saved ? [] : previousTurns(valid.map(row=>reviewDraftPrices(row,index,pricing,stamps,now)));
       const kept = valid.slice(0,turns.length);
       const carried = turn.saved ? valid : kept;
       const inherited = new Set(carried.flatMap(row=>row.tacticStamps ?? []));
@@ -317,7 +318,7 @@ function createRoute(options, generalOnly, chat = false) {
       for (const row of kept) for (const stamp of row.materialStamps ?? []) liveStamps.add(stamp);
       const invalidated = excluded.some(id => !rows[0]?.excluded?.includes(id));
       prepared = { messages:[], ...source, turns, screenshots:screenshotTexts(batches), batchVersions:versions,
-        replay:turn.saved && reviewDraftPrices(turn.saved,index,pricing,stamps),
+        replay:turn.saved && reviewDraftPrices(turn.saved,index,pricing,stamps,now),
         materialStamps, liveStamps:[...liveStamps], excluded, invalidated,
         version:fingerprint([turn.conversationId,materialStamps,[...versions]]) };
       return prepared;
@@ -407,6 +408,13 @@ function createRoute(options, generalOnly, chat = false) {
       if (!await batchesCurrent(prepared, identity, customerId, confirmedBatch, work => whileActive(signal, work))) throw changed();
       signal.throwIfAborted();
       checkedLead();
+    }
+    async function tryDirect(deadline) {
+      const signal = AbortSignal.any([deadline, lifetime]);
+      const result = turn.saved ? prepared.replay :
+        await whileActive(signal, () => tryDirectAnswer({ input, prepared, turn, pricing, loadKnowledge, now }));
+      await checkBatches(signal);
+      return result;
     }
     async function runChat(context, signal, lead) {
       // 其他进程写入、评级拒联等没有本进程的提交回调，等待上游时也要取消。
@@ -538,14 +546,20 @@ function createRoute(options, generalOnly, chat = false) {
     async function serve() {
       let code = 'OK';
       try {
-        if (turn.saved) return await replay();
-        const result = await budget.run(identity.actor, run, { timeoutMs, prepare });
+        // 直返回执重放也受 AI 开关和身份复验保护，不重新占额或改写原回执。
+        const directReplay = chat && general && turn.saved?.answer.answerMode === 'official_direct';
+        if (turn.saved && !directReplay) return await replay();
+        const result = await budget.run(identity.actor, run, { timeoutMs, prepare, ...(chat && general && { tryDirect }) });
         lifetime.throwIfAborted();
         checkedLead();
         const tacticStamps = [...new Set([...(inheritedStamps ?? []),...(selection?.stamps ?? [])])];
         if (chat) {
           if (tacticStamps.length) result.tacticStamps = tacticStamps;
-          turn.finish(result, checkedLead);
+          if (!directReplay) turn.finish(result, checkedLead);
+          if (directReplay || result.answer.answerMode === 'official_direct') {
+            open(result.meta);
+            event('delta', { text:result.answer.text });
+          }
           event('answer', result.answer);
           event('done', {});
           return;
