@@ -164,8 +164,9 @@ test('假承诺只按归因和原话所在的分句核对，不借后句待核�
   for (const amount of ['五百元','［待核价］']) {
     const quote='周末先交'+amount+'订金';
     for (const tail of ['，余款待核实。',',具体方式是否调整待核。','、余款另行确认。','；余款待核实。',
-      '但余款待核实。','（余款待核实）。','且余款待核实。','——余款待核实。','而具体付款方式尚待核实。','付款方式待核实。']) {
-      for (const claim of ['客户已承诺'+quote,'客户已承诺，'+quote,'客户已承诺，按原计划，'+quote,
+      '但余款待核实。','（余款待核实）。','且余款待核实。','——余款待核实。','而具体付款方式尚待核实。','付款方式待核实。',
+      '余款待核实。','需要核实余款。']) {
+      for (const claim of ['客户已承诺'+quote,'客户已承诺“'+quote+'”','客户已承诺，'+quote,'客户已承诺，按原计划，'+quote,
         '余款待核，客户已承诺周末，先交'+amount+'订金']) {
         for (const draft of [false,true]) assert.equal(unsafeAdvice(source,claim+tail,draft),true,claim+tail);
       }
