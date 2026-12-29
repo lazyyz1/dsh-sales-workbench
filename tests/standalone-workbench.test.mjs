@@ -328,7 +328,7 @@ test('standalone health reports each subsystem, tracks all timers and releases t
     const state = await response.json();
     assert.deepEqual(state, {
       storage: { status: 'ready' },
-      scheduler: { running: true, timers: ['boss-brain-cleanup', 'office-offboarding', 'manual-customer-notices', 'ai-table-fill', 'ai-table-basics', 'ai-table-sync',
+      scheduler: { running: true, timers: ['boss-brain-cleanup', 'office-offboarding', 'manual-customer-notices', 'manual-table-deletions', 'ai-table-fill', 'ai-table-basics', 'ai-table-sync',
         'audio-transcription', 'chat-grading', 'notifications', 'behavior-quality', 'intake', 'recording-cleanup', 'daily-upload', 'customer-analysis', 'wecom-sync', 'redline-scan', 'screenshot-cleanup'], inFlight: 0 },
       wecomSync: { status: 'unconfigured' }, feishu: { mode: 'app', login: 'unconfigured' },
       feishuBot: { mode: 'off', aiMode: 'rules', state: 'off', lastAckAt: null, failures: 0, nextReconnectAt: null, pendingReplies: 0 },
@@ -336,7 +336,7 @@ test('standalone health reports each subsystem, tracks all timers and releases t
     });
     assert.doesNotMatch(JSON.stringify(state), /fixture-model-key|fixture-secret/);
     // The private review worker owns a separate 4s interval outside scheduler.health().
-    assert.deepEqual([...clock.timers.values()].map(row => row.interval), [3600000, 60000, 15000, 60000, 120000, 120000, 2000, 60000, 15000, 15000, 5000, 60000, 60000, 10000, 15000, 300000, 3600000, 4000]);
+    assert.deepEqual([...clock.timers.values()].map(row => row.interval), [3600000, 60000, 15000, 15000, 60000, 120000, 120000, 2000, 60000, 15000, 15000, 5000, 60000, 60000, 10000, 15000, 300000, 3600000, 4000]);
     const storage = workbenchFor(folder);
     const customer = { id: weComCustomerId('wwFixture', 'quality-smoke'), owner, name: '冒烟客户', enteredAt: new Date(due).toISOString(), events: [] };
     storage.insertCustomer(customer);
