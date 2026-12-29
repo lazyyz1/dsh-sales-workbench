@@ -104,7 +104,7 @@
           if (result.enabled !== true) return reset();
           if (!session.current || session.current.contextId !== result.contextId) {
             session.current?.controller.abort();
-            session.current = { contextId:result.contextId, controller:new AbortController(), revision:0 };
+            session.current = { contextId:result.contextId, controller:new AbortController(), revision:0, batchLocks:new Map() };
             setChat(emptyChat());
           }
           setMeta(result);
@@ -271,17 +271,12 @@
             if (turnController.signal.aborted && activeRun.current.token !== runToken) return;
             throw error;
           } finally {
-            if (activeRun.current.token === runToken) {
-              if (activeRun.current.timer) clearTimeout(activeRun.current.timer);
-              activeRun.current.timer = null;
-              activeRun.current.controller = null;
-              activeRun.current.clientRequestId = '';
-              setProgress(null);
-            }
+            if (activeRun.current.token === runToken) stopActiveTurn(true);
           }
         }, message);
       }
       return { meta, chat, progress, voice, reset, suspend, probe, start, open, remove, send, cancelSend,
+        batchLocks:current?.batchLocks,
         attachDraftSync(syncDrafts) {
           if (!live()) return;
           current.syncDrafts = syncDrafts;

@@ -4,6 +4,7 @@ import { generateKeyPairSync } from 'node:crypto';
 import { createBossBoardPluginService } from '../boss-board/index.js';
 import { createHttpDepartmentProvider } from '../boss-board/http-provider.mjs';
 import { resolveDrilldown } from '../boss-board/drilldowns.mjs';
+import { resolveSalesDrilldown } from '../sales-inbox/modules/shared/drilldowns.mjs';
 import { validateDepartmentSnapshot, verifyDepartmentSnapshotRequest } from '../boss-board/contract.mjs';
 import { buildBossBoardClient } from '../scripts/build-boss-board-client.mjs';
 import fs, { readFileSync } from 'node:fs';
@@ -295,6 +296,26 @@ test('drilldown resolver rejects open redirects, path traversal, retired targets
   assert.equal(resolveDrilldown({ target: 'sales.device' }, 'sales'), null);
   assert.equal(resolveDrilldown({ target: 'unknown.target', ref: '1' }, 'sales'), null);
   assert.equal(resolveDrilldown({ target: 'sales.customer', ref: 'WECOM-123' }, 'sales').webHref, '/sales/team?customer=WECOM-123');
+});
+
+test('销售下钻仅接受本部门目标，看板仍兼容人事与工作详报的部门别名', () => {
+  for (const name of ['workbench','customer','quality','daily','team']) {
+    const input = { target:'sales.' + name, ref:'客户 & 1' };
+    const link = resolveSalesDrilldown(input, 'sales');
+    assert.ok(link.webHref.startsWith('/sales/team'));
+    assert.deepEqual(link, resolveDrilldown(input));
+    assert.equal(resolveSalesDrilldown(input, 'hr'), null);
+  }
+  assert.equal(resolveSalesDrilldown({ target:'sales.quality' }).harnessHash, '#sales-settings');
+  for (const ref of ['../file', '\\host', '//host', 'id\nx', 'id\0x', 'id\x7fx']) {
+    assert.equal(resolveSalesDrilldown({ target:'sales.customer', ref }), null);
+  }
+  for (const [target, department] of [['hr.attendance','hr'], ['work-pulse.report','am'], ['work-pulse.report','production']]) {
+    const input = { target, ref:'R-1' };
+    assert.ok(resolveDrilldown(input, department));
+    assert.equal(resolveSalesDrilldown(input), null);
+    assert.equal(resolveSalesDrilldown(input, department), null);
+  }
 });
 
 test('v1.1 snapshot schema validates sections and rejects extra properties', () => {

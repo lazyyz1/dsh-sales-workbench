@@ -2738,6 +2738,11 @@ const bundle = {
       completed:'已完成', cancelled:'已取消' };
     const directiveRoot = '/api/boss-board/v1/directives';
     const DIRECTIVE_BATCH_MAX = 5;
+    const batchRetryHint = '有拟稿结果尚未核对，请先点击「原键安全重试」，避免重复生成草稿。';
+    function batchSignature(key, payload) {
+      return JSON.stringify([key, payload.assigneePersonId, payload.contextKind, payload.contextId,
+        payload.actionType, payload.title.trim(), payload.instruction.trim(), payload.dueAt]);
+    }
     const DIRECTIVE_TEMPLATES = [
       { id:'yesterday-unuploaded', label:'核实昨日未上传', actionType:'internal_check',
         title:'核实昨日新客实际跟进并补传材料',
@@ -2891,7 +2896,9 @@ const bundle = {
       const selectedTargets = activeSelected.map(key => targetMap.get(key));
       const dndBlocked = form.actionType === 'customer_followup' && selectedTargets.some(t => t.fullDnd);
       const missingAssignee = selectedTargets.some(t => !t.assigneePersonId);
-      const valid = !busy && activeSelected.length > 0 && activeSelected.length <= DIRECTIVE_BATCH_MAX &&
+      const overlapsUnknown = selectedTargets.some(target => batchEntries.some(entry =>
+        entry.state === 'unknown' && entry.signature === batchSignature(target.key, buildPayload(target))));
+      const valid = !busy && !overlapsUnknown && activeSelected.length > 0 && activeSelected.length <= DIRECTIVE_BATCH_MAX &&
         form.title.trim() && form.instruction.trim() && !dndBlocked && !missingAssignee;
 
       function applyTemplate(tpl) {
@@ -2984,11 +2991,12 @@ const bundle = {
           })),
         dndBlocked && h('div', { role:'alert', className:'bb-directive-alert' },
           '已选目标含全面勿扰客户，禁止「客户跟进」，请切换为「仅限内部核查」或取消勾选勿扰客户。'),
+        overlapsUnknown && h('div', { role:'alert', className:'bb-directive-alert' }, batchRetryHint),
         missingAssignee && h('div', { role:'alert', className:'bb-directive-alert' }, '请为所选客户确认负责销售后再拟稿。'),
         h('div', { className:'bb-brain-row' },
           h('button', { type:'submit', disabled:!valid, className:'bb-btn bb-brain-new' },
             '受控生成 ' + activeSelected.length + ' 条草稿'),
-          batchEntries.length > 0 && directiveButton('清空进度', onClearBatch, busy)),
+          batchEntries.length > 0 && directiveButton('清空进度', onClearBatch, busy || unkCount > 0)),
         batchEntries.length > 0 && h('div', { className:'bb-batch-progress', role:'status' },
           h('div', { className:'bb-brain-row' },
             h('strong', null, '批量拟稿进度'),
@@ -3004,16 +3012,17 @@ const bundle = {
               instruction:form.instruction.trim() || entry.payload.instruction,
               dueAt:form.due ? Date.parse(form.due) : entry.payload.dueAt,
             };
-            return h('div', { key:entry.key, className:'bb-batch-item', 'data-state':entry.state },
+            return h('div', { key:entry.idempotencyKey, className:'bb-batch-item', 'data-state':entry.state },
               h('div', null,
                 h('div', { className:'bb-brain-row' },
                   h('strong', null, entry.label),
                   h('span', { className:'bb-pill', 'data-tone':tone }, label)),
+                entry.state === 'unknown' && h('div', null, entry.payload.title),
                 entry.message && h('div', null, entry.message),
                 h('div', { className:'bb-batch-idem' }, '幂等键 ' + entry.idempotencyKey.slice(0, 14))),
               canRetry && directiveButton(
                 entry.state === 'unknown' ? '原键安全重试' : '单条重试',
-                () => onRetryEntry(entry.key, retryPayload),
+                () => onRetryEntry(entry.idempotencyKey, retryPayload),
                 busy,
                 entry.state === 'unknown'));
           })));
@@ -3078,8 +3087,15 @@ const bundle = {
         batchRef.current = next;
         setBatchEntries(next);
       }
-      function updateBatchEntry(key, patch) {
-        const next = batchRef.current.map(entry => entry.key === key ? { ...entry, ...patch } : entry);
+      function clearBatch() {
+        const active = scope.current;
+        if (!active || active.busy) return;
+        if (active.locks.size) return setError(batchRetryHint);
+        setError('');
+        setBatch([]);
+      }
+      function updateBatchEntry(entry, patch) {
+        const next = batchRef.current.map(row => row.idempotencyKey === entry.idempotencyKey ? { ...row, ...patch } : row);
         setBatch(next);
       }
       function syncDrafts(drafts) {
@@ -3116,6 +3132,8 @@ const bundle = {
         try {
           let body;
           if (fields) {
+            if (path === '/draft' && active.locks.has(batchSignature('sales:' + fields.assigneePersonId, fields)))
+              return setError(batchRetryHint);
             const signature = JSON.stringify([method,path,fields]);
             body = { ...fields, idempotencyKey:keyForOperation(opKey, signature) };
           }
@@ -3134,7 +3152,8 @@ const bundle = {
           if ([401,403,404].includes(err.status)) {
             setItems([]);
             opKeys.current.clear();
-            setBatch([]);
+            // 交办入口的 404 不代表登录会话已切换，不能丢掉其他待核原键。
+            setBatch([...active.locks.values()]);
           }
           setError(err.status && /[\u4e00-\u9fff]/.test(err.message) ? err.message : '无法确认操作结果，请刷新交办列表。');
         } finally {
@@ -3143,7 +3162,9 @@ const bundle = {
       }
 
       async function executeBatchEntry(active, entry) {
-        updateBatchEntry(entry.key, { state:'running', message:'正在生成待确认草稿…', errorCode:null });
+        // 发出时即保留原请求，切走标签页再回来也只能按原键核对。
+        active.locks.set(entry.signature, { ...entry, state:'unknown', message:batchRetryHint });
+        updateBatchEntry(entry, { state:'running', message:'正在生成待确认草稿…', errorCode:null });
         try {
           const data = await brain.requestDirective('/draft', 'POST', {
             ...entry.payload,
@@ -3153,7 +3174,8 @@ const bundle = {
           const item = data.directive;
           setItems(old => [item, ...old.filter(d => d.id !== item.id)]);
           setFilter('全部');
-          updateBatchEntry(entry.key, { state:'ok', directiveId:item.id, errorCode:null,
+          active.locks.delete(entry.signature);
+          updateBatchEntry(entry, { state:'ok', directiveId:item.id, errorCode:null,
             message:'草稿已生成，请在下方确认卡核对后下发。' });
           return 'ok';
         } catch (err) {
@@ -3166,22 +3188,24 @@ const bundle = {
             opKeys.current.clear();
             const authMsg = msg || '登录或权限已失效，批量拟稿已中止。';
             setError(authMsg);
-            updateBatchEntry(entry.key, { state:'stopped', errorCode:code, message:authMsg });
+            if (entry.state !== 'unknown') active.locks.delete(entry.signature);
+            updateBatchEntry(entry, { state:entry.state === 'unknown' ? 'unknown' : 'stopped', errorCode:code, message:authMsg });
             return 'auth_stop';
           }
+          if (status >= 400 && status < 500) active.locks.delete(entry.signature);
           if (status === 429) {
             const limitMsg = msg || '触发服务端拟稿限流或待确认草稿上限，已暂停剩余项。';
             setError(limitMsg);
-            updateBatchEntry(entry.key, { state:'failed', errorCode:code, message:limitMsg });
+            updateBatchEntry(entry, { state:'failed', errorCode:code, message:limitMsg });
             return 'rate_stop';
           }
           if (status >= 400 && status < 500) {
-            updateBatchEntry(entry.key, { state:'failed', errorCode:code,
+            updateBatchEntry(entry, { state:'failed', errorCode:code,
               message:msg || '该客户当前业务校验未通过，不影响其余项。' });
             return 'failed';
           }
           // Network or 5xx error: outcome is unknown. Lock the original idempotencyKey & payload.
-          updateBatchEntry(entry.key, { state:'unknown', errorCode:code,
+          updateBatchEntry(entry, { state:'unknown', errorCode:code,
             message:'网络或服务超时结果不明，已锁定原幂等键，请点击「原键安全重试」避免重复建草稿。' });
           return 'unknown';
         }
@@ -3193,20 +3217,15 @@ const bundle = {
         active.busy = true;
         setBusy(true);
         setError('');
-        const entries = plan.slice(0, DIRECTIVE_BATCH_MAX).map(item => ({
-          key:item.key,
-          label:item.label,
-          assigneeName:item.assigneeName,
-          fullDnd:item.fullDnd === true,
-          payload:item.payload,
-          signature:JSON.stringify(item.payload),
-          idempotencyKey:crypto.randomUUID(),
-          state:'pending',
-          directiveId:null,
-          errorCode:null,
-          message:'等待逐条生成草稿…',
-        }));
-        setBatch(entries);
+        const entries = plan.map(item => {
+          const signature = batchSignature(item.key, item.payload);
+          const locked = active.locks.get(signature);
+          if (locked) return locked;
+          return { ...item, signature, idempotencyKey:crypto.randomUUID(), state:'pending',
+            directiveId:null, errorCode:null, message:'等待逐条生成草稿…' };
+        });
+        // 新批次不得覆盖尚未核对的其他目标或同一目标的其他内容。
+        setBatch([...active.locks.values()].filter(row => !entries.includes(row)).concat(entries));
         try {
           for (let i = 0; i < entries.length; i++) {
             if (scope.current !== active) break;
@@ -3226,10 +3245,10 @@ const bundle = {
         }
       }
 
-      async function retryBatchEntry(entryKey, nextPayload) {
+      async function retryBatchEntry(idempotencyKey, nextPayload) {
         const active = scope.current;
         if (!active || active.busy) return;
-        const current = batchRef.current.find(e => e.key === entryKey);
+        const current = batchRef.current.find(e => e.idempotencyKey === idempotencyKey);
         if (!current || !['unknown','failed','stopped'].includes(current.state)) return;
         active.busy = true;
         setBusy(true);
@@ -3238,10 +3257,11 @@ const bundle = {
           // Unknown outcome MUST reuse the exact original payload & idempotencyKey.
           let target = current;
           if (current.state !== 'unknown' && nextPayload) {
-            const nextSig = JSON.stringify(nextPayload);
+            const nextSig = batchSignature(current.key, nextPayload);
+            if (active.locks.has(nextSig)) return setError(batchRetryHint);
             if (nextSig !== current.signature) {
               target = { ...current, payload:nextPayload, signature:nextSig, idempotencyKey:crypto.randomUUID() };
-              updateBatchEntry(entryKey, { payload:target.payload, signature:target.signature,
+              updateBatchEntry(current, { payload:target.payload, signature:target.signature,
                 idempotencyKey:target.idempotencyKey });
             }
           }
@@ -3253,7 +3273,9 @@ const bundle = {
 
       useEffect(() => {
         if (!enabled) return;
-        scope.current = {};
+        const locks = brain.batchLocks ?? new Map();
+        scope.current = { locks };
+        setBatch([...locks.values()]);
         const detach = brain.attachDraftSync?.(syncDrafts);
         run();
         return () => { detach?.(); scope.current = null; opKeys.current.clear(); batchRef.current = []; setBatchEntries([]); setComposeMode(''); };
@@ -3301,7 +3323,7 @@ const bundle = {
             }),
             composeMode === 'batch' && h(DirectiveBatchComposer, {
               assignees:brain.meta.assignees || [], customers:batchCustomers, busy,
-              batchEntries, onRunBatch:runBatch, onRetryEntry:retryBatchEntry, onClearBatch:() => setBatch([]),
+              batchEntries, onRunBatch:runBatch, onRetryEntry:retryBatchEntry, onClearBatch:clearBatch,
             }),
             !visible.length && h('small', null, busy ? '正在读取…' : '暂无交办'),
             ...visible.map(card)))
@@ -3579,7 +3601,7 @@ const bundle = {
           if (result.enabled !== true) return reset();
           if (!session.current || session.current.contextId !== result.contextId) {
             session.current?.controller.abort();
-            session.current = { contextId:result.contextId, controller:new AbortController(), revision:0 };
+            session.current = { contextId:result.contextId, controller:new AbortController(), revision:0, batchLocks:new Map() };
             setChat(emptyChat());
           }
           setMeta(result);
@@ -3746,17 +3768,12 @@ const bundle = {
             if (turnController.signal.aborted && activeRun.current.token !== runToken) return;
             throw error;
           } finally {
-            if (activeRun.current.token === runToken) {
-              if (activeRun.current.timer) clearTimeout(activeRun.current.timer);
-              activeRun.current.timer = null;
-              activeRun.current.controller = null;
-              activeRun.current.clientRequestId = '';
-              setProgress(null);
-            }
+            if (activeRun.current.token === runToken) stopActiveTurn(true);
           }
         }, message);
       }
       return { meta, chat, progress, voice, reset, suspend, probe, start, open, remove, send, cancelSend,
+        batchLocks:current?.batchLocks,
         attachDraftSync(syncDrafts) {
           if (!live()) return;
           current.syncDrafts = syncDrafts;

@@ -1,4 +1,4 @@
-import { resolveDrilldown } from '../../../../boss-board/drilldowns.mjs';
+import { resolveSalesDrilldown } from '../../shared/drilldowns.mjs';
 import { dateInTimezone } from '../../../business-clock.mjs';
 import { RequestError } from '../../../core/request-error.mjs';
 import { followupPool } from '../../../followup-pool.mjs';
@@ -11,7 +11,7 @@ import { contactRestrictions } from '../../shared/contact-restrictions.mjs';
 
 const contextError = () => new RequestError(409, '客户或购买事项已变化，请核对主责和跟进范围', { code:'DIRECTIVE_CONTEXT_INVALID' });
 const channelError = () => new RequestError(409, '该交办不符合客户联系限制', { code:'DIRECTIVE_CHANNEL_BLOCKED' });
-const drilldown = ref => resolveDrilldown({ target:'sales.customer', ref }, 'sales');
+const drilldown = ref => resolveSalesDrilldown({ target:'sales.customer', ref }, 'sales');
 
 export function buildActionLinks({ id, actionType, contextId, status }) {
   const key = encodeURIComponent(id);

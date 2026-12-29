@@ -251,3 +251,35 @@ test('F3 · 进度轮询遇到 401/403 立即停止并触发失权重置', async
     await app.flush();
   }
 });
+
+for (const status of [200, 404, 401, 403]) {
+  test('F3 · 问答完成后丢弃在途进度 ' + (status === 200 ? 'running' : status), async t => {
+    const chat = Promise.withResolvers();
+    const poll = Promise.withResolvers();
+    let pollId, signal;
+    const app = await mountApp(t, {
+      chat: () => chat.promise,
+      progress: (id, opts) => { pollId = id; signal = opts.signal; return poll.promise; },
+    });
+    await app.click('AI 公司大脑');
+    await app.click('既有历史会话');
+    await app.click('查汇总');
+    await app.fireTimers();
+    assert.ok(pollId && !signal.aborted);
+    chat.resolve(Response.json(okReply('old', '已完成的新结论')));
+    await app.flush();
+    assert.equal(signal.aborted, true);
+    poll.resolve(Response.json(status === 200
+      ? { schemaVersion:1, clientRequestId:pollId, state:'running', stage:'planning', steps:[] }
+      : { code:({ 401:'LOGIN_REQUIRED', 403:'FORBIDDEN_SCOPE', 404:'NOT_FOUND' })[status] }, { status }));
+    await app.flush();
+    assert.equal([...app.timers.values()].some(timer => timer.ms === 700), false);
+    await app.fireTimers();
+    assert.equal(app.calls.filter(call => call.path.includes('/progress/')).length, 1);
+    assert.equal(app.find(n => n.props?.className === 'bb-brain-progress'), undefined);
+    assert.equal(app.chat().id, 'old');
+    assert.equal(app.chat().turns.length, 4);
+    assert.match(app.visible(), /已完成的新结论/);
+    assert.equal(app.sessionExpired(), 0);
+  });
+}

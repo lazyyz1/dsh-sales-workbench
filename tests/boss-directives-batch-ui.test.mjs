@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 
-function batchFixture(fetch) {
+function batchFixture(fetch, uuid = crypto.randomUUID.bind(crypto)) {
   const code = readFileSync(new URL('../boss-board/client.js', import.meta.url), 'utf8');
   assert.doesNotMatch(code, /dangerouslySetInnerHTML|innerHTML|insertAdjacentHTML/);
   const window = new EventTarget();
@@ -11,7 +11,7 @@ function batchFixture(fetch) {
   window[Symbol.for('dsh-boss-board.standalone-view')] = fn => { factory = fn; };
   runInNewContext(code.replace('return { BossBoardApp, viewRegistry };',
     'return { BossBoardApp, BrainView, useBossBrain, DirectiveCard, DirectiveComposer, DirectiveBatchComposer };'),
-    { window, document:new EventTarget(), fetch, AbortController, AbortSignal, crypto, URL, setTimeout, clearTimeout });
+    { window, document:new EventTarget(), fetch, AbortController, AbortSignal, crypto:{ randomUUID:uuid }, URL, setTimeout, clearTimeout });
   const api = factory(() => ({
     Component:class {}, Fragment:'fragment', useMemo:fn => fn(),
     createElement:(tag, props, ...children) => ({ tag, props:props || {}, children:children.flat(Infinity) }),
@@ -262,4 +262,75 @@ test('F1 · 老板端错误码契约完整覆盖新增 429 码与既有老板大
     const match = shell.match(new RegExp(`\\b${code}:\\s*'([^']+)'`));
     assert.ok(match && /[\u4e00-\u9fff]/.test(match[1]), `Missing Chinese boss hint for ${code}`);
   }
+});
+
+test('F1 · 待核项不能清空或换键，切换标签、重提及其他批次保留原键，核对成功或明确拒绝后解锁', async () => {
+  let minted = 0;
+  const component = batchFixture(undefined, () => 'batch-key-' + ++minted);
+  const calls = [];
+  let result = 'unknown';
+  const brain = {
+    chat:{ list:[], turns:[], draft:'' }, batchLocks:new Map(),
+    meta:{ directivesEnabled:true, contextId:'lock', assignees:[{ personId:'P-1', name:'销售甲' }] },
+    async requestDirective(path, method, body) {
+      if (!body && result === 'missing') throw Object.assign(new Error('入口暂不可用'), { status:404 });
+      if (!body) return { items:[] };
+      assert.equal(path, '/draft');
+      calls.push(body);
+      if (result === 'unknown') throw new TypeError('network');
+      if (result === 'failed') throw Object.assign(new Error('业务阻断'), { status:409 });
+      return { directive:makeDirective(calls.length, body) };
+    },
+  };
+  let view, composer;
+  const draw = () => view({ brain, board:{} });
+  const props = () => find(draw(), n => n.tag.name === 'DirectiveBatchComposer').props;
+  const form = () => composer(props());
+  const submit = async () => { form().props.onSubmit({ preventDefault() {} }); await flush(); };
+  async function openTab() {
+    view = component('BrainView');
+    composer = component('DirectiveBatchComposer');
+    draw();
+    await flush();
+    button(draw(), '批量拟稿').props.onClick();
+    find(form(), n => n.tag === 'input' && n.props.type === 'checkbox').props.onChange({ target:{ checked:true } });
+  }
+  await openTab();
+  await submit();
+  assert.equal(button(form(), '清空进度').props.disabled, true);
+  props().onClearBatch();
+  assert.match(text(draw()), /原键安全重试/);
+  assert.equal(props().batchEntries[0].state, 'unknown');
+  result = 'missing';
+  await button(draw(), '刷新').props.onClick();
+  assert.equal(props().batchEntries[0].state, 'unknown');
+  result = 'unknown';
+  await openTab();
+  const original = props().batchEntries[0];
+  assert.match(text(form()), /原键安全重试/);
+  assert.equal(find(form(), n => n.tag === 'button' && n.props.type === 'submit').props.disabled, true);
+  await submit();
+  assert.equal(calls.length, 1);
+  const payload = { ...original.payload, title:'  ' + original.payload.title + '  ' };
+  await props().onRunBatch([{ key:original.key, payload }]);
+  assert.equal(minted, 1);
+  assert.deepEqual(calls[1], calls[0]);
+  result = 'ok';
+  await props().onRunBatch([{ key:original.key, payload:{ ...payload, title:'其他内容' } }]);
+  assert.equal(minted, 2);
+  assert.equal(button(form(), '清空进度').props.disabled, true);
+  await button(form(), '原键安全重试').props.onClick();
+  assert.deepEqual(calls[3], calls[0]);
+  assert.equal(button(form(), '清空进度').props.disabled, false);
+  props().onClearBatch();
+  assert.equal(props().batchEntries.length, 0);
+  result = 'unknown';
+  await submit();
+  assert.equal(minted, 3);
+  result = 'failed';
+  await button(form(), '原键安全重试').props.onClick();
+  assert.equal(calls[5].idempotencyKey, calls[4].idempotencyKey);
+  assert.equal(props().batchEntries[0].state, 'failed');
+  props().onClearBatch();
+  assert.equal(props().batchEntries.length, 0);
 });

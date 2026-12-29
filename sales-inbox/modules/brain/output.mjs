@@ -1,4 +1,4 @@
-import { resolveDrilldown } from '../../../boss-board/drilldowns.mjs';
+import { resolveSalesDrilldown } from '../shared/drilldowns.mjs';
 import { statusSummary } from '../directives/tools/directives-status.mjs';
 
 // Keep basic formatting only. Never interpret model text as a structured reference.
@@ -56,7 +56,7 @@ function summary(toolId, data) {
 export function verifiedOutput(results, answer, degraded, draftDirectives = []) {
   const toolTraces = [], cards = [], links = new Map();
   function add(target, label, ref) {
-    const link = resolveDrilldown({ target, ref }, 'sales');
+    const link = resolveSalesDrilldown({ target, ref }, 'sales');
     if (link) links.set(link.webHref, { ...link, label });
   }
   for (const { toolId, department, title, status, asOf, metricVersion, coverage, data, caveats } of results) {

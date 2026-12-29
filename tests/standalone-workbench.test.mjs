@@ -296,16 +296,52 @@ test('approved resident intake survives portrait acceptance while unrelated jobs
       residentWeComIntake: approval,
     });
     service = await startWorkbenchServer({ dataDir: folder, clock, fetch: isolatedFetch, config: { port: 0, syncDaemon: false, env: { DSH_SALES_CONFIG_KEY: fixtureConfigKey } } });
-    assert.deepEqual(service.health().scheduler.timers, ['boss-brain-cleanup', 'wecom-new-friend', 'intake']);
+    assert.deepEqual(service.health().scheduler.timers, ['wecom-new-friend', 'intake']);
+    assert.equal(clock.timers.size, 2);
     assert.equal(service.health().feishu.readOnly, true);
     await service.stop();
 
     settings.setMany({ residentWeComIntake: { ...approval, enabled: false } });
     service = await startWorkbenchServer({ dataDir: folder, clock, fetch: isolatedFetch, config: { port: 0, syncDaemon: false, env: { DSH_SALES_CONFIG_KEY: fixtureConfigKey } } });
-    assert.deepEqual(service.health().scheduler.timers, ['boss-brain-cleanup']);
+    assert.deepEqual(service.health().scheduler.timers, []);
+    assert.equal(clock.timers.size, 0);
   } finally {
     await service?.stop();
     rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test('画像验收和存储只读时，即使配置老板飞书、简报和提醒也不启动后台写任务', async () => {
+  for (const marker of ['portrait-acceptance.local', '.upgrade-3083.lock']) {
+    const folder = tempRoot();
+    const clock = clockFixture();
+    let core;
+    try {
+      initializeWorkbench(folder).close();
+      writeFileSync(join(folder, marker), '');
+      const env = { DSH_SALES_CONFIG_KEY:fixtureConfigKey, DSH_BOSS_DIRECTIVES_OVERDUE_REMINDER:'1',
+        DSH_FEISHU_BOSS_DIRECTIVES:'1' };
+      for (const key of ['DSH_BOSS_DIRECTIVES','DSH_BOSS_DAILY_BRIEF_PUSH','DSH_FEISHU_BOSS_BRAIN']) {
+        env[key] = '1';
+        env[key + '_EMPLOYEES'] = 'P-boss';
+      }
+      core = createWorkbenchCore({ dataDir:folder, clock, fetch:isolatedFetch, config:{
+        syncDaemon:false, env, workerHome:folder, prepareHost:false,
+        alertDeliveryServices:[{ retryPendingAlerts:assert.fail }],
+        intakeMaster:{ fetchEvents:assert.fail },
+        createWorkJournal:() => ({ tasks:[['journal-test', 1000, assert.fail]], health:() => ({}) }),
+      } });
+      await core.start();
+      assert.equal(core.health().storage.status, marker === '.upgrade-3083.lock' ? 'read-only' : 'ready');
+      assert.deepEqual(core.health().scheduler.timers, []);
+      assert.equal(clock.timers.size, 0);
+      assert.equal(core.tickFeishuBossDraftCards, null);
+      assert.equal(core.tickFeishuBossDm, null);
+      assert.equal(core.tickBossDailyBrief, null);
+    } finally {
+      await core?.stop();
+      rmSync(folder, { recursive:true, force:true });
+    }
   }
 });
 

@@ -1,6 +1,8 @@
-# 老板大脑与指令接口（M2-4 已部署并对指定名单启用）
+# 老板大脑与指令接口（V1.1 已部署）
 
 据[线上现状](CURRENT-STATUS.md)，`9a15d54` 已为同一名单内的 4 位显式老板启用 4B 四项只读工具、4C AI 公司大脑和 4D 交办发起功能。三者代码默认关闭，4B 团队范围（`TEAM`）线上仍关闭。销售接收与办理交办按[销售侧契约](sales-v2-mobile-api.md#上级交办)独立验权。
+
+2026-12-29 主工作台已部署 `f0e4590`。语音输入、四阶段进度、受控批量拟稿及限频保护已上线。新增的四项飞书开关 `DSH_BOSS_DAILY_BRIEF_PUSH`、`DSH_BOSS_DAILY_BRIEF_AI`、`DSH_FEISHU_BOSS_BRAIN` 和 `DSH_FEISHU_BOSS_DIRECTIVES` 默认关闭，本次部署未开启。
 
 沿用[公司登录](office-feishu-identity.md)与[销售看板权限](sales-v4-accounts.md)。本契约独立于移动端 `API_CONTRACTS`。旧看板的 `board` 和 `departments` 维持只读。4C 由 Core 保存本人对话，按需调用模型和进程内工具。完整看板的电脑及手机浏览器可按授权显示「AI 公司大脑」和「我下发的交办」。老板可手工或通过问答起草，在确认卡编辑、下发、撤回，在问答中追查进度和回执。只有人工确认下发才会对销售可见并进入飞书个人卡投递流程。
 
@@ -11,7 +13,7 @@
 - 浏览器仅凭唯一有效的 `sales_workbench` 登录，不接受 Authorization。POST、PATCH、DELETE 必须携带与固定 HTTPS 入口一致的原始 Origin，拒绝跨站请求。JSON 正文上限 16 KiB，DELETE 可以无正文。所有响应均为 `Cache-Control: private, no-store` 和 `X-Content-Type-Options: nosniff`。
 - Core 逐次核验当前应用、租户、在职状态、销售资格及任期、显式老板配置和两项看板权限的 ALL 范围。拒绝销售视图、仅汇总、已撤权或待重新登录的会话。响应前复核原会话、权限版本、开关和北京时间 22 点业务日。客户端不得指定 `teamId`。
 
-## 语音输入（阶段 1 本地候选）
+## 语音输入（已上线）
 
 `POST /api/boss-board/v1/brain/voice-transcribe` 沿用大脑权限、同源写保护和返回前复验。无查询参数，直接提交 PCM WAV（`audio/wav`、`audio/wave` 或 `audio/x-wav`），上限 2 MiB + 4096 字节，0.15–65 秒。成功返回 200 JSON `{schemaVersion:1,text,durationSec}`。文本最多 1000 字符，仅供填入输入框。服务端仅在内存处理，不写日志、会话、录音、日报或客户档案。
 
@@ -23,8 +25,8 @@
 
 | 方法 | 路径 | 授权通过后的响应 |
 | --- | --- | --- |
-| GET | `/brain/meta` | 200，`schemaVersion=1`、`enabled=true`、登录上下文标记 `contextId`、`scopeLevel=ALL`、配置标记 `modelConfigured`、已挂载部门 `departments`、获准工具 `tools` 和 `quickPrompts`。本地候选新增语音开关 `voiceInputEnabled` 与进度开关 `turnProgressEnabled`。配置标记不表示模型服务可调用 |
-| GET | `/brain/progress/:clientRequestId` | 200，返回本轮真实可验证阶段进度（Wave 3 本地候选，见下文）；无匹配或非本人返回 404 `NOT_FOUND` |
+| GET | `/brain/meta` | 200，`schemaVersion=1`、`enabled=true`、登录上下文标记 `contextId`、`scopeLevel=ALL`、配置标记 `modelConfigured`、已挂载部门 `departments`、获准工具 `tools` 和 `quickPrompts`。另含语音开关 `voiceInputEnabled` 与进度开关 `turnProgressEnabled`。配置标记不表示模型服务可调用 |
+| GET | `/brain/progress/:clientRequestId` | 200，返回本轮真实可验证阶段进度（Wave 3 已上线，见下文）；无匹配或非本人返回 404 `NOT_FOUND` |
 | GET | `/brain/conversations` | 200，`schemaVersion=1` 和 `conversations`。本人最近更新的 20 条有效会话，各含 `id,title,updatedAt,turnCount` |
 | GET | `/brain/conversations/:id` | 200，`schemaVersion=1`、`conversation` 与按写入顺序排列的 `turns`。每条含 `id,requestId,role,content,createdAt,payload`，助手轮次保留原结构化响应，用户轮次的 payload 为 null |
 | DELETE | `/brain/conversations/:id` | 200，`{"ok":true,"deleted":true}`，仅删除本会话、轮次和请求 |
@@ -51,7 +53,7 @@
 - 确认时在写事务内复验执行人任期、客户和限制。全面勿扰和旧 D 级禁止对客跟进，仅可内部核查，确认须额外传 `ackContactRestricted: true`。此确认不能解除禁联。取消只需公共写参数。删除关联对话不删除交办。
 - 成功写入返回 `{directive}`。列表项与写响应都含 `id, department, issuerPersonId, assigneePersonId, conversationId, title, instruction, priority, dueAt, actionType, channel, purchaseItemId, contextKind, contextId, contextLabel, restrictionSnapshot, status, cancelReason, receiptText, version, cardVersion, overdue, createdAt, confirmedAt, acceptedAt, completedAt, cancelledAt, updatedAt, actionLinks`。时间为 Unix 毫秒，未发生为 null。仅已下发或已接受且超过期限才标为逾期。客户标签脱敏，限制快照含 `fullDnd, contactRestricted, blockedChannels, warnings`。链接仅作导航，打开后须独立验权。
 - 不存在或无权操作返回 404 `DIRECTIVE_NOT_FOUND`。409 包括版本冲突 `DIRECTIVE_VERSION_CONFLICT`、非法迁移 `DIRECTIVE_INVALID_STATE`、无效执行人 `DIRECTIVE_ASSIGNEE_INVALID`、客户或事项无效 `DIRECTIVE_CONTEXT_INVALID`、禁联 `DIRECTIVE_DND_BLOCKS_FOLLOWUP`、未确认警示 `DIRECTIVE_DND_ACK_REQUIRED`、渠道或联系内容受限 `DIRECTIVE_CHANNEL_BLOCKED`。
-- **受控拟稿限频与未确认草稿积压保护（Wave 1 本地候选）**：`POST /directives/draft` 与 `directives_draft_v1` 共享按 `(tenant_key, issuer_person_id)` 的滑动窗口限频（默认 10 分钟 20 条，可由 `DSH_BOSS_DIRECTIVES_DRAFT_RATE_LIMIT`、`DSH_BOSS_DIRECTIVES_DRAFT_WINDOW_MS` 调整）及按本任期的未确认草稿积压上限（默认 30 条，可由 `DSH_BOSS_DIRECTIVES_DRAFT_BACKLOG_LIMIT` 调整）。超限分别返回 429 `RATE_LIMITED` 和 429 `DIRECTIVE_DRAFT_BACKLOG_LIMIT`。已成功草稿的同键同参幂等重放不消耗额度且不受限频/积压阻断；确认或取消旧草稿即释放积压槽位。老板端受控批量拟稿单批最多 5 项、逐项独立幂等键，全面勿扰客户仅限内部核查且严禁批量确认。`directives_draft_v1` 遇到上述 429 时不转 503，而是将错误码透传给编排层并保留本轮已成功的先序草稿。
+- **受控拟稿限频与未确认草稿积压保护（Wave 1 已上线）**：`POST /directives/draft` 与 `directives_draft_v1` 共享按 `(tenant_key, issuer_person_id)` 的滑动窗口限频（默认 10 分钟 20 条，可由 `DSH_BOSS_DIRECTIVES_DRAFT_RATE_LIMIT`、`DSH_BOSS_DIRECTIVES_DRAFT_WINDOW_MS` 调整）及按本任期的未确认草稿积压上限（默认 30 条，可由 `DSH_BOSS_DIRECTIVES_DRAFT_BACKLOG_LIMIT` 调整）。超限分别返回 429 `RATE_LIMITED` 和 429 `DIRECTIVE_DRAFT_BACKLOG_LIMIT`。已成功草稿的同键同参幂等重放不消耗额度且不受限频/积压阻断；确认或取消旧草稿即释放积压槽位。老板端受控批量拟稿单批最多 5 项、逐项独立幂等键，全面勿扰客户仅限内部核查且严禁批量确认。`directives_draft_v1` 遇到上述 429 时不转 503，而是将错误码透传给编排层并保留本轮已成功的先序草稿。
 
 ## 飞书个人交办卡
 
@@ -60,22 +62,22 @@
 - 首发前复验本人、任期、业务范围及收件映射。明确失败按退避重试，最多 3 次。超时、缺有效消息编号或首发租约过期标记为 `unknown` 并记录事件，须人工核对。已发卡按原消息编号更新，`sent` 表示已取得消息编号，卡片版本仍可能待同步。首发尝试与更新失败共用计数，计数达到 6 时停止自动更新。
 - 卡片仅展示脱敏摘要，要求最多 400 字，完成回执最多 300 字。取消后仅显示原因。直达按钮只使用已配置的 HTTPS 域名和交办编号，打开后按当前会话重新验权。
 
-## 22:05 确定性经营简报私聊推送（Wave 1 本地候选，默认关闭）
+## 22:05 确定性经营简报私聊推送（Wave 1 已部署，默认关闭）
 
 - 独立开关 `DSH_BOSS_DAILY_BRIEF_PUSH=1` 与白名单 `DSH_BOSS_DAILY_BRIEF_PUSH_EMPLOYEES` 同时启用且非只读/非沙箱时，Core 注册 15 秒轮询，于每晚北京时间 22:05 起向合资格显式老板投递刚结束业务日的确定性 Card 2.0 简报（`aiCalls: 0`，含全池/在池双口径上传率与未知保留）。
 - 投递记录持久化于 `boss_daily_brief_deliveries`（`pending / sending / sent / failed / unknown / unmapped / blocked` 七态），跨午夜重试固定原目标业务日与 `send_uuid`，默认次日北京时间 10:00 截止补发窗口。租约过期或含糊回执转 `unknown` 停止自动重发，发前实时复核权限、任期、白名单与飞书个人映射。
-- **可选全公司公共 AI 短评（Wave 2 本地候选，默认关闭）**：独立开关 `DSH_BOSS_DAILY_BRIEF_AI=1` 开启时，仅基于白名单脱敏的全公司 `ALL` 汇总指标生成 1–2 句（10–180 字）简短提示，按 `(tenantKey, businessDate, 'ALL', aggregateHash)` 跨老板复用缓存，绝不混入人名、交办、客户明细或个体隐私。走独立日限额 `boss-daily-brief-ai-usage`（默认 10 次/日，可通过 `DSH_BOSS_DAILY_BRIEF_AI_DAILY_LIMIT` 调整，不扣老板个人 120 次/日大脑额度）及 Core 全局健康熔断；数字、未知不报零与人名/联系方式校验不通过或超过 10 秒硬超时时静默省略短评，不阻断确定性简报投递。
+- **可选全公司公共 AI 短评（Wave 2 已部署，默认关闭）**：独立开关 `DSH_BOSS_DAILY_BRIEF_AI=1` 开启时，仅基于白名单脱敏的全公司 `ALL` 汇总指标生成 1–2 句（10–180 字）简短提示，按 `(tenantKey, businessDate, 'ALL', aggregateHash)` 跨老板复用缓存，绝不混入人名、交办、客户明细或个体隐私。走独立日限额 `boss-daily-brief-ai-usage`（默认 10 次/日，可通过 `DSH_BOSS_DAILY_BRIEF_AI_DAILY_LIMIT` 调整，不扣老板个人 120 次/日大脑额度）及 Core 全局健康熔断；数字、未知不报零与人名/联系方式校验不通过或超过 10 秒硬超时时静默省略短评，不阻断确定性简报投递。
 
-## 飞书私聊老板大脑只读通道（Wave 2 本地候选，默认关闭）
+## 飞书私聊老板大脑与交办（Wave 2 已部署，默认关闭）
 
 - 独立开关 `DSH_FEISHU_BOSS_BRAIN=1` 与白名单 `DSH_FEISHU_BOSS_BRAIN_EMPLOYEES`（均纳入 `brainSwitchHash`）同时启用且非只读/非沙箱时，Core 启用独立 1 秒队列 `feishu-boss-dm` 承接老板在飞书与机器人的一对一私聊只读问数；关闭或未命中白名单时原有普通飞书机器人能力与回落逻辑保持不变。
-- 渠道授权统一经 `channel-auth.mjs` 四类模型管理（`web_boss`、`daily_brief`、`feishu_dm_readonly`、预留且本期拒绝的 `feishu_directive`）。飞书私聊严格按 `(feishuTenant, feishuAppId, feishuOpenId)` 三元组精确匹配在职显式老板并实时核验 `sales_epoch`、`boss:board(ALL)`、`sales:board:read(ALL)` 与 `customers:read`，严禁降级到 `union_id`/`user_id`。
-- 消息经 `feishu_boss_dm_tasks` 异步入队并快速 ACK，推理与回复独立于普通机器人事件流；仅开放只读工具（名录、客户检索带姓名指纹，枚举与执行双重拒绝 `directives.draft.v1`）。回复以 Card 2.0 卡片发送，经营数字仅由程序依据已核实工具结果拼装，含数字的模型自由文本会被服务端兜底替换；发前实时复验资格、映射与租约，超时且有本轮真数时按降级卡片回复，未知回执或回复租约过期转 `unknown` 停止自动重发。
-- 会话历史按 `(channel='feishu_dm', channel_app_id, channel_chat_id)` 与网页会话隔离，仅续接同业务日最近 6 条；与网页大脑共享按 `(tenant_key, person_id)` 的单并发租约与每日默认 120 次提问额度，并通过 `brain_budget_charges` 账本防止跨进程重启接管同一 `request_id` 时重复扣费。离职、停用、移出销售、换任期、换租户或删人触发器同步清理并阻断待处理私聊任务。
-- **飞书私聊交办预览卡与短锁本人确认（Wave 3 本地候选，默认关闭）**：独立开关 `DSH_FEISHU_BOSS_DIRECTIVES=1` 且本人同时命中 `DSH_FEISHU_BOSS_BRAIN` 与 `DSH_BOSS_DIRECTIVES` 名单时开放 `feishu_directive` 渠道与私聊拟稿。拟稿回复以 Card 2.0 预览卡发送（禁止转发，30 分钟有效，确认与取消按钮各持独立随机令牌，库内仅存哈希）；全面勿扰客户预览卡不渲染确认按钮，仅引导回网页端二次确认，伪造确认由服务端 `DIRECTIVE_DND_ACK_REQUIRED` 拒绝。
+- `channel-auth.mjs` 统一管理 `web_boss`、`daily_brief`、`feishu_dm_readonly` 和 `feishu_directive` 四类渠道授权。飞书私聊严格按 `(feishuTenant, feishuAppId, feishuOpenId)` 三元组精确匹配在职显式老板并实时核验 `sales_epoch`、`boss:board(ALL)`、`sales:board:read(ALL)` 与 `customers:read`，严禁降级到 `union_id`/`user_id`。
+- 消息经 `feishu_boss_dm_tasks` 异步入队并快速 ACK，推理与回复独立于普通机器人事件流；未获下述私聊拟稿授权时仅开放只读工具（名录、客户检索带姓名指纹，枚举与执行双重拒绝 `directives.draft.v1`）。回复以 Card 2.0 卡片发送，经营数字仅由程序依据已核实工具结果拼装，含数字的模型自由文本会被服务端兜底替换；发前实时复验资格、映射与租约，超时且有本轮真数时按降级卡片回复，未知回执或回复租约过期转 `unknown` 停止自动重发。
+- 会话历史按 `(channel='feishu_dm', channel_app_id, channel_chat_id)` 与网页会话隔离，仅续接同业务日最近 6 条消息（约 3 组问答）；与网页大脑共享按 `(tenant_key, person_id)` 的单并发租约与每日默认 120 次提问额度，并通过 `brain_budget_charges` 账本防止跨进程重启接管同一 `request_id` 时重复扣费。离职、停用、移出销售、换任期、换租户或删人触发器同步清理并阻断待处理私聊任务。
+- **飞书私聊交办预览卡与短锁本人确认（Wave 3 已部署，默认关闭）**：仅在 `DSH_FEISHU_BOSS_DIRECTIVES=1`、`DSH_FEISHU_BOSS_BRAIN=1` 与 `DSH_BOSS_DIRECTIVES=1` 同时开启，且本人同时命中 `DSH_FEISHU_BOSS_BRAIN_EMPLOYEES` 和 `DSH_BOSS_DIRECTIVES_EMPLOYEES` 两份名单时，才开放 `feishu_directive` 渠道与私聊拟稿。拟稿回复以 Card 2.0 预览卡发送（禁止转发，30 分钟有效，确认与取消按钮各持独立随机令牌，库内仅存哈希）；全面勿扰客户预览卡不渲染确认按钮，仅引导回网页端二次确认，伪造确认由服务端 `DIRECTIVE_DND_ACK_REQUIRED` 拒绝。
 - 卡片点击回调在 `feishu-card-events.mjs` 最外层事件事务显式使用 `busyTimeoutMs=800` 短锁，严格保持 HTTP（验签+AES 加密+Token）与 WS 信任隔离；逐项核对 `tenantKey + appId + operatorOpenId + issuerPersonId + issuerEpoch + openMessageId + directiveId + expectedVersion + action + expiresAt` 十项绑定并经专用草稿接口 `confirmDraftFromCard` / `cancelDraftFromCard` 断言 `status='draft' AND confirmed_at IS NULL`（绝不误撤已下发或已接单交办）。回调内零网络 I/O 并立即返回 Toast；预览卡终态刷新由独立 5 秒轮询 `feishu-boss-draft-patch` 异步 PATCH（最多重试 3 次，失败绝不重跑确认或重发销售个人卡），离职触发器同步阻断待确认预览卡。
 
-## 可验证真实阶段进度（Wave 3 本地候选）
+## 可验证真实阶段进度（Wave 3 已上线）
 
 - `/brain/meta` 返回 `turnProgressEnabled` 布尔字段。网页端仅在明确为 `true` 时于 `POST /brain/chat` 附带可选预关联标识 `clientRequestId`（8 至 128 位字母、数字、下划线或连字符，不参与幂等哈希，绝不作为授权凭证）并轮询 `GET /brain/progress/:clientRequestId`（无查询参数，响应 `private, no-store`）。
 - 进度查询走完整老板大脑鉴权（`touch=false` 不续期不写库）并在读取前后双复验 `reverify()`，不调用模型、不消耗每日 120 次额度。仅按进程内真实编排埋点返回封闭枚举阶段（`verifying_scope`、`planning`、`calling_tools`、`synthesizing`）与注册表工具标题（`toolId, department, title, status`），严禁定时器伪造或透出提问原文、模型推理、原始工具参数、客户信息、经营数字或未确认草稿。
@@ -101,7 +103,7 @@
 
 ## 模型与限额
 
-进程环境按 `DSH_BOSS_BRAIN_MODEL`、`DSH_OFFICE_DEFAULT_MODEL`、当前工作台模型、`deepseek-flash` 顺序选择，跳过停用型号。非流式请求最多 4 轮、8 次工具调用，每条工具消息上限 24 KiB，携带同一业务日最近 6 条历史。每次上游请求 JSON 上限 96 KiB，输出上限 2048 token，整轮共用 35 秒截止信号。
+进程环境按 `DSH_BOSS_BRAIN_MODEL`、`DSH_OFFICE_DEFAULT_MODEL`、当前工作台模型、`deepseek-flash` 顺序选择，跳过停用型号。非流式请求最多 4 轮、8 次工具调用，每条工具消息上限 24 KiB，携带同一业务日最近 6 条消息（约 3 组问答）。每次上游请求 JSON 上限 96 KiB，输出上限 2048 token，整轮共用 35 秒截止信号。
 
 每老板每上海业务日默认 120 次提问，使用 `DSH_BOSS_BRAIN_DAILY_LIMIT` 设置非负整数。删除历史不返还额度。每次模型往返独立计入 Core 全局用量和熔断，不扣手机销售额度。额度耗尽返回 429 `BOSS_BRAIN_RATE_LIMITED`。暂停、沙箱及熔断返回 503 `BOSS_BRAIN_PAUSED`。模型未配置或模型失败且无可用数据时返回 503 `BOSS_BRAIN_UNAVAILABLE`。
 
