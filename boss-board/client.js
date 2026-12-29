@@ -48,9 +48,9 @@ const bundle = {
       .bb-brain-side,.bb-brain-main { display:flex; flex-direction:column; min-height:0; min-width:0; }
       .bb-brain-side { padding:18px 14px; border-right:1px solid var(--bb-line); background:var(--bb-surface); }
       .bb-brain .bb-btn { min-height:32px; height:auto; padding-block:5px; }
-      .bb-brain .bb-btn.bb-brain-new,.bb-brain-compose .bb-btn { background:var(--bb-blue); color:var(--bb-bg);
+      .bb-brain .bb-btn.bb-brain-new,.bb-brain-compose .bb-btn[type="submit"] { background:var(--bb-blue); color:var(--bb-bg);
         border-color:transparent; font-size:13px; font-weight:600; min-height:36px; }
-      .bb-brain .bb-btn.bb-brain-new:hover:not(:disabled),.bb-brain-compose .bb-btn:hover:not(:disabled) {
+      .bb-brain .bb-btn.bb-brain-new:hover:not(:disabled),.bb-brain-compose .bb-btn[type="submit"]:hover:not(:disabled) {
         background:var(--bb-blue); opacity:.88; }
       .bb-brain-side h3 { margin:22px 8px 8px; font-size:12px; color:var(--bb-muted); font-weight:500; }
       .bb-brain-history { flex:1; overflow:auto; }
@@ -109,7 +109,14 @@ const bundle = {
       .bb-brain-compose:focus-within { border-color:var(--bb-blue); }
       .bb-brain-compose textarea { flex:1; min-width:0; border:0; outline:none; padding:4px; color:inherit;
         font:inherit; background:transparent; resize:none; }
-      .bb-brain-compose .bb-btn { padding-inline:18px; }
+      .bb-brain-compose .bb-btn[type="submit"] { padding-inline:18px; }
+      .bb-brain-compose .bb-brain-mic { flex:0 0 36px; min-height:36px; padding:0; color:var(--bb-blue);
+        border-color:var(--bb-line); background:var(--bb-bg); }
+      .bb-brain-voice { display:flex; align-items:center; justify-content:flex-end; gap:8px;
+        padding:0 var(--gutter); font-size:13px; color:var(--bb-muted); }
+      .bb-brain-voice[data-recording="true"] { color:var(--bb-red); }
+      .bb-brain-compose .bb-brain-mic[data-recording="true"] { color:var(--bb-red);
+        background:var(--bb-red-fill); border-color:var(--bb-red-stroke); }
       @media (max-width:760px) {
         .bb-shell[data-brain] .bb-top-left { width:100%; gap:4px; }
         .bb-shell[data-brain] .bb-dept-nav { flex-wrap:nowrap; overflow-x:auto; width:100%; }
@@ -1190,6 +1197,8 @@ const bundle = {
       overview: 'M3 5h8v6H3zM13 5h8v4h-8zM13 11h8v8h-8zM3 13h8v6H3z',
       refresh: 'M20 11a8 8 0 1 0 2 5.3M20 4v7h-7',
       plug: 'M9 3.5v5M15 3.5v5M6.5 8.5h11V12a5.5 5.5 0 0 1-11 0zM12 17.5v3',
+      mic: 'M9 6a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0zM5 11v1a7 7 0 0 0 14 0v-1M12 19v3',
+      stop: 'M7 5h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z',
       alert: 'M12 9v4M12 17h.01M10.3 3.9 1.8 18.2A2 2 0 0 0 3.5 21h17a2 2 0 0 0 1.7-2.8L13.7 3.9a2 2 0 0 0-3.4 0z',
       check: 'M20 6 9 17l-5-5',
       clock: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3 2',
@@ -2684,6 +2693,171 @@ const bundle = {
       };
     }
 
+    const voiceRate = 16000;
+    const voiceLimit = 60;
+
+    function brainWav(samples, sampleRate) {
+      const frames = Math.min(voiceRate * voiceLimit, Math.round(samples.length * voiceRate / sampleRate));
+      if (frames < voiceRate * 0.15) throw Error('录音太短，请重新录制。');
+      const buffer = new ArrayBuffer(44 + frames * 2);
+      const view = new DataView(buffer);
+      const tag = (offset, text) => {
+        for (let i = 0; i < text.length; i++) view.setUint8(offset + i, text.charCodeAt(i));
+      };
+      tag(0, 'RIFF');
+      view.setUint32(4, buffer.byteLength - 8, true);
+      tag(8, 'WAVEfmt ');
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true);
+      view.setUint16(22, 1, true);
+      view.setUint32(24, voiceRate, true);
+      view.setUint32(28, voiceRate * 2, true);
+      view.setUint16(32, 2, true);
+      view.setUint16(34, 16, true);
+      tag(36, 'data');
+      view.setUint32(40, frames * 2, true);
+      // Interpolate across the entire recording, including audio callback boundaries.
+      for (let i = 0; i < frames; i++) {
+        const position = i * sampleRate / voiceRate;
+        const left = Math.floor(position);
+        const a = samples[left], b = samples[left + 1] ?? a;
+        const value = Math.max(-1, Math.min(1, a + (b - a) * (position - left)));
+        view.setInt16(44 + i * 2, Math.round(value * (value < 0 ? 32768 : 32767)), true);
+      }
+      return { blob:new Blob([buffer], { type:'audio/wav' }), durationSec:frames / voiceRate };
+    }
+
+    function createBrainRecorder(onLimit) {
+      let context, stream, source, processor, samples, timeout;
+      let closed = false, length = 0;
+      const stopTracks = media => media.getTracks().forEach(track => track.stop());
+      function cancel() {
+        if (closed) return;
+        closed = true;
+        clearTimeout(timeout);
+        if (processor) processor.onaudioprocess = null;
+        source?.disconnect();
+        processor?.disconnect();
+        if (stream) stopTracks(stream);
+        context?.close().catch(() => {});
+        samples = null;
+      }
+      async function start() {
+        const Audio = window.AudioContext || window.webkitAudioContext;
+        if (window.isSecureContext === false) throw Error('请使用 HTTPS 或 localhost 打开看板后再录音。');
+        if (!Audio || !navigator.mediaDevices?.getUserMedia) throw Error('当前浏览器不支持麦克风录音。');
+        try {
+          // Resume from the click gesture, before waiting for the permission dialog.
+          context = new Audio();
+          await Promise.all([
+            context.state === 'suspended' && context.resume(),
+            navigator.mediaDevices.getUserMedia({ audio:true }).then(media => {
+              if (closed) stopTracks(media);
+              else stream = media;
+            }),
+          ]);
+          if (closed) return;
+          samples = new Float32Array(context.sampleRate * voiceLimit);
+          source = context.createMediaStreamSource(stream);
+          // One input channel lets Web Audio downmix. Leave the output silent.
+          processor = context.createScriptProcessor(2048, 1, 1);
+          processor.onaudioprocess = event => {
+            if (closed) return;
+            const chunk = event.inputBuffer.getChannelData(0).subarray(0, samples.length - length);
+            samples.set(chunk, length);
+            length += chunk.length;
+            if (length === samples.length) onLimit();
+          };
+          source.connect(processor);
+          processor.connect(context.destination);
+          timeout = setTimeout(onLimit, voiceLimit * 1000);
+        } catch (error) {
+          cancel();
+          if (['NotAllowedError','SecurityError'].includes(error.name)) throw Error('请允许浏览器使用麦克风。');
+          if (error.name === 'NotFoundError') throw Error('未找到麦克风，请检查设备。');
+          throw Error('无法启动录音，请检查麦克风是否被占用或更换浏览器。');
+        }
+      }
+      function stop() {
+        const audio = samples.subarray(0, length), rate = context.sampleRate;
+        cancel();
+        return brainWav(audio, rate);
+      }
+      return { start, stop, cancel };
+    }
+
+    function voiceError(status) {
+      return ({
+        400:'录音无效，请重新录制。', 413:'录音过长，请缩短后重试。', 415:'录音格式不受支持，请更换浏览器。',
+        422:'未听清语音，请重新录制。', 429:'语音输入过于频繁，请稍后重试。', 503:'语音识别服务暂不可用，请稍后重试。',
+      })[status] || '语音识别失败，请检查网络后重试。';
+    }
+
+    function useBrainVoice(enabled, interactive, setChat, transcribe) {
+      const active = useRef(null);
+      const input = useRef(null);
+      const [phase, setPhase] = useState('');
+      const [seconds, setSeconds] = useState(0);
+      const report = error => setChat(old => ({ ...old, error }));
+      function cancel() {
+        const job = active.current;
+        if (!job) return;
+        active.current = null;
+        clearInterval(job.timer);
+        job.recorder.cancel();
+        job.controller.abort();
+        setPhase('');
+      }
+      async function finish(job) {
+        if (active.current !== job || !job?.recording) return;
+        job.recording = false;
+        clearInterval(job.timer);
+        let blob;
+        try {
+          ({ blob } = job.recorder.stop());
+          setPhase('recognizing');
+          const result = await transcribe(blob, job.controller.signal);
+          if (active.current !== job || !interactive()) return;
+          const text = result.schemaVersion === 1 && typeof result.text === 'string' && result.text.trim();
+          if (!text) return report(voiceError(422));
+          setChat(old => {
+            const combined = old.draft ? old.draft + ' ' + text : text;
+            const draft = combined.slice(0, 1000).replace(/[\uD800-\uDBFF]$/, '');
+            return { ...old, draft, error:combined.length > 1000 ? '已达到 1000 字上限，部分语音未填入。' : '' };
+          });
+          input.current?.focus();
+        } catch (error) {
+          if (active.current === job) report(blob ? voiceError(error.status) : error.message);
+        } finally {
+          if (active.current === job) {
+            active.current = null;
+            setPhase('');
+          }
+        }
+      }
+      async function begin() {
+        if (!enabled || !interactive() || active.current) return;
+        const job = { controller:new AbortController(), recorder:createBrainRecorder(() => finish(job)) };
+        active.current = job;
+        report('');
+        setPhase('starting');
+        try {
+          await job.recorder.start();
+          if (active.current !== job) return;
+          job.recording = true;
+          setSeconds(0);
+          setPhase('recording');
+          const started = Date.now();
+          job.timer = setInterval(() => setSeconds(Math.floor((Date.now() - started) / 1000)), 1000);
+        } catch (error) {
+          if (active.current !== job) return;
+          cancel();
+          report(error.message);
+        }
+      }
+      return { input, phase, seconds, begin, stop:() => finish(active.current), cancel, isActive:() => !!active.current };
+    }
+
     const brainPath = '/api/boss-board/v1/brain';
     const emptyChat = () => ({ list:[], id:'', turns:[], draft:'', pending:'', busy:'', error:'', expanded:false });
     const validConversation = id => typeof id === 'string' && /^[\w-]{1,128}$/.test(id);
@@ -2696,8 +2870,14 @@ const bundle = {
       const [meta, setMeta] = useState(null);
       const [chat, setChat] = useState(emptyChat);
       const update = patch => setChat(old => ({ ...old, ...patch }));
+      const current = session.current;
+      const live = () => current && current === session.current && !current.controller.signal.aborted;
+      const interactive = () => live() && probeRequest.current && !current.locked;
+      const voice = useBrainVoice(meta?.voiceInputEnabled === true, interactive, setChat,
+        (blob, signal) => request('/voice-transcribe', 'POST', blob, brainPath, signal));
 
       function suspend() {
+        voice.cancel();
         probeRequest.current?.abort();
         probeRequest.current = null;
         setMeta(null);
@@ -2710,6 +2890,7 @@ const bundle = {
         setSelectedTab(tab => tab === 'brain' ? 'overview' : tab);
       }
       useEffect(() => () => {
+        voice.cancel();
         probeRequest.current?.abort();
         session.current?.controller.abort();
       }, []);
@@ -2735,18 +2916,19 @@ const bundle = {
         }
       }
 
-      const current = session.current;
-      const live = () => current && current === session.current && !current.controller.signal.aborted;
-      const interactive = () => live() && probeRequest.current && !current.locked;
-      async function request(path, method = 'GET', body, root = brainPath) {
+      async function request(path, method = 'GET', body, root = brainPath, operationSignal) {
         if (!live()) throw Error();
+        const sessionSignal = current.controller.signal;
+        const signal = operationSignal ? AbortSignal.any([sessionSignal, operationSignal]) : sessionSignal;
+        const wav = path === '/voice-transcribe';
         const headers = {};
         if (current.contextId) headers['x-boss-brain-context'] = current.contextId;
-        if (body) headers['content-type'] = 'application/json';
+        if (body) headers['content-type'] = wav ? 'audio/wav' : 'application/json';
         try {
-          return await fetchBoardJson(root + path, current.controller.signal,
-            { method, headers, body:JSON.stringify(body), redirect:'error' });
+          return await fetchBoardJson(root + path, signal,
+            { method, headers, body:wav ? body : JSON.stringify(body), redirect:'error' });
         } catch (error) {
+          if (signal.aborted) throw error;
           if (live() && root === directiveRoot && error.status === 404) {
             setMeta(old => old && { ...old, directivesEnabled:false, assignees:undefined });
             throw error;
@@ -2792,10 +2974,13 @@ const bundle = {
         }
       }
       function start() {
-        if (interactive()) setChat(old => ({ ...emptyChat(), list:old.list }));
+        if (!interactive()) return;
+        voice.cancel();
+        setChat(old => ({ ...emptyChat(), list:old.list }));
       }
       function open(id) {
         return perform('读取中', async () => {
+          voice.cancel();
           const data = await request('/conversations/' + id);
           if (!live()) return;
           if (data.conversation.id !== id || !Array.isArray(data.turns)) throw Error();
@@ -2805,6 +2990,7 @@ const bundle = {
       function remove(row) {
         if (!interactive() || !window.confirm('确定删除问答「' + row.title + '」及全部消息？删除后无法恢复。')) return;
         return perform('删除中', async () => {
+          voice.cancel();
           const data = await request('/conversations/' + row.id, 'DELETE');
           if (!live() || !data.deleted) return;
           setChat(old => ({ ...(old.id === row.id ? emptyChat() : old), list:old.list.filter(item => item.id !== row.id) }));
@@ -2813,7 +2999,7 @@ const bundle = {
       }
       function send(text) {
         const message = text.trim();
-        if (!message) return;
+        if (!message || voice.isActive()) return;
         return perform('发送中', async () => {
           const idempotencyKey = crypto.randomUUID();
           const body = { message, idempotencyKey, ...(chat.id && { conversationId:chat.id }) };
@@ -2829,7 +3015,7 @@ const bundle = {
           loadList();
         }, message);
       }
-      return { meta, chat, reset, suspend, probe, start, open, remove, send,
+      return { meta, chat, voice, reset, suspend, probe, start, open, remove, send,
         attachDraftSync(syncDrafts) {
           if (!live()) return;
           current.syncDrafts = syncDrafts;
@@ -2861,7 +3047,7 @@ const bundle = {
           blocks.push({ tag:heading ? 'h3' : 'p', items:inline(heading ? heading[1] : line) });
         }
       }
-      return blocks.map(({ tag, items }, i) => h(tag, { key:i }, ...items));
+      return blocks.map(({ tag, items }, i) => h(tag, { key:'t-' + i }, ...items));
     }
 
     function brainMetrics(toolId, data) {
@@ -2925,7 +3111,7 @@ const bundle = {
 
     function brainCard({ toolId, data, title, status }, key) {
       const period = data.companyCohort?.date || (data.from && (data.from === data.to ? data.from : data.from + ' 至 ' + data.to));
-      return h('section', { className:'bb-brain-card', key },
+      return h('section', { className:'bb-brain-card', key:'c-' + key },
         h('h4', null, title, period && ' · ' + period, status === 'partial' && ' · 部分数据可用'),
         toolId === 'sales.customers.search.v1' ? customerTable(data)
           : h('dl', null, ...brainMetrics(toolId, data).map(([label, value]) =>
@@ -2949,25 +3135,28 @@ const bundle = {
       const { toolTraces = [], cards = [], drilldowns = [], dataAsOf, degraded, draftDirectives = [] } = turn.payload || {};
       const links = drilldowns.filter(brainLink);
       const caveats = [...new Set(cards.flatMap(card => card.caveats || []))];
+      const directives = renderDirective ? draftDirectives.map((ref, i) =>
+        h(Fragment, { key:'d-' + (ref?.id || ref) + '-' + i }, renderDirective(ref))) : [];
       return h('article', { className:'bb-brain-answer', key:turn.id },
-        h('div', { className:'bb-brain-row bb-brain-trace' },
+        h('div', { className:'bb-brain-row bb-brain-trace', key:'trace' },
           h(Icon, { name:'plug', size:14 }), draftDirectives.length ? '本轮工具' : toolTraces.length ? '只读工具' : '未调用工具',
           ...toolTraces.map((trace, i) => h('span', { key:i, title:trace.metricVersion },
             trace.department && brainDepartment(trace.department) + ' · ', trace.title)),
           dataAsOf && h('time', { dateTime:dataAsOf }, '数据截至 ' + new Date(dataAsOf).toLocaleString('zh-CN',
             { timeZone:'Asia/Shanghai', hour12:false }) + ' 北京时间')),
-        degraded && h('div', { className:'bb-brain-warning', role:'status' }, '降级展示 · 仅显示本轮已核验的只读数据'),
+        degraded && h('div', { className:'bb-brain-warning', role:'status', key:'warning' }, '降级展示 · 仅显示本轮已核验的只读数据'),
         ...brainText(turn.content || ''),
         ...cards.map(brainCard),
-        ...caveats.map(note => h('p', { className:'bb-brain-note', key:note }, note)),
-        links.length > 0 && h('div', { className:'bb-brain-row bb-brain-links' },
+        ...caveats.map(note => h('p', { className:'bb-brain-note', key:'n-' + note }, note)),
+        links.length > 0 && h('div', { className:'bb-brain-row bb-brain-links', key:'links' },
           ...links.map(link => h('button', { type:'button', key:link.webHref, className:'bb-btn',
             onClick:() => onNavigate(link) }, h(Icon, { name:'arrowUpRight', size:13 }), link.label))),
-        renderDirective && draftDirectives.map(renderDirective));
+        ...directives);
     }
 
     function BrainView({ brain, onNavigate, board }) {
-      const { chat, meta, start, open, remove, edit, toggle, send } = brain;
+      const { chat, meta, voice, start, open, remove, edit, toggle, send } = brain;
+      useEffect(() => () => voice?.cancel(), []);
       const { panel, renderDirective } = useDirectives(brain, meta?.directivesEnabled === true && !board?.boardSummaryOnly, onNavigate);
       const { list, id, turns, draft, busy, pending, error, expanded } = chat;
       const log = useRef(null);
@@ -2977,6 +3166,9 @@ const bundle = {
         log.current.scrollTop = last?.classList.contains('bb-brain-answer') ? last.offsetTop - 16 : log.current.scrollHeight;
       }, [turns, pending]);
       const locked = !!busy;
+      const recording = voice?.phase === 'recording';
+      const sendLocked = locked || !!voice?.phase;
+      const micLabel = recording ? '停止录音' : '语音输入';
       const newButton = h('button', { type:'button', className:'bb-btn bb-brain-new', disabled:locked, onClick:start }, '＋ 新建问答');
       return h('div', { className:'bb-brain' + (panel ? ' bb-with-directives' : '') },
         h('div', { className:'bb-brain-mobile' },
@@ -3002,7 +3194,7 @@ const bundle = {
           h('header', null, h('strong', null, 'AI 公司大脑'), h('span', { className:'bb-brain-note' },
             panel ? '经营问答 · 交办需确认下发' : '经营问答 · 只读查询')),
           h('div', { className:'bb-brain-prompts' },
-            ...(meta.quickPrompts || []).map(prompt => h('button', { key:prompt, type:'button', disabled:locked,
+            ...(meta.quickPrompts || []).map(prompt => h('button', { key:prompt, type:'button', disabled:sendLocked,
               className:'bb-btn', onClick:() => send(prompt) }, prompt))),
           h('div', { className:'bb-brain-log', role:'log', ref:log },
             !turns.length && !busy && h('div', { className:'bb-brain-empty' }, h(Icon, { name:'sales', size:28 }),
@@ -3014,8 +3206,12 @@ const bundle = {
             pending && h('div', { className:'bb-brain-user' }, pending),
             busy && h('div', { className:'bb-brain-note', role:'status' }, busy + '…')),
           error && h('div', { className:'bb-brain-warning', role:'alert' }, error),
+          voice?.phase && h('div', { className:'bb-brain-voice', 'data-recording':recording },
+            h('span', { role:'status' }, recording ? '录音中' : voice.phase === 'starting' ? '正在打开麦克风…' : '语音识别中…'),
+            recording && h('span', { className:'bb-num' }, '00:' + String(voice.seconds).padStart(2,'0') + ' / 60s'),
+            h('button', { type:'button', className:'bb-btn bb-btn-ghost', onClick:voice.cancel }, '取消')),
           h('form', { className:'bb-brain-compose', onSubmit:event => { event.preventDefault(); send(draft); } },
-            h('textarea', { rows:2, maxLength:1000, value:draft, disabled:locked, 'aria-label':'经营问题',
+            h('textarea', { ref:voice?.input, rows:2, maxLength:1000, value:draft, disabled:locked, 'aria-label':'经营问题',
               placeholder:'输入经营问题，回车发送，Shift + 回车换行',
               onChange:event => edit(event.target.value),
               onKeyDown:event => {
@@ -3023,7 +3219,11 @@ const bundle = {
                 event.preventDefault();
                 send(draft);
               } }),
-            h('button', { type:'submit', className:'bb-btn', disabled:locked || !draft.trim() },
+            meta.voiceInputEnabled === true && h('button', { type:'button', className:'bb-btn bb-brain-mic',
+              'aria-label':micLabel, title:micLabel, 'data-recording':recording,
+              disabled:locked || (!!voice.phase && !recording), onClick:recording ? voice.stop : voice.begin },
+              h(Icon, { name:recording ? 'stop' : 'mic', size:19 })),
+            h('button', { type:'submit', className:'bb-btn', disabled:sendLocked || !draft.trim() },
               pending ? '发送中…' : '发送'))), panel);
     }
 

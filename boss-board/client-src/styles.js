@@ -40,9 +40,9 @@
       .bb-brain-side,.bb-brain-main { display:flex; flex-direction:column; min-height:0; min-width:0; }
       .bb-brain-side { padding:18px 14px; border-right:1px solid var(--bb-line); background:var(--bb-surface); }
       .bb-brain .bb-btn { min-height:32px; height:auto; padding-block:5px; }
-      .bb-brain .bb-btn.bb-brain-new,.bb-brain-compose .bb-btn { background:var(--bb-blue); color:var(--bb-bg);
+      .bb-brain .bb-btn.bb-brain-new,.bb-brain-compose .bb-btn[type="submit"] { background:var(--bb-blue); color:var(--bb-bg);
         border-color:transparent; font-size:13px; font-weight:600; min-height:36px; }
-      .bb-brain .bb-btn.bb-brain-new:hover:not(:disabled),.bb-brain-compose .bb-btn:hover:not(:disabled) {
+      .bb-brain .bb-btn.bb-brain-new:hover:not(:disabled),.bb-brain-compose .bb-btn[type="submit"]:hover:not(:disabled) {
         background:var(--bb-blue); opacity:.88; }
       .bb-brain-side h3 { margin:22px 8px 8px; font-size:12px; color:var(--bb-muted); font-weight:500; }
       .bb-brain-history { flex:1; overflow:auto; }
@@ -101,7 +101,14 @@
       .bb-brain-compose:focus-within { border-color:var(--bb-blue); }
       .bb-brain-compose textarea { flex:1; min-width:0; border:0; outline:none; padding:4px; color:inherit;
         font:inherit; background:transparent; resize:none; }
-      .bb-brain-compose .bb-btn { padding-inline:18px; }
+      .bb-brain-compose .bb-btn[type="submit"] { padding-inline:18px; }
+      .bb-brain-compose .bb-brain-mic { flex:0 0 36px; min-height:36px; padding:0; color:var(--bb-blue);
+        border-color:var(--bb-line); background:var(--bb-bg); }
+      .bb-brain-voice { display:flex; align-items:center; justify-content:flex-end; gap:8px;
+        padding:0 var(--gutter); font-size:13px; color:var(--bb-muted); }
+      .bb-brain-voice[data-recording="true"] { color:var(--bb-red); }
+      .bb-brain-compose .bb-brain-mic[data-recording="true"] { color:var(--bb-red);
+        background:var(--bb-red-fill); border-color:var(--bb-red-stroke); }
       @media (max-width:760px) {
         .bb-shell[data-brain] .bb-top-left { width:100%; gap:4px; }
         .bb-shell[data-brain] .bb-dept-nav { flex-wrap:nowrap; overflow-x:auto; width:100%; }

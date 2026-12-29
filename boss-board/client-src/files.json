@@ -8,6 +8,7 @@
   "overview-view.js",
   "health-modal.js",
   "directives-view.js",
+  "voice-input.js",
   "brain-view.js",
   "shell.js",
   "registration.js"
