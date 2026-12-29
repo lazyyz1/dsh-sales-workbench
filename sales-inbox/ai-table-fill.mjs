@@ -3,6 +3,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { workbenchFor } from './store/index.mjs';
+import { createManualTableDeletions } from './store/manual-table-deletions.mjs';
+import { isFeishuPermissionDenied } from './feishu-api.mjs';
 import { transferText } from './customer-transfers.mjs';
 import { followStatusLabels } from './follow-status.mjs';
 import { reviewDueText } from './modules/crm-v2/grade-review.mjs';
@@ -40,7 +42,8 @@ function stableHash(input) {
 }
 // 客户编号相同但飞书行被重建时也要重新写入。调整每日分析时间则可以沿用指纹。
 const fingerprint = (recordId, fields) => stableHash([recordId, fields]);
-const fingerprintTarget = ({ tenantKey, base, table, fieldMap }) => stableHash([tenantKey, base, table, fieldMap || {}]);
+export const fingerprintTarget = ({ tenantKey, base, table, fieldMap }) => stableHash([tenantKey, base, table, fieldMap || {}]);
+const replicationGrace = 60_000;
 
 const customerName = lead => isManualCustomer(lead)
   ? [lead.name, lead.manualEntry.organization].filter(Boolean).join(' · ') : clip(lead.name, 100) || lead.id;
@@ -74,6 +77,7 @@ export function createAiTableFill({ folder, storage = workbenchFor(folder), isMa
     return Boolean(docs.get(lead.id) && dates.length && dates.every(at => Date.parse(at) <= now() - 10 * 60_000));
   }
   const stateDoc = storage.doc('ai-table-fill');
+  const deletions = createManualTableDeletions(storage, now);
   function validate(state) {
     // 在途标记不能因状态损坏而被当成空集合。
     if (!state || typeof state !== 'object' || Array.isArray(state) ||
@@ -266,33 +270,43 @@ export function createAiTableFill({ folder, storage = workbenchFor(folder), isMa
     }
     const recordId = config && recordIds.rows.get(id);
     if (!recordId) return '';
+    if (!storage.readOnly && isManualCustomerId(id) && deletions.get(id, fingerprintTarget(config))) return '';
     const url = new URL('https://feishu.cn/base/' + config.base);
     url.searchParams.set('table', config.table);
     url.searchParams.set('record', recordId);
     return url.href;
   }
 
-  async function existingRows(app, config, stopped, preserve) {
+  async function existingRows(app, config, stopped, preserve, verify) {
     const { base, table } = config;
     const idField = aiTableColumn(config.fieldMap, '客户编号');
     const rows = new Map();
     const cursors = new Set();
     let pageToken = '';
     do {
-      if (stopped()) return rows;
+      if (verify) verify();
+      else if (stopped()) return rows;
       const query = new URLSearchParams({ page_size: '500', ...(pageToken && { page_token: pageToken }) });
-      const { data } = await app.authorized(`/bitable/v1/apps/${base}/tables/${table}/records/search?${query}`,
-        { method: 'POST', payload: { field_names: [idField, ...(preserve?.columns || [])] } }) ?? {};
+      const response = await app.authorized(`/bitable/v1/apps/${base}/tables/${table}/records/search?${query}`,
+        { method: 'POST', payload: { field_names: [idField, ...(preserve?.columns || [])] },
+          ...(verify && { retryLimit: 0, retryInvalidToken: false, preSend: verify }) });
+      if (response?.code || response?.status >= 400) throw response;
+      const data = response?.data;
       const items = data?.items ?? (data?.total === 0 && data.has_more === false ? [] : undefined);
       if (!Array.isArray(items) || typeof data.has_more !== 'boolean') throw new Error('客户跟进总表索引响应缺少有效的 data/items');
       for (const item of items) {
         const key = item?.fields?.[idField];
+        if (verify && (!item?.fields || typeof item.record_id !== 'string' || !item.record_id.trim() ||
+            (Array.isArray(key) && !key.every(part => typeof part?.text === 'string')))) {
+          throw new Error('总表核对响应不完整');
+        }
         const id = Array.isArray(key) ? key.map(part => part?.text || '').join('') : key;
         if (!id) continue;
         if (typeof id !== 'string' || typeof item.record_id !== 'string' || !item.record_id) {
           throw new Error('客户跟进总表索引包含无效记录');
         }
-        if (rows.has(id)) throw new Error('客户跟进总表有重复客户编号 ' + id + '，请删掉多余的一行后重试');
+        if (rows.has(id)) throw Object.assign(new Error('客户跟进总表有重复客户编号 ' + id + '，请删掉多余的一行后重试'),
+          { code: 'DUPLICATE_CUSTOMER_ID' });
         rows.set(id, item.record_id);
         if (preserve) preserve.fields.set(id, item.fields);
       }
@@ -302,14 +316,23 @@ export function createAiTableFill({ folder, storage = workbenchFor(folder), isMa
       }
       cursors.add(pageToken);
     } while (pageToken);
+    // Compensation needs the actual search result, never cached recentCreates.
+    if (verify) return rows;
     if (!stopped()) {
       const key = targetKey(config);
       stateDoc.update(indexKey(config), previous => {
         // 刚确认的建行可能尚未出现在搜索索引中，避免相邻任务重复创建。
         const recentCreates = new Map(previous?.recentCreates);
         for (const [id, created] of recentCreates) {
+          if (rows.has(id) && isManualCustomerId(id) && rows.get(id) === created.recordId &&
+              now() - created.at < replicationGrace) continue;
           if (rows.has(id) || now() - created.at >= 5 * 60000) recentCreates.delete(id);
           else rows.set(id, created.recordId);
+        }
+        const target = fingerprintTarget(config);
+        for (const id of rows.keys()) if (isManualCustomerId(id) && deletions.get(id, target)) {
+          rows.delete(id);
+          recentCreates.delete(id);
         }
         return { rows: [...rows], recentCreates: [...recentCreates] };
       });
@@ -365,6 +388,25 @@ export function createAiTableFill({ folder, storage = workbenchFor(folder), isMa
 
   // 先落盘在途客户编号，断线、回执残缺或进程中断后禁止后台自动重发。
   const pendingKey = config => stableHash([config.tenantKey, config.base, config.table]);
+  function enqueueDeletion(lead) {
+    if (!isManualCustomer(lead)) return;
+    const { id, tenantKey } = lead;
+    const state = readState();
+    // If the target changed mid-create, keep the original destination for review.
+    const flight = Object.values(state.activeWrites || {}).find(item => item?.create?.id === id);
+    const config = flight?.create.target ?? settings();
+    if (!config?.base || !config.table || config.enabled === false) return;
+    const pending = pendingKey(config);
+    const index = stateDoc.get(indexKey(config));
+    const recent = new Map(index?.recentCreates).get(id);
+    const recordId = new Map(index?.rows).get(id) ?? recent?.recordId;
+    const active = state.activeWrites?.[JSON.stringify([pending, id])];
+    const awaitingUntil = !recordId && active?.until > now() ? active.until : null;
+    return deletions.enqueue(id, tenantKey, config, fingerprintTarget(config), {
+      recordId, awaitingUntil, createdAt: recent?.at,
+      locateAfter: !recordId && state.pendingWrites?.[pending]?.includes(id) ? now() + replicationGrace : null,
+    });
+  }
   function release(state, key, ids) {
     const other = (state.pendingWrites[key] || []).filter(id => !ids.includes(id));
     if (other.length) state.pendingWrites[key] = other;
@@ -468,24 +510,37 @@ export function createAiTableFill({ folder, storage = workbenchFor(folder), isMa
       held = new Set(writes[pending]);
       const known = create ? new Map(stateDoc.get(indexKey(config))?.rows) : null;
       // 手动核对可以解除未知回执，不能抢占另一个进程仍在等待的请求。
-      records = records.filter(({ id }) => (manual || !held.has(id)) && !known?.has(id) &&
+      records = records.filter(({ id }) => (!isManualCustomerId(id) || !deletions.get(id, key)) &&
+        (manual || !held.has(id)) && !known?.has(id) &&
         !(active[claimKey(id)]?.until > now()));
       customerIds = records.map(record => record.id);
-      for (const id of customerIds) active[claimKey(id)] = { claim, until: now() + 120000 };
+      const { tenantKey, base, table, fieldMap } = config;
+      for (const id of customerIds) active[claimKey(id)] = { claim, until: now() + 120000,
+        ...(create && isManualCustomerId(id) && { create: { id, target: { tenantKey, base, table, fieldMap } } }) };
       if (customerIds.length) writes[pending] = [...new Set([...held, ...customerIds])];
     });
     if (!records.length) return 0;
     function finishClaim(state) {
-      if (!customerIds.every(id => state.activeWrites?.[claimKey(id)]?.claim === claim)) {
-        throw new Error('总表写入任务已变化，请重新核对');
+      for (const id of customerIds) {
+        const active = state.activeWrites?.[claimKey(id)];
+        if (active?.claim === claim) delete state.activeWrites[claimKey(id)];
+        else if (active || !isManualCustomerId(id) || !deletions.get(id, key)) {
+          throw new Error('总表写入任务已变化，请重新核对');
+        }
       }
-      for (const id of customerIds) delete state.activeWrites[claimKey(id)];
     }
     const payload = { records: records.map(({ record_id, fields }) => ({ ...(record_id && { record_id }), fields })) };
+    const manualCreates = create ? customerIds.filter(isManualCustomerId) : [];
+    function preSend() {
+      // authorized() may have awaited a token since the SQLite claim.
+      if (stopped() || manualCreates.some(id => deletions.get(id, key))) {
+        throw Object.assign(new Error('总表建行已取消'), { definitelyNotSent: true });
+      }
+    }
     let body;
     try {
       body = await app.authorized(`/bitable/v1/apps/${config.base}/tables/${config.table}/records/${action}`,
-        { method: 'POST', payload, retryLimit: 0 });
+        { method: 'POST', payload, retryLimit: 0, ...(manualCreates.length && { preSend }) });
     } catch (error) {
       updateState(state => {
         finishClaim(state);
@@ -506,12 +561,19 @@ export function createAiTableFill({ folder, storage = workbenchFor(folder), isMa
       updateState(finishClaim);
       throw new Error('客户跟进总表写入批次返回的记录编号有误');
     }
+    const removed = new Set();
     updateState(state => {
       finishClaim(state);
       if (create) stateDoc.update(indexKey(config), previous => {
         const rows = new Map(previous?.rows), recentCreates = new Map(previous?.recentCreates);
         for (const [i, { id }] of records.entries()) {
           const recordId = returned[i].record_id;
+          if (isManualCustomerId(id) && deletions.bind(id, key, recordId)) {
+            removed.add(id);
+            rows.delete(id);
+            recentCreates.delete(id);
+            continue;
+          }
           rows.set(id, recordId);
           recentCreates.set(id, { recordId, at: now() });
         }
@@ -519,14 +581,20 @@ export function createAiTableFill({ folder, storage = workbenchFor(folder), isMa
       });
       const marks = state.fingerprintTarget === key ? state.fingerprints || {} : {};
       for (const [i, record] of records.entries()) {
-        if (markFields) marks[record.id] = fingerprint(record.record_id || returned[i].record_id, record.mark);
+        if (!create && isManualCustomerId(record.id) && deletions.get(record.id, key)) removed.add(record.id);
+        if (markFields && !removed.has(record.id)) marks[record.id] = fingerprint(record.record_id || returned[i].record_id, record.mark);
         else delete marks[record.id]; // basics 只写了部分字段，下轮重新核对整行。
       }
       release(state, pending, customerIds);
       Object.assign(state, { fingerprintTarget: key, fingerprints: marks,
         lastWriteTarget: targetKey(config), lastWrite: new Date(now()).toISOString() });
     });
-    if (create) for (const [i, { id }] of records.entries()) recordIds.rows.set(id, returned[i].record_id);
+    if (create) for (const [i, { id }] of records.entries()) {
+      if (removed.has(id)) {
+        // Queue behind this withRows job. Awaiting it here would deadlock.
+        void deleteRow(id, stopped)?.catch(() => logger.warn?.('[sales-inbox] 迟到建行回执待补偿'));
+      } else recordIds.rows.set(id, returned[i].record_id);
+    }
     return returned.length;
   }
 
@@ -802,43 +870,125 @@ export function createAiTableFill({ folder, storage = workbenchFor(folder), isMa
     });
   }
 
-  // Serialize with batch_create, including a row whose receipt arrives after local deletion.
-  function deleteRow(id, stopped = () => false) {
-    if (!isManualCustomerId(id) || stopped()) return;
-    const config = settings();
-    if (!config) return;
-    return withRows(async () => {
-      const app = feishu();
-      if (!app || guard(app, config, stopped)()) return;
-      const key = indexKey(config);
-      const recordId = new Map(stateDoc.get(key)?.rows).get(id);
-      if (!recordId) return;
-      try {
-        const result = await app.authorized(`/bitable/v1/apps/${config.base}/tables/${config.table}/records/${encodeURIComponent(recordId)}`,
-          { method: 'DELETE', retryLimit: 0 });
-        if (result?.data?.deleted !== true) throw new Error('飞书总表删除未确认');
-      } finally {
-        storage.transaction(() => {
-          stateDoc.update(key, index => {
-            if (!index) return;
-            return { ...index, rows: index.rows.filter(([customer]) => customer !== id),
-              recentCreates: (index.recentCreates ?? []).filter(([customer]) => customer !== id) };
-          });
-          updateState(state => {
-            if (state.fingerprints) delete state.fingerprints[id];
-            if (state.pendingWrites) release(state, pendingKey(config), [id]);
-          });
+  function clearRowIndex(row) {
+    const id = row.customer_id, key = 'rows:' + row.target_fingerprint;
+    const pending = pendingKey({ tenantKey: row.tenant_key, base: row.base_id, table: row.table_id });
+    storage.transaction(() => {
+      stateDoc.update(key, index => {
+        if (!index) return;
+        return { ...index, rows: (index.rows ?? []).filter(([customer]) => customer !== id),
+          recentCreates: (index.recentCreates ?? []).filter(([customer]) => customer !== id) };
+      });
+      updateState(state => {
+        if (state.fingerprints) delete state.fingerprints[id];
+        if (state.pendingWrites) release(state, pending, [id]);
+        if (state.activeWrites) delete state.activeWrites[JSON.stringify([pending, id])];
+      });
+    });
+    recordIds.rows.delete(id);
+    recordIds.missing.delete(id);
+    ownerMarks?.delete(id);
+  }
+
+  async function compensate(row, stopped) {
+    const id = row.customer_id, key = row.target_fingerprint;
+    const backoff = Math.min(300_000, 5000 * 2 ** Math.min(row.attempts - 1, 6));
+    const graceUntil = row.row_created_at == null ? 0 : row.row_created_at + replicationGrace;
+    let deleting = false;
+    function review(error, code = null) {
+      if (deletions.finish(row, 'manual_review', { error, code })) {
+        logger.warn?.('[sales-inbox] 手动客资总表删行待人工核对', {
+          customerId: id, targetFingerprint: key, reason: error, feishuCode: code,
         });
-        if (recordIds.key === targetKey(config)) {
-          recordIds.rows.delete(id);
-          recordIds.missing.delete(id);
-          ownerMarks?.delete(id);
+      }
+    }
+    function retry(status, error, code, earliest = 0) {
+      deletions.finish(row, status, { error, code, next: Math.max(now() + backoff, earliest) });
+    }
+    try {
+      const config = { tenantKey: row.tenant_key, base: row.base_id, table: row.table_id,
+        fieldMap: JSON.parse(row.field_map_json) };
+      const app = feishu?.();
+      if (fingerprintTarget(config) !== key) return review('删除目标与租户指纹不一致');
+      function verify() {
+        const current = settings();
+        if (!current || current.enabled === false || current.tenantKey !== row.tenant_key ||
+            fingerprintTarget(current) !== key || typeof app?.authorized !== 'function' || app !== feishu() ||
+            (app.tenantKey && app.tenantKey !== row.tenant_key)) {
+          throw Object.assign(new Error('目标表、租户或飞书授权已变更'), { code: 'TARGET_CHANGED' });
         }
+        if (!isManualCustomerId(id) || storage.getCustomer(id)) {
+          throw Object.assign(new Error('本地客户状态异常'), { code: 'CUSTOMER_CHANGED' });
+        }
+        const lease = deletions.get(id, key);
+        if (stopped() || lease.lease_token !== row.lease_token || lease.lease_until <= now()) {
+          throw new Error('删行任务已停止或租约过期');
+        }
+      }
+      // Even a cached id must not bypass duplicate detection. Only a confirmed
+      // fresh create can be ahead of the search replica.
+      const rows = await existingRows(app, config, stopped, null, verify);
+      verify();
+      const found = rows.get(id);
+      if (found) {
+        if (row.status === 'pending_delete' && row.record_id && row.record_id !== found && now() < graceUntil) {
+          return review('新建行回执与检索行号冲突，禁止自动删行');
+        }
+        if (row.record_id !== found && !deletions.located(row, found)) return;
+        row.record_id = found;
+      } else if (row.status !== 'pending_delete' || !row.record_id || now() >= graceUntil) {
+        if (now() < graceUntil) return retry('pending_locate', '等待建行索引同步', row.last_feishu_code, graceUntil);
+        return deletions.finish(row, 'deleted', { code: row.last_feishu_code });
+      } else if ([...rows.values()].includes(row.record_id)) {
+        return review('建行回执与客户编号不一致');
+      }
+      deleting = true;
+      const result = await app.authorized(`/bitable/v1/apps/${config.base}/tables/${config.table}/records/${encodeURIComponent(row.record_id)}`,
+        { method: 'DELETE', retryLimit: 0, retryInvalidToken: false, preSend: verify });
+      if (result?.code || result?.status >= 400 || result?.data?.deleted !== true) throw result;
+      deletions.finish(row, 'deleted');
+    } catch (error) {
+      const http = Number(error?.httpStatus ?? error?.diagnostic?.httpStatus ?? error?.status ?? error?.statusCode);
+      const code = Number(error?.code) || ([400, 401, 403, 404, 429].includes(http) ? http : null);
+      if (error?.code === 'DUPLICATE_CUSTOMER_ID') return review('客户编号重复，禁止自动删行');
+      if (['TARGET_CHANGED', 'CUSTOMER_CHANGED'].includes(error?.code)) return review(error.message);
+      if (http === 429 || [429, 99991400, 1254290].includes(code)) {
+        return retry(deleting ? 'pending_delete' : 'pending_locate', '飞书限流', code,
+          now() + (Number(error?.retrySeconds) || 0) * 1000);
+      }
+      if (isFeishuPermissionDenied(error) || error?.invalidToken || [401, 403].includes(http)) {
+        return review('飞书授权失效或权限不足', code);
+      }
+      if (deleting && code === 1254043) {
+        // A not-found response alone is never proof. Re-scan on the next pass.
+        return retry('pending_locate', '飞书记录不存在，待按编号复核', code, graceUntil);
+      }
+      if ([400, 404].includes(http) ||
+          [400, 401, 403, 1254040, 1254041, 1254006, 99991663, 99991665, 99991677].includes(code)) {
+        return review('请核对飞书授权、表及字段配置', code);
+      }
+      retry('unknown', '飞书操作结果未确认，待按编号复核', code);
+    } finally {
+      clearRowIndex(row);
+    }
+  }
+
+  function processDeletions(stopped, id) {
+    if (storage.readOnly || stopped()) return;
+    return withRows(async () => {
+      for (const candidate of deletions.due(id)) {
+        if (stopped()) break;
+        const row = deletions.claim(candidate);
+        if (row) await compensate(row, stopped);
       }
     });
   }
+  function deleteRow(id, stopped = () => false) {
+    if (isManualCustomerId(id)) return processDeletions(stopped, id);
+  }
+  const tickDeletions = (stopped = () => false) => processDeletions(stopped);
 
-  return { tick, basics, sync, run, deleteRow, recordUrl, lookupUrl, status: () => {
+  function status() {
     const config = settings();
     if (!config) return { ...unconfigured, running: false, incremental: emptyIncremental() };
     const { last, lastReportTarget, lastRunDate, lastTarget, lastWrite, lastWriteTarget, incremental, incrementalTarget } = readState();
@@ -848,5 +998,7 @@ export function createAiTableFill({ folder, storage = workbenchFor(folder), isMa
       incremental: incrementalTarget === fingerprintTarget(config) ? incremental : emptyIncremental(),
       ...((lastReportTarget === key || legacy && !lastReportTarget) && { last }),
       ...((lastTarget === key || legacy && !lastTarget) && { lastRunDate }) };
-  } };
+  }
+  return { tick, basics, sync, run, recordUrl, lookupUrl, status,
+    enqueueDeletion, deleteRow, tickDeletions, deletionStatus: deletions.summary };
 }
