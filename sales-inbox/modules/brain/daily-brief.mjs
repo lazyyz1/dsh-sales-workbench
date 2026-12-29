@@ -439,13 +439,19 @@ function sections({ meta:m, periodFlow:f, cohortSection:c, currentStock:s, bossD
   ];
 }
 
-export function formatBossDailyBriefText(brief) {
-  return ['经营简报 · '+brief.meta.businessDate,...sections(brief,plain).map(lines => lines.join('\n'))].join('\n\n');
+const commentTitle = 'AI 公共经营短评（仅供参考）';
+
+export function formatBossDailyBriefText(brief, { aiComment } = {}) {
+  const parts = sections(brief,plain);
+  if (aiComment) parts.push([commentTitle,aiComment]);
+  return ['经营简报 · '+brief.meta.businessDate,...parts.map(lines => lines.join('\n'))].join('\n\n');
 }
 
-export function buildBossDailyBriefCard(brief) {
+export function buildBossDailyBriefCard(brief, { aiComment } = {}) {
+  const parts = sections(brief,safeMd);
+  if (aiComment) parts.push([commentTitle,aiComment]);
   return { schema:'2.0', header:{ template:'blue', title:{ tag:'plain_text', content:'经营简报 · '+plain(brief.meta.businessDate) } },
-    body:{ elements:sections(brief,safeMd).map(([title,...lines]) => ({
+    body:{ elements:parts.map(([title,...lines]) => ({
       tag:'markdown', content:['**'+title+'**',...lines].join('\n'),
     })) } };
 }

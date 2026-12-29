@@ -1,10 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { withinSignal } from '../../ai-shadow.mjs';
 import { validOpenId } from '../directives/notifications/feishu-card.mjs';
 import { sendPrivateFeishuCard } from '../directives/notifications/private-card-transport.mjs';
 import { readSnapshot } from '../mobile-api/shared.mjs';
 import { switchHash } from '../read-tools/policy.mjs';
 import { listEligibleDailyBriefBosses, resolveDailyBriefBoss } from './channel-auth.mjs';
 import { briefPeriod, buildBossDailyBriefCard, buildOnlineBossDailyBrief } from './daily-brief.mjs';
+import { sanitizePublicBriefInput, verifyPublicBriefComment } from './daily-brief-ai.mjs';
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const keyOf = row => [row.tenant_key,row.boss_person_id,row.business_date];
@@ -17,7 +19,6 @@ const unmapped = 'OPEN_ID_UNMAPPED';
 export function createBossDailyBriefDelivery({ storage, accounts, sourceEnv = {}, explicitBoss, companyIdentity,
   configuredCorps, cohortCheckpoint, feishu, sandbox, enabled = () => false, now = Date.now, logger = console,
   backfillCutoffHour = 10, buildAiComment = null }) {
-  // buildAiComment is reserved for Wave 2. Wave 1 always sends the deterministic card.
   if (!Number.isInteger(backfillCutoffHour) || backfillCutoffHour < 0 || backfillCutoffHour > 22)
     throw new RangeError('INVALID_BACKFILL_CUTOFF');
   const auth = { accounts, sourceEnv, explicitBoss, companyIdentity };
@@ -127,6 +128,21 @@ export function createBossDailyBriefDelivery({ storage, accounts, sourceEnv = {}
     }));
   }
 
+  async function optionalComment(brief) {
+    try {
+      if (sourceEnv.DSH_SALES_PAUSE_AI === '1' || storage.read(db => db.isTransaction)) return null;
+      // No private fields or references to the deterministic card cross the hook boundary.
+      const { tenantKey, businessDate } = brief.meta;
+      const input = sanitizePublicBriefInput(brief);
+      const signal = AbortSignal.timeout(10_000);
+      const raw = await withinSignal(buildAiComment({ meta:{ tenantKey,businessDate }, ...input },{ signal }),signal);
+      if (sourceEnv.DSH_BOSS_DAILY_BRIEF_AI !== '1' || sourceEnv.DSH_SALES_PAUSE_AI === '1') return null;
+      return verifyPublicBriefComment(raw,sanitizePublicBriefInput(brief));
+    } catch {
+      return null;
+    }
+  }
+
   async function deliver(job, paused) {
     const switches = switchHash(sourceEnv);
     const preSend = () => check(job,paused,switches);
@@ -136,7 +152,9 @@ export function createBossDailyBriefDelivery({ storage, accounts, sourceEnv = {}
     try {
       const brief = buildOnlineBossDailyBrief({ ...auth, storage, configuredCorps, cohortCheckpoint,
         personId:job.boss_person_id, at:now(), businessDate:job.business_date });
-      card = buildBossDailyBriefCard(brief);
+      const aiComment = sourceEnv.DSH_BOSS_DAILY_BRIEF_AI === '1' && typeof buildAiComment === 'function'
+        ? await optionalComment(brief) : null;
+      card = buildBossDailyBriefCard(brief,{ aiComment });
     } catch (error) {
       const denied = error.message === 'CONTEXT';
       return finish(job,{ outcome:denied ? 'blocked' : 'failed',
