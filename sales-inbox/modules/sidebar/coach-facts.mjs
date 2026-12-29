@@ -5,6 +5,7 @@ import { RequestError } from '../../core/request-error.mjs';
 import { tokens } from './knowledge-index.mjs';
 import { fingerprint } from './coach-conversations.mjs';
 import { turnQuote } from './coach-basis.mjs';
+import { scanAmounts } from './coach-prices.mjs';
 
 const compact=text=>text.normalize('NFKC').replace(/[\s\p{Cf}*_]/gu,'');
 const stamp=t=>fingerprint(['turn',t.evidenceId,t.version]);
@@ -112,17 +113,29 @@ function violatesAction(guard,sentence,draft) {
 // Only an actual background quotation, attributed as an accomplished commitment,
 // is evidence of a false attribution. A status verb alone proves nothing.
 function misattributed(source,sentence) {
-  if (!source.background || !source.layers || conditional.test(sentence) ||
-      !/(客户|对方|您|你|他|她).{0,12}(?:承诺|答应|同意|确认|约好|说好|保证)/.test(sentence) ||
-      /还没|没有|并未|尚未|不曾|未核|待核|转述|是否/.test(sentence)) return false;
+  if (!source.background || !source.layers) return false;
+  // compact 已将全角方括号转为半角。报价占位符不表达客户是否承诺。
+  const claim=sentence.replace(/\[待核价\]/g,'');
+  if (conditional.test(claim) ||
+      !/(客户|对方|您|你|他|她).{0,12}(?:承诺|答应|同意|确认|约好|说好|保证)/.test(claim) ||
+      /还没|没有|并未|尚未|不曾|未核|待核|转述|是否|(?:没|未|不)(?:承诺|答应|同意|确认|约好|说好|保证)/.test(claim)) return false;
   const {messages=[],quotes=[],longTermFacts=[]}=source.layers;
   const material=[...messages,...quotes,...longTermFacts];
   const normalize=s=>compact(s).replace(/[\p{P}]/gu,'');
   const text=normalize(sentence);
   return material.some(r=>{
     if (!r.backgroundOnly) return false;
-    const quote=normalize(r.text || r.value || '');
-    return quote.length>=4 && text.includes(quote) && !material.some(other=>
+    const raw=r.text || r.value || '';
+    const quote=normalize(raw);
+    if (quote.length<4) return false;
+    if (!text.includes(quote)) {
+      if (claim===sentence) return false;
+      // 同一金额解析器只替换原话中的金额位置，不能把占位符当任意文字通配符。
+      let masked=raw;
+      for (const {start,end} of scanAmounts(raw).reverse()) masked=masked.slice(0,start)+'［待核价］'+masked.slice(end);
+      if (!text.includes(normalize(masked))) return false;
+    }
+    return !material.some(other=>!other.backgroundOnly &&
       other.direction==='incoming' && normalize(other.text).includes(quote));
   });
 }
@@ -141,7 +154,7 @@ export function unsafeAdvice(source,text,draft=false) {
 }
 
 export function screenAnswer(source,answer) {
-  const drafts=answer.drafts.filter(d=>!unsafeAdvice(source,d.text,true));
+  const drafts=(answer.drafts ?? []).filter(d=>!unsafeAdvice(source,d.text,true));
   const clean=sentences(answer.text).filter(s=>!unsafeAdvice(source,s)).join('').trim();
   if (/[\p{L}\p{N}]/u.test(clean)) return {...answer,text:clean,drafts};
   const text=source.guard.visitCancelled?'到访已取消，请先用微信文字核对客户当前意愿。':

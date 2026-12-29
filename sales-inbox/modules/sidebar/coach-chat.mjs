@@ -10,7 +10,7 @@ import { createCustomerAccess } from '../mobile-api/customer-access.mjs';
 import { assertSalesTenant, boundedText, fields, invalid, missing, mobileTenantRoute, parameters, readSnapshot, wrongMethod } from '../mobile-api/shared.mjs';
 import { changed, fingerprint } from './coach-chat-scope.mjs';
 import { chatModeFor, listChats, readChat } from './coach-chat-store.mjs';
-import { freshDirectSync } from './coach-direct-answer.mjs';
+import { freshDirectSync, matchesDirectAnswer } from './coach-direct-answer.mjs';
 import { canAnswerWithoutLookup, suggestions, resolveIntent, understandingContext } from './coach-chat-intent.mjs';
 import { isOfficialPricingSource, pricingOptions, projectKnowledge, scanUnauthorizedPromises, screenUnauthorizedPromises } from './pricing-source-guard.mjs';
 import { matchingStrategies, screensCoachStream } from './coach-model.mjs';
@@ -101,9 +101,10 @@ export function reviewDraftPrices(row,index,pricing={},currentStamps,now=Date.no
   const {body,note}=snapshotParts(row);
   if (answer.answerMode === 'official_direct') {
     // 旧回执只能复核，不能借新段落补签。任一依据失效时整条直返撤标并遮价。
-    const currentSync=used.find(source=>source.sync)?.sync ?? row.meta.knowledgeSync;
+    const currentSync=used.find(source=>source.sync)?.sync;
+    const issuedAt=row.at ? ()=>Date.parse(row.at) : now;
     const valid=!row.stale && !answer.stale && !row.priceStale && !answer.priceStale &&
-      (row.meta.knowledgeSync===undefined || row.meta.knowledgeSync?.state==='ready') && freshDirectSync(currentSync,now) &&
+      freshDirectSync(row.meta.knowledgeSync,issuedAt) && freshDirectSync(currentSync,now) &&
       answer.priceVerification?.priceUnverified===false && Array.isArray(answer.priceVerification.citations) &&
       Array.isArray(answer.refs) && answer.refs.length && used.length===answer.refs.length && used.length===row.references.length &&
       answer.priceVerification.citations.every(ref=>answer.refs.includes(ref)) &&
@@ -111,7 +112,7 @@ export function reviewDraftPrices(row,index,pricing={},currentStamps,now=Date.no
         source.pricingProducts?.every(product=>isOfficialPricingSource(product,pricing)) &&
         row.meta.knowledge.some(k=>k.ref===source.ref && k.url===source.url && k.title===source.title) &&
         freshDirectSync(source.sync,now));
-    const verified=valid && verifyPrices(body,used,answer.priceVerification.citations,
+    const verified=valid && matchesDirectAnswer(body,used) && verifyPrices(body,used,answer.priceVerification.citations,
       {...pricing,strict:true,partial:true,replay:true});
     if (verified && !verified.priceVerification.priceUnverified && verified.text===body) {
       return {...row,meta:{...row.meta,knowledgeSync:currentSync},answer:{...answer,...verified}};
@@ -202,8 +203,13 @@ export async function answerChat({ options, personId, pricing=pricingOptions(opt
   } else {
     // 只有内置逐句审核器可以边生成边发出正文。
     const deliver=buffer ? (name,data)=>name==='delta'?Promise.resolve():send(name,data) : send;
-    answer=await whileActive(signal, () => generate(boundedContext(modelContext), signal, deliver, () => {},pricing));
+    // 仅内置解析器使用原始归因和联系限制，不写入模型上下文。
+    const factSource=screened && prepared.guard ? {
+      guard:prepared.guard,policy:prepared.policy,layers:prepared.layers,background:prepared.background,
+    } : undefined;
+    answer=await whileActive(signal, () => generate(boundedContext(modelContext), signal, deliver, () => {},pricing,factSource));
     if (!screened) {
+      if (prepared.guard) answer=screenAnswer(prepared,answer);
       const settings={...pricing,strict:true,reports:customerAmounts(context,pricing),question,accept:selection?.allowOutput};
       const checkText=(item,partial)=>{
         const supplied=selection ? officialRefs(item.refs,knowledge) : item.refs ?? [];

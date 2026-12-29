@@ -233,11 +233,12 @@ function prices(text, lookup, source, strict = false) {
 
 // 用同一个金额解析器识别问句中的价格指代，数字本身不能充当报价依据。
 const scan=text=>prices(text,()=>new Set(),undefined,true);
+export { scan as scanAmounts };
 export const hasAmountEvidence=item=>item.quoteFacts.length>0 || factEvidence([item],scan).size>0;
 export const customerAmounts=(context,options={})=>reportedValues(customerInputs(context,options.tenantKey),scan);
 
 export function mentionedAmounts(text) {
-  const amounts=prices(text,()=>new Set(),undefined,true);
+  const amounts=scan(text);
   return new Set(amounts.filter(a=>a.key!==null).map(a=>a.key));
 }
 

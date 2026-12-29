@@ -201,6 +201,10 @@ export function asksPrivate(value) {
   return !/怎么|怎样|如何|何时|几点|什么时候|什么是|是什么|提交时间|上交时间|截止|提交要求|流程|步骤|制度|规范|规则|写法|模板|格式|示例|填写|书写|要写|应填|要填|要记|记录什么|包含什么|包括什么|包括哪些|操作|说明|归档要求|哪些字段|哪些信息|哪些材料|必填项|改写|精简|总结|润色|展开|改短/.test(text);
 }
 
+// 检索和按指纹回读保留同一份 quoteFacts。原始列只供直返核对，不随模型 JSON 或历史回执传递。
+const priceOrigins=new WeakMap();
+export const originalPriceRow=facts=>priceOrigins.get(facts);
+
 export function buildKnowledgeIndex(pages,scope) {
   const auth={tenantKey:scope.tenantKey ?? scope.tenant};
   // 在提取别名、归属和冲突之前过滤，防止被排除的行改变其他官方段落的解析。
@@ -286,6 +290,9 @@ export function buildKnowledgeIndex(pages,scope) {
         const band=staffBand(row.sectionPath?.at(-1) || row.section) || staffBand(row.text);
         if (band) bands.set(block,band);
         block.quoteFacts=row.heading && (!pricing || first.length!==1) ? [] : catalogPrices({...block,official},products,row);
+        if (block.quoteFacts.length && excerpt===row.text) {
+          priceOrigins.set(block.quoteFacts,{text:row.text,column,headers:row.headers,cells:row.cells});
+        }
         // 官方说明中的流水、学费类比可以按原用途核实。它们没有报价事实，不能反推售价。
         block.official=official || allowed(page) && !/案例|复盘|实战经验/.test(path) && hasAmountEvidence(block);
         if (row.heading) headings.add(block);

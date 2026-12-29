@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { sidebarKnowledge } from '../../feishu-reply-knowledge.mjs';
 import { scanTextRedlines } from '../evidence-guard/redline.mjs';
 import { chatModeFor } from './coach-chat-store.mjs';
-import { mentionedAmounts, verifyPrices } from './coach-prices.mjs';
-import { asksPrivate } from './knowledge-index.mjs';
+import { scanAmounts, verifyPrices } from './coach-prices.mjs';
+import { asksPrivate, originalPriceRow } from './knowledge-index.mjs';
 import { isOfficialPricingSource, scanUnauthorizedPromises } from './pricing-source-guard.mjs';
 
 const compact = text => typeof text === 'string' ? text.normalize('NFKC').toLowerCase().replace(/\s+/g,'') : '';
@@ -13,10 +13,7 @@ const directory = /^(?:(?:都?有哪些|所有的?|全部的?|各款)(?:在售�
 const quote = /^(.+?)(?:的)?(?:官方|标准)?(?:多少钱|什么价|怎么收费|如何收费|(?:价格|报价|收费|售价|费用|学费)(?:是?多少(?:钱)?)?|(?:报价)?(?:档位|计费单位|适用条件)(?:有哪些|是什么)?)$/;
 
 export function freshDirectSync(sync, now = Date.now) {
-  if (sync === undefined) return true;
-  if (sync?.state !== 'ready') return false;
-  if (sync.syncedAt === undefined) return true;
-  if (typeof sync.syncedAt !== 'string') return false;
+  if (sync?.state !== 'ready' || typeof sync.syncedAt !== 'string') return false;
   const age = now() - Date.parse(sync.syncedAt);
   return age >= 0 && age < 5 * 60_000;
 }
@@ -39,8 +36,7 @@ function queryFor(input, prepared) {
 const safeText = text => !scanUnauthorizedPromises(text).length &&
   scanTextRedlines(text).hits.every(hit => hit.level !== 'P0');
 
-// quoteFacts 未编码的资格、时间和优惠限制，不能当作无条件的标准价。
-const restricted = /仅限|只限|限于|仅适用|只适用|方可|须满足|需满足|老学员|新学员|新客|老客|续费|续报|限时|截至|截止|早鸟|折扣|优惠|特价|活动价|内部价|另计|另收|不含税|未税|起订|满\d|限\d|\d+折/;
+const amountText=key=>Math.floor(key/100)+(key%100 ? '.'+String(key%100).padStart(2,'0') : '')+'元';
 
 function quoteLine(product, fact, source) {
   const { key, group, grade, count, minimum, kind, from, project, per, units } = fact;
@@ -61,9 +57,78 @@ function quoteLine(product, fact, source) {
     joint && (source.includes('同期联报') ? '同期联报' : '联报'), level, people, kind,
     per && !units.includes('家') && '每家',
   ].filter(Boolean).join('');
-  const amount = Math.floor(key/100) + (key%100 ? '.'+String(key%100).padStart(2,'0') : '');
-  return product.name + (label ? '（'+label+'）' : '') + ' ' + amount + '元' +
+  return product.name + (label ? '（'+label+'）' : '') + ' ' + amountText(key) +
     units.map(unit => '/'+unit).join('') + (from ? '起，按工程量核定' : '') + '。';
+}
+
+const priceLabel=/官方报价|标准价|价格|售价|学费|单价|费用|报价|收费|定价|核准价|金额/;
+const priceHeader=new RegExp('^(?:'+priceLabel.source+')$');
+
+function priceContent(origin,product) {
+  const {text,cells,headers,column}=origin;
+  const names=[product.name,...(product.aliases ?? [])].map(compact).filter(Boolean);
+  if (!cells) {
+    const value=compact(text).replace(/^(?:产品名称|产品名|产品|课程名称|项目名称):/,'');
+    const name=names.sort((a,b)=>b.length-a.length).find(n=>value.startsWith(n));
+    return name ? value.slice(name.length) : value;
+  }
+  if (!Number.isInteger(column) || column<0 || !names.includes(compact(cells[column]))) return;
+  // 飞书文档保留空列，电子表格略过空列，旧快照只拼列值。必须能还原整行。
+  const labeled=cells.map((v,i)=>(headers[i] || '第'+(i+1)+'列')+'：'+v);
+  if (![labeled.join('；'),labeled.filter((_,i)=>cells[i]).join('；'),cells.join('；')].includes(text)) return;
+  const fees=[];
+  for (const [i,value] of cells.entries()) {
+    if (i===column) continue;
+    const header=compact(headers[i]);
+    if (priceHeader.test(header)) {
+      if (compact(value)) fees.push(value);
+    } else if (header!=='备注' || !['','无'].includes(compact(value))) return;
+  }
+  return fees.join('；');
+}
+
+// 只归一化等价写法和排版。按原顺序逐笔比对，额外的数字、单位、档位或说明都不能消失。
+const labels=new RegExp(priceLabel.source,'g');
+const tierNumbers={单:1,一:1,两:2,二:2,三:3,四:4,五:5};
+const terms=text=>compact(text).replace(/[(),;:、。]/g,'').replace(labels,'')
+  .replace(/[单一两二三四五](?=家|人)/g,n=>tierNumbers[n]).replace(/合报/g,'联报')
+  .replace(/每家(\d+(?:\.\d+)?元)/g,'$1/家')
+  .replace(/起步价(\d+(?:\.\d+)?元)按工程量核定/g,'$1起按工程量核定');
+
+function directPriceLines(row) {
+  const facts=row.quoteFacts, origin=originalPriceRow(facts);
+  if (!origin || origin.text!==row.text || row.pricingProducts?.length!==1) return;
+  const [product]=row.pricingProducts;
+  const content=priceContent(origin,product);
+  if (!content) return;
+  const amounts=scanAmounts(content);
+  if (!amounts.length || amounts.length!==facts.length) return;
+  const lines=[];
+  let normalized='',cursor=0;
+  for (const [i,{key,start,end}] of amounts.entries()) {
+    const fact=facts[i];
+    if (fact.product!==product.productId || fact.key!==key) return;
+    const line=quoteLine(product,fact,row.text);
+    if (!line) return;
+    lines.push(line);
+    normalized+=content.slice(cursor,start)+amountText(key);
+    cursor=end;
+  }
+  const rendered=lines.map(line=>line.slice(product.name.length)).join('');
+  if (terms(normalized+content.slice(cursor))===terms(rendered)) return lines;
+}
+
+export function matchesDirectAnswer(body,sources) {
+  // 纯目录只列产品名。价格回执必须能用每个原段重新生成全部档位，不能只核对金额。
+  const names=new Set(sources.flatMap(row=>row.pricingProducts.map(p=>p.name)));
+  if (body==='现行产品有'+[...names].join('、')+'。') return true;
+  const lines=new Set();
+  for (const source of sources) {
+    const rendered=directPriceLines(source);
+    if (!rendered) return false;
+    for (const line of rendered) lines.add(line);
+  }
+  return [...lines].join('\n')===body;
 }
 
 function buildAnswer(query, result, catalog, pricing) {
@@ -90,11 +155,11 @@ function buildAnswer(query, result, catalog, pricing) {
     for (const row of rows) {
       const facts = row.quoteFacts?.filter(f => f.product === p.productId);
       if (!facts?.length) continue;
-      if (!usable(row) || restricted.test(compact(row.text))) return;
-      const amounts = mentionedAmounts(row.text);
-      for (const fact of facts) {
-        if (!amounts.has(fact.key)) return;
-        const line = quoteLine(p,fact,row.text);
+      if (!usable(row)) return;
+      const rendered=query.price && directPriceLines(row);
+      if (query.price && !rendered) return;
+      for (const [i,fact] of facts.entries()) {
+        const line = query.price ? rendered[i] : quoteLine(p,fact,row.text);
         const scope = JSON.stringify([fact.group,fact.grade,fact.count,fact.minimum]);
         if (!line || tiers.has(scope) && tiers.get(scope) !== line) return;
         tiers.set(scope,line);
@@ -127,7 +192,7 @@ export async function tryDirectAnswer({ input, prepared, turn, pricing, loadKnow
   const query = queryFor(input,prepared);
   if (!query) return;
   const { question, requestId, generation } = input;
-  // 兼容没有 sync 的加载器。sidebarKnowledge 在此情况下不会转发命中与冲突标记。
+  // 直接核对投影前的同步状态和冲突标记。
   let snapshot;
   const result = await sidebarKnowledge(async (...args) => {
     snapshot = await loadKnowledge(...args);

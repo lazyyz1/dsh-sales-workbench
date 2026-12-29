@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { answerChat } from '../sales-inbox/modules/sidebar/coach-chat.mjs';
+import { createCoachModel } from '../sales-inbox/modules/sidebar/coach-model.mjs';
 import { unsafeAdvice, screenAnswer } from '../sales-inbox/modules/sidebar/coach-facts.mjs';
 import { contactPolicy } from '../sales-inbox/customer-ai-context.mjs';
 import { filterFinancial, publicArchive } from '../sales-inbox/customer-finance.mjs';
@@ -146,7 +147,20 @@ test('短金额不误伤日期、规模、时长或更大的数字，财务字�
   }
 });
 
-test('无硬限制时 delta 先于生成完成，限制电话或取消到访时仅输出筛后内容，最终 answer 独立复核',async()=>{
+test('报价占位符不能豁免假承诺，保留真正的否定、核实和客户本人原话',()=>{
+  for (const amount of ['五百元','［待核价］']) {
+    const claim='周末先交'+amount+'订金。';
+    assert.equal(unsafeAdvice(source,'客户已承诺'+claim),true);
+    for (const prefix of ['客户尚未确认是否','客户还没答应','客户是否承诺','客户未核对是否承诺','客户未确认','客户没承诺']) {
+      assert.equal(unsafeAdvice(source,prefix+claim),false,prefix);
+    }
+    const confirmed={...source,layers:{...source.layers,quotes:[{text:'周末先交五百元订金',direction:'incoming'}]}};
+    assert.equal(unsafeAdvice(confirmed,'客户已承诺'+claim),false);
+  }
+  assert.equal(unsafeAdvice(source,'客户已承诺周末先交［待核价］学费。'),false);
+});
+
+test('自定义生成器先缓冲再审核原句和草稿，核价后只发安全正文',async()=>{
   for (const guard of [{},{textOnly:true},{visitCancelled:true}]) {
     const order=[];
     const layers={contactPolicy:guard,longTermFacts:[],messages:[],quotes:[{text:'周末先交五百元订金',backgroundOnly:true}]};
@@ -161,12 +175,95 @@ test('无硬限制时 delta 先于生成完成，限制电话或取消到访时�
         if(context.mode==='understanding') return {};
         for(const text of pieces) await send('delta',{text});
         order.push('生成完成');
-        return {text:pieces.join(''),refs:[],drafts:[]};
+        return {text:pieces.join(''),refs:[],drafts:[{text:pieces[1]}]};
       }},
     });
-    assert.deepEqual(order,guard.textOnly || guard.visitCancelled ? ['生成完成',pieces[0]] : [...pieces,'生成完成']);
+    assert.deepEqual(order,['生成完成',pieces[0]]);
     assert.equal(result.answer.text,pieces[0]);
+    assert.deepEqual(result.answer.drafts,[]);
+    assert.deepEqual(result.answer.priceVerification,{priceUnverified:false,citations:[]});
   }
+});
+
+test('正文全部被筛除时自定义生成器只发无引用兜底，内置流拦截违规联系且不发增量',async()=>{
+  const input={question:'如何跟进',customerId:'c',pastedText:'',requestId:'blocked',batchIds:[],contextBatchIds:[]};
+  const deltas=[];
+  const run=generate=>answerChat({
+    input,prepared:{...source,...source.layers,screenshots:[],turns:[],batchVersions:new Map(),materialStamps:[]},
+    turn:{conversationId:'c'},context:{...source.layers,customer:{},turns:[],screenshots:[],question:input.question},
+    signal:AbortSignal.timeout(5000),check:async()=>{},open(){},
+    send(name,data){if (name==='delta') deltas.push(data.text);},
+    options:{generate,loadKnowledge:async()=>({candidates:[],status:'ok'})},
+  });
+  const {answer}=await run(async c=>c.mode==='understanding'?{}:{
+    text:'客户已承诺周末先交五百元订金。',refs:['K1'],drafts:[],priceVerification:{priceUnverified:true,citations:['K1']},
+  });
+  assert.deepEqual(deltas,[answer.text]);
+  assert.match(answer.text,/到访已取消/);
+  assert.deepEqual(answer.refs,[]);
+  assert.deepEqual(answer.priceVerification,{priceUnverified:false,citations:[]});
+  deltas.length=0;
+  const model=createCoachModel({
+    modelOptions:()=>({apiKey:'fixture',model:'fixture'}),sandbox:{check(){}},
+    ai:{admit(){},settle(){},view:()=>({daily:{limit:1,used:0}})},
+    fetchImpl:async ()=>{
+      const content=JSON.stringify({text:'先给客户致电。邀请他周六到访。'});
+      return new Response('data: '+JSON.stringify({choices:[{delta:{content}}]})+'\n\ndata: [DONE]\n\n');
+    },
+  });
+  const streamed=await run(model);
+  assert.deepEqual(deltas,[streamed.answer.text]);
+  assert.match(streamed.answer.text,/到访已取消/);
+  assert.doesNotMatch(streamed.answer.text,/致电|邀请他周六到访/);
+  assert.deepEqual(streamed.answer.refs,[]);
+  assert.deepEqual(streamed.answer.priceVerification,{priceUnverified:false,citations:[]});
+});
+
+test('内置模型在 SSE 结束前发送安全句，跨帧假承诺不进入增量、正文或草稿，核实句保留并遮价',async()=>{
+  const guard={},layers={...source.layers,contactPolicy:guard};
+  const prepared={guard,layers,background:true,policy:{privateMarker:'仅供服务端审核'},
+    ...layers,screenshots:[],turns:[],batchVersions:new Map(),materialStamps:[]};
+  const order=[],safe='先了解情况。',bad='客户已承诺周末先交五百元订金。';
+  const check='客户尚未确认是否周末先交五百元订金。';
+  const masked=check.replace('五百元','［待核价］');
+  const frame=row=>'data: '+JSON.stringify({choices:[{delta:{content:JSON.stringify(row)+'\n'}}]})+'\n\n';
+  const done='data: [DONE]\n\n';
+  let finish;
+  const generate=createCoachModel({
+    modelOptions:()=>({apiKey:'fixture',model:'fixture'}),sandbox:{check(){}},ai:{admit(){},settle(){}},
+    fetchImpl:async (_,init)=>{
+      const prompt=JSON.parse(init.body).messages[1].content;
+      assert.doesNotMatch(prompt,/仅供服务端审核|"factSource"|"guard"|"layers"|"background"/);
+      if (JSON.parse(prompt).mode==='understanding') return new Response(frame({
+        query:'',products:[],purpose:'draft',all:false,price:false,draft:true,custom:false,discovery:false,objection:false,
+      })+done);
+      return new Response(new ReadableStream({start(controller){
+        const push=text=>controller.enqueue(new TextEncoder().encode(text));
+        push(frame({text:safe})+frame({text:bad.slice(0,9)}));
+        // 收到首句前不给后半段和 DONE，避免把缓冲到流结束误判成逐句输出。
+        finish=()=>{
+          order.push('续传');
+          push(frame({text:bad.slice(9)})+frame({text:check})+frame({drafts:[{text:bad},{text:check}]})+done);
+          controller.close();
+        };
+      }}));
+    },
+  });
+  const input={question:'怎么回复',customerId:'c',pastedText:'',requestId:'sse',batchIds:[],contextBatchIds:[]};
+  const {answer}=await answerChat({
+    input,prepared,turn:{conversationId:'c'},context:{...layers,customer:{},turns:[],screenshots:[],question:input.question},
+    signal:AbortSignal.timeout(5000),check:async()=>{},open(){},
+    send(name,data){
+      if (name!=='delta') return;
+      order.push(data.text);
+      if (order.length===1) finish();
+    },
+    options:{generate,loadKnowledge:async()=>({candidates:[],status:'ok'})},
+  });
+  assert.deepEqual(order,[safe,'续传',masked]);
+  assert.equal(answer.text,safe+masked);
+  assert.deepEqual(answer.drafts.map(d=>d.text),[masked]);
+  for (const item of [answer,...answer.drafts]) assert.deepEqual(item.priceVerification,{priceUnverified:true,citations:[]});
 });
 
 test('审查补充：换个说法的停止联系、到访改动和催促仍能识别', () => {
