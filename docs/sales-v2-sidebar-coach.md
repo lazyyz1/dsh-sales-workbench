@@ -2,6 +2,12 @@
 
 > 对话式接口供新版客户端使用，原客户军师和通用问答协议保留。上线进度见[线上现状](CURRENT-STATUS.md)。
 
+## 语音输入（阶段 1 本地候选）
+
+`POST /sales/m-api/coach/voice-transcribe` 供电脑、手机 H5 和企微侧栏使用。核验销售 Bearer、租户及当前资格，电脑票另核对父会话 Cookie，返回前复验。无查询参数，直接提交 PCM WAV（`audio/wav`、`audio/wave` 或 `audio/x-wav`），最多 2 MiB + 4096 字节，0.15–65 秒。返回 200 JSON `{schemaVersion:1,text,durationSec}`，禁止缓存。仅供填入输入框，最多 1000 字符。全程内存处理，音频和文字不记日志、不写客户档案或电话记录、不计日报。提交给 `/coach/chat` 时仍按原规则核验客户权限和勿扰。
+
+与老板入口共用每人每 60 秒 12 次限制。错误为 400 `VOICE_INVALID_AUDIO`、413 `VOICE_TOO_LARGE`、415 `UNSUPPORTED_MEDIA_TYPE`、422 `VOICE_EMPTY`、429 `RATE_LIMITED`、503 `VOICE_UNAVAILABLE`（含沙箱和暂停）或 `VOICE_ASR_UNAVAILABLE`。
+
 ## 对话式军师
 
 四个接口均使用手机 Bearer，允许销售岗位有效的 `sales_pc`、`sales_wecom` 及一人一号试点的 `sales_feishu` 会话，禁止老板会话。每次按当前租户、员工、会话类型、绑定及授权版本隔离。带客户时经 `customer-access.mjs` 重判负责人、客户状态与勿扰。登录过期、撤权、转交、删除或勿扰时中断回答。军师仅提供建议，不写客户、跟进或发送记录。

@@ -7,9 +7,15 @@
 ## 认证与传输
 
 - Core 使用进程环境变量。大脑要求 `DSH_BOSS_BRAIN=1` 和 `DSH_BOSS_BRAIN_EMPLOYEES`，老板指令另用 `DSH_BOSS_DIRECTIVES=1` 和 `DSH_BOSS_DIRECTIVES_EMPLOYEES`。名单为逗号分隔的工作台员工稳定键。缺失、空、含非法项或本人未命中时返回 404。
-- 办公网关和 Core 独占 `DSH_BOSS_BRAIN_PROXY_TOKEN`，仅允许 32 至 256 位字母、数字、下划线或连字符。不得复用销售代理、录音、跟进桥或 Work Pulse 凭据。网关只转发员工 Cookie 和必要的 JSON 类型，另加内部服务头 `x-office-boss-brain-auth`。缺少可用代理配置或连接失败返回 503 `UPSTREAM_UNAVAILABLE`。不走个人 Harness、会话宽限或重定向。销售可信入口在进程内分发。
+- 办公网关和 Core 独占 `DSH_BOSS_BRAIN_PROXY_TOKEN`，仅允许 32 至 256 位字母、数字、下划线或连字符。不得复用销售代理、录音、跟进桥或 Work Pulse 凭据。网关转发员工 Cookie、可选的 `x-boss-brain-context` 和必要的正文类型，另加内部服务头 `x-office-boss-brain-auth`。缺少可用代理配置或连接失败返回 503 `UPSTREAM_UNAVAILABLE`。不走个人 Harness、会话宽限或重定向。销售可信入口在进程内分发。
 - 浏览器仅凭唯一有效的 `sales_workbench` 登录，不接受 Authorization。POST、PATCH、DELETE 必须携带与固定 HTTPS 入口一致的原始 Origin，拒绝跨站请求。JSON 正文上限 16 KiB，DELETE 可以无正文。所有响应均为 `Cache-Control: private, no-store` 和 `X-Content-Type-Options: nosniff`。
 - Core 逐次核验当前应用、租户、在职状态、销售资格及任期、显式老板配置和两项看板权限的 ALL 范围。拒绝销售视图、仅汇总、已撤权或待重新登录的会话。响应前复核原会话、权限版本、开关和北京时间 22 点业务日。客户端不得指定 `teamId`。
+
+## 语音输入（阶段 1 本地候选）
+
+`POST /api/boss-board/v1/brain/voice-transcribe` 沿用大脑权限、同源写保护和返回前复验。无查询参数，直接提交 PCM WAV（`audio/wav`、`audio/wave` 或 `audio/x-wav`），上限 2 MiB + 4096 字节，0.15–65 秒。成功返回 200 JSON `{schemaVersion:1,text,durationSec}`。文本最多 1000 字符，仅供填入输入框。服务端仅在内存处理，不写日志、会话、录音、日报或客户档案。
+
+配置 `DSH_SALES_DOUBAO_ASR_KEY` 后默认使用 `DSH_VOICE_INPUT_MODE=flash`，可用 `DSH_VOICE_INPUT=0` 关闭。切换到 `auc` 需要现有 HTTPS 销售网关，临时取音链接只在本次识别期间有效。两入口按租户和员工共用每进程每 60 秒 12 次限制。错误为 400 `VOICE_INVALID_AUDIO`、413 `VOICE_TOO_LARGE`、415 `UNSUPPORTED_MEDIA_TYPE`、422 `VOICE_EMPTY`、429 `RATE_LIMITED`、503 `VOICE_UNAVAILABLE`（含沙箱和暂停）或 `VOICE_ASR_UNAVAILABLE`。
 
 ## 接口
 
@@ -17,7 +23,7 @@
 
 | 方法 | 路径 | 授权通过后的响应 |
 | --- | --- | --- |
-| GET | `/brain/meta` | 200，`schemaVersion=1`、`enabled=true`、登录上下文标记 `contextId`、`scopeLevel=ALL`、配置标记 `modelConfigured`、已挂载部门 `departments`、获准工具 `tools` 和 `quickPrompts`。配置标记不表示模型服务可调用 |
+| GET | `/brain/meta` | 200，`schemaVersion=1`、`enabled=true`、登录上下文标记 `contextId`、`scopeLevel=ALL`、配置标记 `modelConfigured`、已挂载部门 `departments`、获准工具 `tools` 和 `quickPrompts`。本地候选新增语音开关 `voiceInputEnabled`。配置标记不表示模型服务可调用 |
 | GET | `/brain/conversations` | 200，`schemaVersion=1` 和 `conversations`。本人最近更新的 20 条有效会话，各含 `id,title,updatedAt,turnCount` |
 | GET | `/brain/conversations/:id` | 200，`schemaVersion=1`、`conversation` 与按写入顺序排列的 `turns`。每条含 `id,requestId,role,content,createdAt,payload`，助手轮次保留原结构化响应，用户轮次的 payload 为 null |
 | DELETE | `/brain/conversations/:id` | 200，`{"ok":true,"deleted":true}`，仅删除本会话、轮次和请求 |

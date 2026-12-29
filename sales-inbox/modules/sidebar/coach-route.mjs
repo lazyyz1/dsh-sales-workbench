@@ -6,6 +6,8 @@ import { coachConversations, fingerprint, changed } from './coach-conversations.
 import { batchStampsCurrent, chatMaterials, coachTimeline, latestTranscript, materialsCurrent,
   referencesCurrent, reviewReferences } from './coach-chat-sources.mjs';
 import { RequestError } from '../../core/request-error.mjs';
+import { reply } from '../../core/http.mjs';
+import { withVoiceBody, salesVoicePath, transcribeVoice, VOICE_INPUT_MAX_BYTES } from '../voice-input/index.mjs';
 import { createCustomerAccess } from '../mobile-api/customer-access.mjs';
 import { validWeComId, weComCustomerId } from '../../wecom-leads.mjs';
 import { sidebarKnowledge } from '../../feishu-reply-knowledge.mjs';
@@ -24,6 +26,42 @@ import { assertSalesTenant, boundedText, fields, invalid, jsonBody, missing, mob
 
 export const coachRouteSpec = { path: '/sales/m-api/sidebar/coach', kind: 'exact', transport: 'web', access: 'team', bodyLimit: 64 * 1024 };
 export const generalCoachRouteSpec = { ...coachRouteSpec, path: '/sales/m-api/coach/general' };
+export const voiceRouteSpec = { ...coachRouteSpec, path:salesVoicePath, bodyLimit:VOICE_INPUT_MAX_BYTES };
+
+export function createVoiceRoute({ mobileAuth, matchesDesktopLogin, voiceInput }) {
+  const denied = () => new RequestError(403, '请重新核对销售登录身份', { code:'MOBILE_SCOPE_FORBIDDEN' });
+  function authenticate(request) {
+    const current = mobileAuth(request);
+    const { session } = current;
+    if (!['sales_pc','sales_wecom','sales_feishu'].includes(session.sessionKind) ||
+        (session.origin === 'pc' && !matchesDesktopLogin(request.headers.get('cookie'), session))) throw denied();
+    return current;
+  }
+  const handle = mobileTenantRoute(authenticate, async (request, identity, url) => {
+    if (request.method !== 'POST') throw wrongMethod();
+    parameters(url.searchParams, []);
+    const personId = identity.person.id, tenantKey = identity.actor.tenantId;
+    function reverify() {
+      const current = authenticate(request);
+      assertSalesTenant(current, denied);
+      if (current.person.id !== personId || current.actor.tenantId !== tenantKey ||
+          current.session.tokenHash !== identity.session.tokenHash) throw denied();
+      identity.actor.assertCurrent();
+    }
+    return withVoiceBody(request, voiceRouteSpec.bodyLimit, async buffer => {
+      reverify();
+      const result = await transcribeVoice(voiceInput, buffer, { personId, tenantKey }, request.signal);
+      reverify();
+      return reply(200, result);
+    });
+  });
+  return async request => {
+    const response = await handle(request);
+    response.headers.set('cache-control','private, no-store');
+    return response;
+  };
+}
+
 const batchUnavailable = () => new RequestError(409, '截图批次尚未确认', { code: 'BATCH_NOT_CONFIRMED' });
 const disconnected = () => new RequestError(499, '客户端已断开', { code: 'CLIENT_DISCONNECTED' });
 const accessLost = () => new RequestError(403, '客户访问权限已变化', { code: 'CUSTOMER_ACCESS_REVOKED' });

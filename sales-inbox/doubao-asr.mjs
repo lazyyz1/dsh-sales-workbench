@@ -60,13 +60,14 @@ export function createDoubaoAsr({ apiKey, origin, fetchImpl = fetch }) {
   }
   return {
     origin,
-    submit(requestId, token, format, signal) {
+    submit(requestId, token, format, signal, voiceUid) {
       const source = new URL(asrSourcePath, origin);
       source.searchParams.set('token', token);
       return call('submit', requestId, {
+        ...(voiceUid && { user: { uid: voiceUid } }),
         audio: { url: source.href, format },
-        request: { model_name: 'bigmodel', enable_itn: true, enable_punc: true, enable_ddc: false,
-          show_utterances: true, enable_speaker_info: true, ssd_version: '200' },
+        request: { model_name: 'bigmodel', enable_itn: true, enable_punc: true,
+          ...(!voiceUid && { enable_ddc: false, show_utterances: true, enable_speaker_info: true, ssd_version: '200' }) },
       }, signal);
     },
     query(requestId, signal) { return call('query', requestId, {}, signal); },

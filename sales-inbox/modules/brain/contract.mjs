@@ -1,7 +1,13 @@
+import { salesVoicePath, VOICE_INPUT_MAX_BYTES, isWavContentType } from '../voice-input/contract.mjs';
+
 export const BOSS_BRAIN_BODY_LIMIT = 16 * 1024;
+export const BOSS_VOICE_BODY_LIMIT = VOICE_INPUT_MAX_BYTES;
+export const isWav = isWavContentType;
 export const BOSS_BRAIN_AUTH_HEADER = 'x-office-boss-brain-auth';
 export const BRAIN_CONTEXT_HEADER = 'x-boss-brain-context';
 export const brainRoot = '/api/boss-board/v1/brain';
+export const bossVoicePath = brainRoot + '/voice-transcribe';
+export const isBossVoicePath = path => path === bossVoicePath;
 export const directivesRoot = '/api/boss-board/v1/directives';
 const under = (path, root) => path === root || path?.startsWith(root + '/') === true;
 
@@ -11,8 +17,8 @@ export const isBossDirectivesPath = path => under(path, directivesRoot);
 export const isBossBusinessApiPath = path => isBossBrainPath(path) || isBossDirectivesPath(path);
 export const salesDirectivesRoot = '/sales/m-api/directives';
 export const isSalesDirectivesPath = path => under(path, salesDirectivesRoot);
-// Both bypass Harness. Only the boss namespace uses the dedicated Cookie proxy.
-export const isDirectCorePath = path => isBossBusinessApiPath(path) || isSalesDirectivesPath(path);
+// Only the boss namespace uses the dedicated Cookie proxy.
+export const isDirectCorePath = path => isBossBusinessApiPath(path) || isSalesDirectivesPath(path) || path === salesVoicePath;
 
 export function conflictsWithProxyToken(token, env, ...otherTokens) {
   return Boolean(token && [...otherTokens, env.DSH_SALES_CORE_PROXY_TOKEN, env.DSH_SALES_ASR_BRIDGE_TOKEN,
@@ -23,7 +29,7 @@ export function conflictsWithProxyToken(token, env, ...otherTokens) {
 const id = /^[A-Za-z0-9_-]{1,128}$/;
 export function bossMethods(path) {
   if (path === brainRoot + '/meta' || path === brainRoot + '/conversations' || path === directivesRoot) return ['GET'];
-  if (path === brainRoot + '/chat' || path === directivesRoot + '/draft') return ['POST'];
+  if (isBossVoicePath(path) || path === brainRoot + '/chat' || path === directivesRoot + '/draft') return ['POST'];
   const conversation = brainRoot + '/conversations/';
   if (path.startsWith(conversation) && id.test(path.slice(conversation.length))) return ['GET', 'DELETE'];
   if (path.startsWith(directivesRoot + '/')) {

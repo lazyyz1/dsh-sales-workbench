@@ -3,12 +3,14 @@ import { salesDocument } from './office-ui.mjs';
 import { readFileSync } from 'node:fs';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { desktopSalesRoute, discardRecordingTail, readGatewayBody, readToolRequestError } from '../../sales-inbox/sales-team-gateway.mjs';
+import { desktopSalesRoute, discardRecordingTail, forwardLimitedUpload, readGatewayBody,
+  readToolRequestError } from '../../sales-inbox/sales-team-gateway.mjs';
 import { isReadToolsPath, READ_TOOL_BODY_LIMIT } from '../../sales-inbox/modules/read-tools/registry.mjs';
 import { createWorkbenchProxy } from '../../sales-inbox/plugin-proxy.mjs';
 import { DEFAULT_LIMITS, MATERIAL_FOCUS_PATH, OVERNIGHT_CARD_PATH, PRIVATE_REVIEW_PATTERN, MOBILE_BEARER_PATTERN } from '../../sales-inbox/modules/shared/contracts.mjs';
 import { directiveParam, salesWorkbenchPath } from '../../sales-inbox/core/team.mjs';
 import { uploadStream } from '../../sales-inbox/node-http.mjs';
+import { salesVoicePath, VOICE_INPUT_MAX_BYTES, isWavContentType } from '../../sales-inbox/modules/voice-input/contract.mjs';
 
 const files = new Map([
   ['/', ['index.html', 'text/html']],
@@ -39,7 +41,8 @@ export function createStandaloneSales({ coreUrl, coreProxyToken, fetchImpl, chec
     const { pathname:path, searchParams:params } = url;
     const method = req.method;
     const directives = isSalesDirectivesPath(path);
-    if (directives && ((method !== 'GET' && req.headersDistinct.origin?.length !== 1) ||
+    const voice = path === salesVoicePath;
+    if ((directives || voice) && ((method !== 'GET' && req.headersDistinct.origin?.length !== 1) ||
         req.headers['sec-fetch-site']?.split(',').some(s => s.trim().toLowerCase() === 'cross-site') ||
         (req.headers.cookie || '').split(';').filter(c => /^\s*sales_workbench\s*(?:=|$)/.test(c)).length > 1))
       return fail(res,403,'FORBIDDEN_SCOPE','请在当前工作台内操作');
@@ -117,7 +120,16 @@ export function createStandaloneSales({ coreUrl, coreProxyToken, fetchImpl, chec
       'sec-fetch-site','content-encoding','x-sales-recording-metadata']) {
       if (req.headers[key]) headers.set(key,req.headers[key]);
     }
-    if (withBody && !route.upload) {
+    if (voice) {
+      if (!isWavContentType(req.headers['content-type']))
+        return fail(res,415,'UNSUPPORTED_MEDIA_TYPE','请提交 WAV 语音');
+      if (Number(req.headers['content-length']) > VOICE_INPUT_MAX_BYTES) {
+        await discardRecordingTail(req, res);
+        res.shouldKeepAlive = false;
+        return fail(res,413,'VOICE_TOO_LARGE','语音文件过大');
+      }
+      headers.set('content-type','audio/wav');
+    } else if (withBody && !route.upload) {
       const type = req.headers['content-type'] || '';
       if (!(route.screenshot ? /^multipart\/form-data\s*;/i : /^application\/json(?:\s*;|$)/i).test(type))
         return fail(res,415,'INVALID_CONTENT_TYPE','提交格式有误');
@@ -130,10 +142,17 @@ export function createStandaloneSales({ coreUrl, coreProxyToken, fetchImpl, chec
       res.shouldKeepAlive = false;
       return fail(res,413,'BODY_TOO_LARGE','提交内容过长');
     }
-    const request = new Request(url, { method:frame ? 'GET' : method, headers, signal:controller.signal,
-      ...(withBody && {body:body ?? uploadStream(req),duplex:'half'}) });
     // Never pass a Harness service credential or privileged request mode to the business API.
-    const upstream = await forward({ path,access:'team' },request,false);
+    const send = bytes => forward({ path,access:'team' },new Request(url, {
+      method:frame ? 'GET' : method, headers, signal:controller.signal,
+      ...(withBody && {body:bytes ?? uploadStream(req),duplex:'half'}),
+    }),false);
+    const upstream = voice ? await forwardLimitedUpload(req, controller, controller.signal, send, VOICE_INPUT_MAX_BYTES)
+      : await send(body);
+    if (voice && !upstream) {
+      res.shouldKeepAlive = false;
+      return fail(res,413,'VOICE_TOO_LARGE','语音文件过大');
+    }
     if (route.upload && !req.complete) await discardRecordingTail(req, res);
     else if (!req.complete) req.resume();
     if (res.destroyed) {

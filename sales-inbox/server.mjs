@@ -9,7 +9,8 @@ import { RequestError } from './core/request-error.mjs';
 import { routeFor } from './core/routes.mjs';
 import { isReadToolsPath } from './modules/read-tools/registry.mjs';
 import { readToolError } from './modules/read-tools/routes.mjs';
-import { BOSS_BRAIN_AUTH_HEADER, conflictsWithProxyToken, isBossBusinessApiPath, isDirectCorePath } from './modules/brain/contract.mjs';
+import { BOSS_BRAIN_AUTH_HEADER, conflictsWithProxyToken, isBossBusinessApiPath, isBossVoicePath,
+  isDirectCorePath } from './modules/brain/contract.mjs';
 import { bossBusinessError } from './modules/brain/routes.mjs';
 import { localRequest, trustedHarnessOrigins, writeResponse } from './node-http.mjs';
 import { createSalesGateway, discardRecordingTail } from './sales-team-gateway.mjs';
@@ -20,6 +21,7 @@ import { createFollowupBridgeServer, followupBridgePath } from './followup-bridg
 import { audioBridgePath, createAudioBridgeServer } from './audio-bridge.mjs';
 import { createSiliconFlowTranscription } from './siliconflow-asr.mjs';
 import { createDoubaoAsr } from './doubao-asr.mjs';
+import { salesVoicePath } from './modules/voice-input/contract.mjs';
 import { withRequestPeer } from './core/trusted-web.mjs';
 import { createBossBoardPluginService, desktopOriginHeader, loadConfiguredHttpDepartments } from '../boss-board/service.mjs';
 import { bossBoardApiPaths, bossBoardApiPath, bossBoardSalesApiPath, bossBoardSummaryPath } from '../boss-board/board.mjs';
@@ -91,7 +93,8 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
     try { mediaGate = serviceGate(env, [proxyToken, audioToken, bridgeToken, pulseToken, env.WORK_PULSE_PROXY_TOKEN, brainToken]); }
     catch { logger.error('[office] media service authentication unavailable'); }
   }
-  const doubaoAsr = salesEnabled && createDoubaoAsr({
+  // Flash dictation works even on an office-only listener without a public recording source.
+  const doubaoAsr = salesEnabled && options.gateway && createDoubaoAsr({
     apiKey: env.DSH_SALES_DOUBAO_ASR_KEY, origin: options.gateway?.origin, fetchImpl: fetchImpl || fetch,
   });
   if (doubaoAsr && audioToken) throw new Error('启用豆包录音识别前请停用录音任务桥');
@@ -246,7 +249,7 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
         result.headers.set('X-Content-Type-Options', 'nosniff');
       }
       if (req.method === 'POST' && !req.complete &&
-          (path === recordingUploadPath || mobileRecordingUploadPath.test(path))) {
+          (path === recordingUploadPath || mobileRecordingUploadPath.test(path) || isBossVoicePath(path) || path === salesVoicePath)) {
         await discardRecordingTail(req, res);
       }
       await writeResponse(res, result, req.method);
@@ -279,7 +282,8 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
     if (access) {
       gateway = createSalesGateway({
         readConfig: core.gatewayConfig, listener: access, allowFeishuCallback: core.allowFeishuCallback,
-        signedCallback: core.signedCallback, asrSource: core.recordings?.asrSource, officeOrigins: trustedOrigins.map(url => url.origin),
+        signedCallback: core.signedCallback, officeOrigins: trustedOrigins.map(url => url.origin),
+        asrSource: request => core.voiceSource?.(request) || core.recordings?.asrSource?.(request),
         upstream: access.origin.origin,
         fetchImpl: (_url, init, { peer, publicUrl }) =>
           dispatch(withRequestPeer(new Request(publicUrl, init), peer), true),

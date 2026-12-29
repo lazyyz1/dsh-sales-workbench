@@ -239,5 +239,6 @@ export function createAiShadow({ storage, now, limit = null, alert = async () =>
     return (resource, init) => new URL(resource instanceof Request ? resource.url : resource).hostname === 'api.deepseek.com'
       ? modelFetch(fetchImpl, resource, init, options) : fetchImpl(resource, init);
   }
-  return { view, update, judge, confirm, canWrite, wrapModel, admit, settle, taskReceipt: id => receipts.get(id), mode: () => state().mode };
+  return { view, update, judge, confirm, canWrite, wrapModel, admit, settle, taskReceipt: id => receipts.get(id), mode: () => state().mode,
+    isPaused: () => paused() || quota().pausedUntil > now() };
 }

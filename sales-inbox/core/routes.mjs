@@ -14,7 +14,7 @@ import { wecomRouteSpecs } from '../modules/merge/wecom-routes.mjs';
 import { tacticRouteSpecs } from '../modules/tactics/routes.mjs';
 import { evidenceRouteSpecs } from '../modules/merge/evidence-routes.mjs';
 import { momentsRouteSpecs } from '../modules/mobile-api/moments-routes.mjs';
-import { coachRouteSpec, generalCoachRouteSpec } from '../modules/sidebar/coach-route.mjs';
+import { coachRouteSpec, generalCoachRouteSpec, voiceRouteSpec } from '../modules/sidebar/coach-route.mjs';
 import { chatSpecs } from '../modules/sidebar/coach-chat.mjs';
 
 const manager = (path, ...methods) => ({ path: '/api/sales/' + path, methods, transport: 'connection', access: 'manager' });
@@ -60,7 +60,7 @@ export const routeSpecs = [
   ...READ_TOOL_ROUTE_SPECS,
   tagSuggestionsRouteSpec,
   ...momentsRouteSpecs,
-  coachRouteSpec, generalCoachRouteSpec, ...chatSpecs,
+  coachRouteSpec, generalCoachRouteSpec, voiceRouteSpec, ...chatSpecs,
   local('/team-api', 'team', { kind: 'prefix', bodyLimit: 64000 }),
   local('/m', 'team', { kind: 'prefix' }),
   local('/m-api', 'team', { kind: 'prefix', bodyLimit: 65536 }),

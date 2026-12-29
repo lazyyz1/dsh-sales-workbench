@@ -95,6 +95,7 @@ test('gateway enforces the mobile method/path contracts, SPA CSP and bearer scop
   async function check(path, method, status, auth = bearer, cookie) {
     const before = calls.length;
     const res = await send(path, { method, headers: { authorization: auth, ...(cookie && {cookie}), ...(method === 'DELETE' && { origin: origin.origin }),
+      ...(path === api + '/coach/voice-transcribe' && { 'content-type':'audio/wav' }),
       ...(path.endsWith('/screenshots') && { 'content-type': 'multipart/form-data; boundary=a' }) }, body: method === 'POST' ? '{}' : undefined });
     res.resume();
     assert.equal(res.statusCode, status, method + ' ' + path);

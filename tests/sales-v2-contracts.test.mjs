@@ -82,6 +82,7 @@ test('20 API groups expose the exact method/path pairs, owners, authentication a
     ['bossSales', 'A+B', ['GET ' + bossSalesPath + ' cookie_or_mobile_bearer', 'POST /sales/m-api/boss/radar boss_feishu']],
     ['redline', 'A+B', ['GET /sales/m-api/redline/alerts mobile_bearer', 'POST /sales/m-api/redline/alerts/:id/resolve mobile_bearer']],
     ['sidebarCoach', 'B', ['POST /sales/m-api/sidebar/coach sales_wecom', 'POST /sales/m-api/coach/general sales_wecom',
+      'POST /sales/m-api/coach/voice-transcribe sales_wecom',
       'POST /sales/m-api/coach/chat sales_wecom', 'GET /sales/m-api/coach/conversations sales_wecom',
       'GET /sales/m-api/coach/conversations/:id sales_wecom', 'GET /sales/m-api/coach/suggestions sales_wecom']],
     ['handoffsAndMoments', 'B', [
@@ -104,7 +105,8 @@ test('20 API groups expose the exact method/path pairs, owners, authentication a
       if (!['intakeEvents', 'wecomCallback'].includes(id) && path !== bossSalesPath) {
         assert.ok(path.startsWith(contracts.MOBILE_API_PREFIX + '/'), path);
       }
-      assert.equal(responseType, id === 'sidebarCoach' && method === 'POST' ? 'text/event-stream' : undefined);
+      assert.equal(responseType, id === 'sidebarCoach' && method === 'POST' && path !== '/sales/m-api/coach/voice-transcribe'
+        ? 'text/event-stream' : undefined);
       return key + ' ' + auth;
     });
     assert.deepEqual(actual.sort(), operations.sort(), id);
@@ -160,6 +162,7 @@ test('published vocabulary, limits and nested contract records are immutable', (
     'UNAUTHORIZED', 'SESSION_REVOKED', 'BINDING_REQUIRED', 'BINDING_UNVERIFIED', 'FORBIDDEN_SCOPE',
     'READ_ONLY', 'MANUAL_CUSTOMER_ONLY', 'ACTIVE_DEAL_BLOCKS_DELETE', 'RATE_LIMITED',
     'VERSION_CONFLICT', 'PAYLOAD_TOO_LARGE', 'BODY_TOO_LARGE', 'VLM_UNCONFIGURED', 'VLM_CONFIG_INVALID',
+    'UNSUPPORTED_MEDIA_TYPE', 'VOICE_EMPTY', 'VOICE_UNAVAILABLE', 'VOICE_ASR_UNAVAILABLE', 'VOICE_TOO_LARGE', 'VOICE_INVALID_AUDIO',
     'WECOM_AGENT_CHANGED', 'SCREENSHOT_MISMATCH', 'SCREENSHOT_QUEUE_FULL', 'INVALID_ROW_MAPPING', 'AMBIGUOUS_ROW_MAPPING', 'EVIDENCE_REVOKED',
     'DIRECTION_REQUIRED', 'HIGH_RISK_REVIEW_REQUIRED',
     'ALREADY_RESOLVED', 'EXCHANGE_CODE_INVALID', 'BIND_IDENTITY_INVALID', 'BIND_TICKET_INVALID',

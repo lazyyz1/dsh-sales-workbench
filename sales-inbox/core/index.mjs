@@ -96,7 +96,9 @@ import { createPrivateReviewWorker } from '../modules/private-review/worker.mjs'
 import { materialFocusEnabled, overnightCardEnabled, privateReviewEnabled, privateReviewLimits, pricingSourceGuardEnabled } from '../modules/merge/auto-filing-policy.mjs';
 import { createMobileAiBudget } from '../modules/mobile-api/ai-budget.mjs';
 import { createMomentsRoute, createMomentsScheduleRoutes, momentsRouteSpec } from '../modules/mobile-api/moments-routes.mjs';
-import { coachRouteSpec, createCoachRoute, generalCoachRouteSpec, createGeneralCoachRoute, createChatRoute } from '../modules/sidebar/coach-route.mjs';
+import { coachRouteSpec, createCoachRoute, generalCoachRouteSpec, createGeneralCoachRoute, createChatRoute,
+  voiceRouteSpec, createVoiceRoute } from '../modules/sidebar/coach-route.mjs';
+import { createVoiceInputService } from '../modules/voice-input/index.mjs';
 import { chatSpec, chatReadRoutes } from '../modules/sidebar/coach-chat.mjs';
 import { pruneChat } from '../modules/sidebar/coach-chat-store.mjs';
 import { createCoachModel } from '../modules/sidebar/coach-model.mjs';
@@ -1143,6 +1145,13 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       const api=feishuTransport.application();
       return api && createFollowupFeishuTransport(api,{accessTokenFor:feishuLogin.followupAccessToken});
     })});
+  const voiceInput = createVoiceInputService({
+    apiKey:sourceEnv.DSH_SALES_DOUBAO_ASR_KEY, mode:sourceEnv.DSH_VOICE_INPUT_MODE, env:sourceEnv,
+    fetchImpl:rawFetch, now, doubaoAsr:config.doubaoAsr, adapter:config.voiceInput,
+    available:() => !portraitAcceptance && !config.pauseAi && sourceEnv.DSH_SALES_PAUSE_AI !== '1' &&
+      sourceEnv.DSH_SALES_SANDBOX_LOCAL !== '1' && sourceEnv.DSH_SALES_SANDBOX !== '1' &&
+      !sandbox.settings().enabled && !ai.isPaused(),
+  });
   const coachServices = { storage, sourceEnv, playbookService, restrictionPolicy:playbookService.restrictionPolicy,
     pricingSourceGuard:() => pricingSourceGuardEnabled(sourceEnv), mobileAuth: mobileLogin.mobileAuth, budget: mobileAiBudget, now,
     loadKnowledge: loadCoachKnowledge, generate: createCoachModel({ modelOptions, fetchImpl: rawFetch, ai, sandbox }) };
@@ -1196,6 +1205,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       } }),
     [generalCoachRouteSpec.path, createGeneralCoachRoute(coachServices)],
     [coachRouteSpec.path, createCoachRoute(customerCoach)],
+    [voiceRouteSpec.path, createVoiceRoute({ mobileAuth:mobileLogin.mobileAuth, matchesDesktopLogin, voiceInput })],
     [chatSpec.path, createChatRoute(customerCoach)],
     ...chatReadRoutes(customerCoach),
     [mobileCustomersRouteSpec.path, mobileCustomers], [dealsRouteSpec.path, mobileCustomers], [revokeDealRouteSpec.path, mobileCustomers], [mobileRecordingUploadSpec.path, mobileCustomers],
@@ -1537,7 +1547,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     pauseAi:() => pauseAi || portraitAcceptance || config.pauseAi });
   const generate = createBrainAdapter({ sourceEnv, modelOptions, fetchImpl:sandbox.guard(rawFetch),
     generateBrainTurn:config.generateBrainTurn });
-  const bossBusinessApi = createBossBusinessApi({ ...bossDeps, directiveBus, brainTools, brainStore, budget, generate }, sourceEnv);
+  const bossBusinessApi = createBossBusinessApi({ ...bossDeps, directiveBus, brainTools, brainStore, budget, generate, voiceInput }, sourceEnv);
   const bossBoardHost = {
     departments: platform.bossBoardDepartmentProviders().map(provider => ({ ...provider,
       async read(query, _signal, actor) {
@@ -1725,5 +1735,6 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     harnessAdminRejection, isWorker: request => hostArchiveCollection && wecomWorker(request),
     gatewayConfig, wecomLoginConfig, allowFeishuCallback: () => Boolean(oauth && feishuLogin.callback),
     signedCallback, handleIntakeDirectoryEvent, capabilities, followup, recordings, platform, bossBoardHost, bossBusinessApi, brainTools, crmV2Migration,
+    voiceSource:voiceInput.source,
     tickDirectiveFeishuCards:() => directiveCards.tick(() => !active), reconcileAutoStage };
 }

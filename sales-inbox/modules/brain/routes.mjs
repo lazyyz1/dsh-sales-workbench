@@ -7,7 +7,9 @@ import { label } from './tools/sales-roster.mjs';
 import { eligibleAssignees } from '../directives/adapters/sales.mjs';
 import { bossCohortEnabled } from '../merge/auto-filing-policy.mjs';
 import { createBrainOrchestrator } from './orchestrator.mjs';
-import { BOSS_BRAIN_BODY_LIMIT, bossMethods, brainRoot, directivesRoot, isBossDirectivesPath, isJson } from './contract.mjs';
+import { withVoiceBody, transcribeVoice } from '../voice-input/index.mjs';
+import { BOSS_BRAIN_BODY_LIMIT, BOSS_VOICE_BODY_LIMIT, bossMethods, brainRoot, directivesRoot,
+  isBossDirectivesPath, isBossVoicePath, isJson } from './contract.mjs';
 
 export { BOSS_BRAIN_BODY_LIMIT, isBossBrainPath, isBossDirectivesPath, isBossBusinessApiPath } from './contract.mjs';
 
@@ -19,7 +21,7 @@ function respond(status, body) {
 
 export function bossBusinessError(error) {
   if (error instanceof RequestError && (error.status < 500 ||
-      ['BOSS_BRAIN_UNAVAILABLE','BOSS_BRAIN_PAUSED'].includes(error.code)))
+      ['BOSS_BRAIN_UNAVAILABLE','BOSS_BRAIN_PAUSED','VOICE_UNAVAILABLE','VOICE_ASR_UNAVAILABLE'].includes(error.code)))
     return respond(error.status, { code:error.code, error:error.message });
   return respond(503, { code:'UPSTREAM_UNAVAILABLE', error:'暂时无法核验工作台身份' });
 }
@@ -76,6 +78,15 @@ export function createBossBusinessApi(deps, env) {
       if (!methods.includes(request.method)) throw wrongMethod();
       const directives = isBossDirectivesPath(path);
       const actor = await resolveBossBrainActor({ request, deps:authDeps, env, requireSwitch:directives ? 'directives' : 'brain' });
+      if (isBossVoicePath(path)) {
+        if (url.search) throw invalid();
+        return await withVoiceBody(request, BOSS_VOICE_BODY_LIMIT, async buffer => {
+          const current = await actor.reverify();
+          const result = await transcribeVoice(deps.voiceInput, buffer, current, request.signal);
+          await current.reverify();
+          return respond(200, result);
+        });
+      }
       const body = await validateBody(request);
       if (url.search && path !== directivesRoot) throw invalid();
       const modelConfigured = path === brainRoot + '/meta' && deps.hasModel();
@@ -98,7 +109,7 @@ export function createBossBusinessApi(deps, env) {
           .map(p => ({ personId:p.id, name:label(p.name) || null })) : undefined;
         return respond(200, {
           schemaVersion:1, enabled:true, contextId:current.contextId, scopeLevel:actor.scopeLevel, modelConfigured,
-          directivesEnabled, assignees,
+          directivesEnabled, assignees, voiceInputEnabled:Boolean(deps.voiceInput?.enabled?.()),
           ...deps.brainTools.listPublicMeta(current), quickPrompts:['今天的销售情况如何？', '哪些新客需要核实跟进情况？',
             ...(directivesEnabled ? ['我安排的交办谁完成了？'] : [])],
         });

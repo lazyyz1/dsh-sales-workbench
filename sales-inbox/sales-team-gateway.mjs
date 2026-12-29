@@ -7,8 +7,10 @@ import { gzipSync } from 'node:zlib';
 import { Readable, Transform } from 'node:stream';
 import { finished, pipeline } from 'node:stream/promises';
 import { clientSignal, uploadStream } from './node-http.mjs';
-import { BOSS_BRAIN_AUTH_HEADER, BOSS_BRAIN_BODY_LIMIT, BRAIN_CONTEXT_HEADER, bossMethods, isBossBusinessApiPath, isSalesDirectivesPath, isDirectCorePath, isJson } from './modules/brain/contract.mjs';
+import { BOSS_BRAIN_AUTH_HEADER, BOSS_BRAIN_BODY_LIMIT, BOSS_VOICE_BODY_LIMIT, BRAIN_CONTEXT_HEADER, bossMethods,
+  isBossBusinessApiPath, isBossVoicePath, isSalesDirectivesPath, isDirectCorePath, isJson, isWav } from './modules/brain/contract.mjs';
 import { employeeCookie } from './modules/brain/auth.mjs';
+import { salesVoicePath, VOICE_INPUT_MAX_BYTES } from './modules/voice-input/contract.mjs';
 import { recordingPath, recordingUploadPath, recordingMediaPath, maxRecordingBytes } from './recording-media.mjs';
 import { asrSourcePath } from './doubao-asr.mjs';
 import { mobileRecordingUploadPath, mobileScreenshotPath } from './modules/mobile-api/recording-links.mjs';
@@ -55,13 +57,13 @@ function oauthLocation(location, provider, origin) {
   return oauthOrigins[provider].includes(target.origin) ? target.href : null;
 }
 
-async function forwardScreenshot(req, controller, signal, forward) {
+export async function forwardLimitedUpload(req, controller, signal, forward, maxBytes) {
   let received = 0;
-  const limitError = new Error('Screenshot request too large');
+  const limitError = new Error('Upload request too large');
   const limiter = new Transform({
     transform(chunk, encoding, callback) {
       received += chunk.length;
-      if (received > DEFAULT_LIMITS.screenshotRequestMaxBytes) {
+      if (received > maxBytes) {
         controller.abort(limitError);
         callback(limitError);
       } else callback(null, chunk);
@@ -331,15 +333,19 @@ export async function forwardBossBusiness(req, res, { origin, upstream, token, f
   try { cookie = employeeCookie(headers.cookie, headers.authorization !== undefined); }
   catch (error) { return reply(res, error.status, error.message, error.code); }
 
-  const methods = bossMethods(req.url.split('?', 1)[0]);
+  const path = req.url.split('?', 1)[0];
+  const methods = bossMethods(path);
+  const voice = isBossVoicePath(path);
+  const limit = voice ? BOSS_VOICE_BODY_LIMIT : BOSS_BRAIN_BODY_LIMIT;
   if (methods.length && !methods.includes(method)) return reply(res, 405, '操作方式不支持', 'METHOD_NOT_ALLOWED');
   const length = Number(headers['content-length']);
   const hasBody = length > 0 || headers['transfer-encoding'];
-  const tooLarge = () => {
+  const tooLarge = async () => {
+    if (voice) await discardRecordingTail(req, res);
     res.shouldKeepAlive = false;
-    return reply(res, 413, '提交内容太长', 'BODY_TOO_LARGE');
+    return reply(res, 413, '提交内容太长', voice ? 'VOICE_TOO_LARGE' : 'BODY_TOO_LARGE');
   };
-  if (length > BOSS_BRAIN_BODY_LIMIT) return tooLarge();
+  if (length > limit) return tooLarge();
   if (!writing && hasBody) return reply(res, 400, '此查询不接收请求体', 'INVALID_ARGUMENT');
   const forward = new Headers({ cookie });
   if (headers[BRAIN_CONTEXT_HEADER] !== undefined) {
@@ -348,13 +354,14 @@ export async function forwardBossBusiness(req, res, { origin, upstream, token, f
     forward.set(BRAIN_CONTEXT_HEADER, headers[BRAIN_CONTEXT_HEADER]);
   }
   if (token) forward.set(BOSS_BRAIN_AUTH_HEADER, 'Bearer ' + token);
-  const signal = AbortSignal.any([clientSignal(req, res), AbortSignal.timeout(40000)]);
+  const signal = AbortSignal.any([clientSignal(req, res), AbortSignal.timeout(voice ? 30000 : 40000)]);
+  let body;
   try {
-    let body;
     if (writing && (method !== 'DELETE' || hasBody || headers['content-type'] !== undefined)) {
-      if (!isJson(headers['content-type'])) return reply(res, 415, '请提交 JSON 数据', 'UNSUPPORTED_MEDIA_TYPE');
-      forward.set('content-type', 'application/json');
-      body = await readGatewayBody(req, BOSS_BRAIN_BODY_LIMIT);
+      if (voice ? !isWav(headers['content-type']) : !isJson(headers['content-type']))
+        return reply(res, 415, voice ? '请提交 WAV 语音' : '请提交 JSON 数据', 'UNSUPPORTED_MEDIA_TYPE');
+      forward.set('content-type', voice ? 'audio/wav' : 'application/json');
+      body = await readGatewayBody(req, limit);
       if (body === null) return tooLarge();
     }
     if (signal.aborted && res.destroyed) return;
@@ -369,7 +376,7 @@ export async function forwardBossBusiness(req, res, { origin, upstream, token, f
     res.end(output);
   } catch {
     if (!res.headersSent && !res.destroyed) return unavailable();
-  }
+  } finally { if (voice) body?.fill(0); }
 }
 
 export function readSalesGateway(file) {
@@ -475,7 +482,8 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       const spa = mobilePage(url.pathname) && ['GET', 'HEAD'].includes(req.method);
       const teamHistory = url.pathname === TEAM_COHORT_HISTORY_PATH;
       const directives = isSalesDirectivesPath(url.pathname);
-      if (directives && ((req.method !== 'GET' && req.headersDistinct.origin?.length !== 1) ||
+      const voice = url.pathname === salesVoicePath;
+      if ((directives || voice) && ((req.method !== 'GET' && req.headersDistinct.origin?.length !== 1) ||
           req.headers['sec-fetch-site']?.split(',').some(s => s.trim().toLowerCase() === 'cross-site')))
         return reply(res,403,'请在当前工作台内操作','FORBIDDEN_SCOPE');
       if (directives && req.method === 'GET' && (Number(req.headers['content-length']) || req.headers['transfer-encoding']))
@@ -532,7 +540,7 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
         if (req.headers['if-none-match']) requestHeaders.set('if-none-match', req.headers['if-none-match']);
       }
       const browserCookies = (req.headers.cookie || '').split(';').map(value => value.trim());
-      if ((readTools || directives) && browserCookies.filter(value => /^sales_workbench\s*(?:=|$)/.test(value)).length > 1)
+      if ((readTools || directives || voice) && browserCookies.filter(value => /^sales_workbench\s*(?:=|$)/.test(value)).length > 1)
         return reply(res,403,'请使用唯一的电脑登录会话','FORBIDDEN_SCOPE');
       const sessions = browserCookies.filter(value => /^(sales_workbench|sales_feishu_flow)=[A-Za-z0-9_-]{32}$/.test(value) ||
           oauthProvider && /^sales_mobile_oauth=[A-Za-z0-9_-]{1,256}$/.test(value) ||
@@ -563,7 +571,16 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       const media = screenshotMedia || url.pathname === recordingMediaPath || mobileRoute?.path === MOBILE_API_PREFIX + '/customers/:id/recording-media';
       if (media && req.headers.range) requestHeaders.set('range', req.headers.range);
       let body;
-      if (screenshot) {
+      if (voice) {
+        if (!isWav(req.headers['content-type'])) return reply(res, 415, '请提交 WAV 语音', 'UNSUPPORTED_MEDIA_TYPE');
+        if (Number(req.headers['content-length']) > VOICE_INPUT_MAX_BYTES) {
+          await discardRecordingTail(req, res);
+          res.shouldKeepAlive = false;
+          return reply(res, 413, '语音文件过大', 'VOICE_TOO_LARGE');
+        }
+        requestHeaders.set('content-type', 'audio/wav');
+        requestHeaders.set('origin', upstream);
+      } else if (screenshot) {
         if (!/^multipart\/form-data(?:\s*;|$)/i.test(req.headers['content-type'] || '')) return reply(res, 415, '提交格式有误');
         if (Number(req.headers['content-length']) > DEFAULT_LIMITS.screenshotRequestMaxBytes) {
           res.shouldKeepAlive = false;
@@ -611,13 +628,14 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(timeout)]);
       const forward = requestBody => fetchImpl(upstream + path, {
         method: req.method === 'HEAD' && !media && !spa ? 'GET' : req.method, headers: requestHeaders, body: requestBody,
-        ...((upload || screenshot) && { duplex: 'half' }),
+        ...((upload || screenshot || voice) && { duplex: 'half' }),
         redirect: 'manual', signal,
       }, { peer: ip, publicUrl: url });
-      const result = screenshot ? await forwardScreenshot(req, controller, signal, forward) : await forward(body);
-      if (!result && screenshot) {
+      const result = screenshot || voice ? await forwardLimitedUpload(req, controller, signal, forward,
+        voice ? VOICE_INPUT_MAX_BYTES : DEFAULT_LIMITS.screenshotRequestMaxBytes) : await forward(body);
+      if (!result && (screenshot || voice)) {
         res.shouldKeepAlive = false;
-        return reply(res, 413, '提交内容过长', 'BODY_TOO_LARGE');
+        return reply(res, 413, '提交内容过长', voice ? 'VOICE_TOO_LARGE' : 'BODY_TOO_LARGE');
       }
       if (upload && !req.complete) await discardRecordingTail(req, res);
       if (isWecomReturn && result.status === 303) {
