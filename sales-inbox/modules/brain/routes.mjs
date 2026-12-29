@@ -7,9 +7,10 @@ import { label } from './tools/sales-roster.mjs';
 import { eligibleAssignees } from '../directives/adapters/sales.mjs';
 import { bossCohortEnabled } from '../merge/auto-filing-policy.mjs';
 import { createBrainOrchestrator } from './orchestrator.mjs';
+import { createBrainTurnProgress } from './turn-progress.mjs';
 import { withVoiceBody, transcribeVoice } from '../voice-input/index.mjs';
 import { BOSS_BRAIN_BODY_LIMIT, BOSS_VOICE_BODY_LIMIT, bossMethods, brainRoot, directivesRoot,
-  isBossDirectivesPath, isBossVoicePath, isJson } from './contract.mjs';
+  isBossDirectivesPath, isBossVoicePath, isJson, validClientRequestId } from './contract.mjs';
 
 export { BOSS_BRAIN_BODY_LIMIT, isBossBrainPath, isBossDirectivesPath, isBossBusinessApiPath } from './contract.mjs';
 
@@ -50,14 +51,15 @@ async function validateBody(request) {
 }
 
 function chatInput(body) {
-  const { message, conversationId, idempotencyKey } = body;
+  const { message, conversationId, idempotencyKey, clientRequestId } = body;
   const valid = (value, min, max) => typeof value === 'string' && value.trim() &&
     [...value].length >= min && [...value].length <= max && !value.includes('\0');
-  if (Object.keys(body).some(key => !['message','conversationId','idempotencyKey'].includes(key)) ||
+  if (Object.keys(body).some(key => !['message','conversationId','idempotencyKey','clientRequestId'].includes(key)) ||
+      (clientRequestId !== undefined && !validClientRequestId(clientRequestId)) ||
       !valid(message, 1, 1000) || !valid(idempotencyKey, 8, 128) ||
       (conversationId !== undefined && (typeof conversationId !== 'string' || !/^[\w-]{1,128}$/.test(conversationId))))
     throw invalid();
-  return { message, conversationId, idempotencyKey };
+  return { message, conversationId, idempotencyKey, clientRequestId };
 }
 
 export function createBossBusinessApi(deps, env) {
@@ -67,7 +69,9 @@ export function createBossBusinessApi(deps, env) {
     const cohort = bossCohortEnabled(env, id);
     return bossDirectivesEnabled(env, id) ? { cohort, directives:true } : cohort;
   } };
-  const chat = createBrainOrchestrator(deps);
+  const { turnProgress = createBrainTurnProgress({ now:deps.now }) } = deps;
+  const chat = createBrainOrchestrator({ ...deps, turnProgress });
+  const progress = brainRoot + '/progress/';
   const list = brainRoot + '/conversations';
   return async request => {
     try {
@@ -77,7 +81,9 @@ export function createBossBusinessApi(deps, env) {
       if (!methods.length) return respond(404, { code:'NOT_FOUND', error:'找不到此操作' });
       if (!methods.includes(request.method)) throw wrongMethod();
       const directives = isBossDirectivesPath(path);
-      const actor = await resolveBossBrainActor({ request, deps:authDeps, env, requireSwitch:directives ? 'directives' : 'brain' });
+      const polling = path.startsWith(progress);
+      const actor = await resolveBossBrainActor({ request, deps:authDeps, env,
+        requireSwitch:directives ? 'directives' : 'brain', touch:!polling });
       if (isBossVoicePath(path)) {
         if (url.search) throw invalid();
         return await withVoiceBody(request, BOSS_VOICE_BODY_LIMIT, async buffer => {
@@ -91,6 +97,12 @@ export function createBossBusinessApi(deps, env) {
       if (url.search && path !== directivesRoot) throw invalid();
       const modelConfigured = path === brainRoot + '/meta' && deps.hasModel();
       const current = await actor.reverify();
+      if (polling) {
+        const result = turnProgress && turnProgress.read({ ...current, businessDate:deps.businessDate() },
+          path.slice(progress.length));
+        await actor.reverify();
+        return result ? respond(200, result) : respond(404, { code:'NOT_FOUND', error:'找不到此操作' });
+      }
       if (directives) {
         const bus = deps.directiveBus;
         const [id, action] = path.slice(directivesRoot.length + 1).split('/');
@@ -110,6 +122,7 @@ export function createBossBusinessApi(deps, env) {
         return respond(200, {
           schemaVersion:1, enabled:true, contextId:current.contextId, scopeLevel:actor.scopeLevel, modelConfigured,
           directivesEnabled, assignees, voiceInputEnabled:Boolean(deps.voiceInput?.enabled?.()),
+          turnProgressEnabled:Boolean(turnProgress),
           ...deps.brainTools.listPublicMeta(current), quickPrompts:['今天的销售情况如何？', '哪些新客需要核实跟进情况？',
             ...(directivesEnabled ? ['我安排的交办谁完成了？'] : [])],
         });

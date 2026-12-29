@@ -1,6 +1,7 @@
 import { forbidden } from '../read-tools/scope.mjs';
 import { draftGuardMessages } from '../directives/bus.mjs';
 import { limits, unavailable } from './budget.mjs';
+import { validClientRequestId } from './contract.mjs';
 import { cleanAnswer, verifiedOutput } from './output.mjs';
 
 const system = `你是老板的经营助手。仅使用本轮获准工具返回的事实回答经营问题，历史仅供理解追问。
@@ -21,7 +22,7 @@ function toolMessage(id, value) {
     data + '\n</untrusted_data>' };
 }
 
-async function execute(actor, call, tools, registry, turn) {
+async function execute(actor, call, tools, registry, turn, progress) {
   const error = code => toolMessage(call.id, { error:code });
   const { name, arguments:raw } = call.function;
   if (!tools.some(tool => tool.function.name === name)) {
@@ -32,9 +33,15 @@ async function execute(actor, call, tools, registry, turn) {
   if (draft && ++turn.draftCalls > 2) return error('DRAFT_LIMIT_REACHED');
   let args;
   try { args = JSON.parse(raw); } catch { return error('INVALID_ARGUMENT'); }
+  const meta = progress && registry.listTools(actor).find(tool => tool.modelToolName === name);
+  if (meta) {
+    progress.stage('calling_tools');
+    progress.toolStart({ toolId:meta.id, department:meta.department, title:meta.title });
+  }
   let result;
   try { result = await registry.invokeTool(actor, name, args, turn); }
   catch (err) {
+    if (meta) progress.toolEnd(meta.id, 'failed');
     if (draft && err.status === 429 && Object.hasOwn(draftGuardMessages, err.code)) {
       turn.draftGuardCode = err.code;
       return error(err.code);
@@ -48,6 +55,8 @@ async function execute(actor, call, tools, registry, turn) {
     // A failed snapshot could mean authorization could not be verified.
     throw unavailable();
   }
+  const usable = result.status === 'ok' || result.status === 'partial';
+  if (meta) progress.toolEnd(meta.id, usable ? 'done' : 'failed');
   let message = toolMessage(call.id, result);
   if (result.toolId === 'directives.status.v1') {
     // Keep the full verified card locally. Large receipts can exceed the model budget.
@@ -58,35 +67,53 @@ async function execute(actor, call, tools, registry, turn) {
     }
   }
   if (Buffer.byteLength(message.content) > limits.toolBytes) return error('TOOL_RESULT_TOO_LARGE');
-  if (result.status === 'ok' || result.status === 'partial') turn.results.push(result);
+  if (usable) turn.results.push(result);
   return message;
 }
 
-export function createBrainOrchestrator({ brainStore, brainTools, budget, generate, directiveBus }) {
+export function createBrainOrchestrator({ brainStore, brainTools, budget, generate, directiveBus, turnProgress, businessDate }) {
   return async function chat(actor, input, request) {
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(limits.deadline)]);
+    const dmChannel = actor.channel === 'feishu_dm' || actor.readOnlyChannel === true;
     async function verify() {
       try { return await actor.reverify(); }
       catch { throw forbidden(); }
     }
-    const lease = brainStore.claim(actor, input, budget.checkBudget);
-    if (lease.replay) {
-      await verify();
-      return lease.replay;
+    // Keep transport correlation out of persistence and idempotency.
+    const { clientRequestId, ...claimInput } = input;
+    // Web grants are frozen and keyed by identity in the tool registry. Only
+    // the ephemeral tracker receives a copy with the verified business day.
+    const progress = turnProgress && actor.channel !== 'feishu_dm' && validClientRequestId(clientRequestId)
+      ? turnProgress.begin({ ...actor, businessDate:actor.businessDate ?? businessDate?.() },
+        { clientRequestId, conversationId:input.conversationId }) : null;
+    if (progress) {
+      if (request.signal.aborted) progress.purge();
+      else request.signal.addEventListener('abort', progress.purge, { once:true });
     }
-    const turn = { results:[], drafts:[], draftCalls:0, directiveBus, lease };
+    let lease, state = 'failed';
+    const turn = { results:[], drafts:[], draftCalls:0, directiveBus };
     try {
+      lease = brainStore.claim(actor, claimInput, budget.checkBudget);
+      progress?.bindConversation(lease.replay?.conversationId ?? lease.conversationId);
+      if (lease.replay) {
+        await verify();
+        state = lease.replay.degraded ? 'degraded' : 'completed';
+        return lease.replay;
+      }
+      turn.lease = lease;
       const tools = brainTools.listModelTools(actor);
       const canDraft = tools.some(tool => tool.function.name === 'directives_draft_v1');
       const prompt = system + (canDraft ? guidance : '仅可只读查询，不能办理交办。') +
-        (actor.readOnlyChannel ? '飞书卡片由程序列出数字。仅用简短文字概括结论或解释口径，不复述数字。' : '');
+        (dmChannel ? '飞书卡片由程序列出数字。仅用简短文字概括结论或解释口径，不复述数字。' : '');
       const messages = [{ role:'system', content:prompt }, ...lease.history, { role:'user', content:input.message }];
       let answer, calls = 0;
       for (let round = 0; round < limits.rounds; round++) {
         await verify();
         if (signal.aborted) break;
-        const reply = await budget.run(actor, round, () => generate({ messages, tools, signal }), signal,
-          { requestId:lease.requestId });
+        const reply = await budget.run(actor, round, () => {
+          progress?.stage(turn.results.length ? 'synthesizing' : 'planning', round + 1);
+          return generate({ messages, tools, signal });
+        }, signal, { requestId:lease.requestId });
         await verify();
         if (!reply || signal.aborted) {
           if (turn.drafts.length && !turn.draftGuardCode) throw unavailable();
@@ -95,7 +122,7 @@ export function createBrainOrchestrator({ brainStore, brainTools, budget, genera
         if (!reply.tool_calls) {
           answer = cleanAnswer(reply.content);
           // DM measurements come exclusively from the server-generated figures.
-          if (actor.readOnlyChannel && /[\p{N}零〇一二三四五六七八九十百千万亿两]/u.test(answer))
+          if (dmChannel && !turn.drafts.length && /[\p{N}零〇一二三四五六七八九十百千万亿两]/u.test(answer))
             answer = '本轮已核实的数据如下。';
           break;
         }
@@ -110,7 +137,7 @@ export function createBrainOrchestrator({ brainStore, brainTools, budget, genera
         for (const call of reply.tool_calls) {
           const current = await verify();
           if (signal.aborted) break;
-          messages.push(await execute(current, call, tools, brainTools, turn));
+          messages.push(await execute(current, call, tools, brainTools, turn, progress));
         }
       }
       await verify();
@@ -130,15 +157,29 @@ export function createBrainOrchestrator({ brainStore, brainTools, budget, genera
           ((turn.deniedDirective || turn.draftCalls) && /已.{0,8}(?:生成|下发|通知|发送|确认|交办|安排|创建)/.test(answer || ''))) {
         answer = '本轮未生成交办草稿。';
       }
-      if (!results.length && (!answer || actor.readOnlyChannel)) throw unavailable();
+      if (!results.length && (!answer || (dmChannel && !drafts.length))) throw unavailable();
+      if (results.length) progress?.stage('synthesizing');
       const result = verifiedOutput(results, answer || fallback, !answer, drafts);
-      return brainStore.complete(actor, lease, input.message, result);
+      const response = brainStore.complete(actor, lease, input.message, result);
+      state = result.degraded ? 'degraded' : 'completed';
+      return response;
     } catch (error) {
       let failure = error;
-      try { await verify(); } catch { failure = forbidden(); }
+      if (lease && !lease.replay) {
+        try { await verify(); } catch { failure = forbidden(); }
+      }
       const aborted = request.signal.aborted || [401,403,404].includes(failure.status);
-      brainStore.fail(lease, aborted, turn.drafts.map(d => d.id));
+      if (aborted) {
+        state = 'aborted';
+        progress?.purge();
+      }
+      if (lease && !lease.replay) brainStore.fail(lease, aborted, turn.drafts.map(d => d.id));
       throw failure;
+    } finally {
+      if (progress) {
+        request.signal.removeEventListener('abort', progress.purge);
+        progress.finish(request.signal.aborted ? 'aborted' : state);
+      }
     }
   };
 }
