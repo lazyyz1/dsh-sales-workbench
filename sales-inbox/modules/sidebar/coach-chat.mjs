@@ -10,6 +10,7 @@ import { createCustomerAccess } from '../mobile-api/customer-access.mjs';
 import { assertSalesTenant, boundedText, fields, invalid, missing, mobileTenantRoute, parameters, readSnapshot, wrongMethod } from '../mobile-api/shared.mjs';
 import { changed, fingerprint } from './coach-chat-scope.mjs';
 import { chatModeFor, listChats, readChat } from './coach-chat-store.mjs';
+import { freshDirectSync } from './coach-direct-answer.mjs';
 import { canAnswerWithoutLookup, suggestions, resolveIntent, understandingContext } from './coach-chat-intent.mjs';
 import { isOfficialPricingSource, pricingOptions, projectKnowledge, scanUnauthorizedPromises, screenUnauthorizedPromises } from './pricing-source-guard.mjs';
 import { matchingStrategies, screensCoachStream } from './coach-model.mjs';
@@ -76,7 +77,7 @@ function safeAdvice(answer) {
 }
 
 // 生成完成后，快照可能在下次查看或重试前越过 5 分钟。只改变展示，不覆盖原始回执。
-export function reviewDraftPrices(row,index,pricing={},currentStamps) {
+export function reviewDraftPrices(row,index,pricing={},currentStamps,now=Date.now) {
   if (!stampsCurrent(row,currentStamps)) throw changed();
   const reports=row.reports || [];
   const used=(row.references ?? []).flatMap(([ref,stamp])=>{
@@ -98,6 +99,29 @@ export function reviewDraftPrices(row,index,pricing={},currentStamps) {
   const drafts=answer.drafts.map(draft=>({...draft,...verifyPrices(draft.text,fresh,
     draft.priceVerification.citations,{...pricing,strict:true,reports,replay:true,productIds:row.products,question:row.user?.text,relatedTexts})}));
   const {body,note}=snapshotParts(row);
+  if (answer.answerMode === 'official_direct') {
+    // 旧回执只能复核，不能借新段落补签。任一依据失效时整条直返撤标并遮价。
+    const currentSync=used.find(source=>source.sync)?.sync ?? row.meta.knowledgeSync;
+    const valid=!row.stale && !answer.stale && !row.priceStale && !answer.priceStale &&
+      (row.meta.knowledgeSync===undefined || row.meta.knowledgeSync?.state==='ready') && freshDirectSync(currentSync,now) &&
+      answer.priceVerification?.priceUnverified===false && Array.isArray(answer.priceVerification.citations) &&
+      Array.isArray(answer.refs) && answer.refs.length && used.length===answer.refs.length && used.length===row.references.length &&
+      answer.priceVerification.citations.every(ref=>answer.refs.includes(ref)) &&
+      used.every(source=>answer.refs.includes(source.ref) && isOfficialPricingSource(source,pricing) &&
+        source.pricingProducts?.every(product=>isOfficialPricingSource(product,pricing)) &&
+        row.meta.knowledge.some(k=>k.ref===source.ref && k.url===source.url && k.title===source.title) &&
+        freshDirectSync(source.sync,now));
+    const verified=valid && verifyPrices(body,used,answer.priceVerification.citations,
+      {...pricing,strict:true,partial:true,replay:true});
+    if (verified && !verified.priceVerification.priceUnverified && verified.text===body) {
+      return {...row,meta:{...row.meta,knowledgeSync:currentSync},answer:{...answer,...verified}};
+    }
+    delete answer.answerMode;
+    const masked=verifyPrices(body,[],[],{...pricing,strict:true,partial:true,replay:true});
+    return {...row,meta:{...row.meta,knowledgeSync:currentSync},answer:{...answer,
+      text:masked.text+(currentSync?.state==='stale' ? snapshotNote(currentSync) : note),
+      stale:true,drafts:[],priceVerification:{priceUnverified:true,citations:[]}}};
+  }
   // 受控的冲突提示展示各方原价，不可作为已核价的报价或草稿。
   const reviewed=row.conflict && !pricing.pricingSourceGuard ? {text:screenUnauthorizedPromises(stripKnowledgeMarkers(body))} :
     verifyPrices(body,used,row.answer.priceVerification.citations,{...pricing,strict:true,partial:true,reports,replay:true,accept,question:row.user?.text});
@@ -191,6 +215,8 @@ export async function answerChat({ options, personId, pricing=pricingOptions(opt
     }
   }
   answer=safeAdvice(attachBasis(prepared,answer));
+  // 直返标识仅由服务端确定性路径签发。
+  delete answer.answerMode;
   if (selection) {
     if (answer.nextStep && (!selection.allowOutput(answer.nextStep) || !verifyNextStep(answer.nextStep,prepared))) delete answer.nextStep;
     answer.drafts=answer.drafts.filter(d=>d.text.trim() && selection.allowOutput(d.text) && (!d.label || selection.allowOutput(d.label)));
@@ -226,13 +252,17 @@ export async function batchesCurrent(row, identity, customerId, confirmedBatch, 
   return true;
 }
 
-export function historyAnswer(row, stale, index, pricing={},currentStamps) {
+export function historyAnswer(row, stale, index, pricing={},currentStamps,now=Date.now) {
   const { answer, at, meta } = row;
   if (!stampsCurrent(row,currentStamps)) return {messageId:answer.messageId,role:'assistant',at,stale:true,
     text:'参考资料已变化，请重新提问。',knowledge:[],refs:[],drafts:[],priceVerification:{priceUnverified:true,citations:[]}};
-  const shown = { ...answer, role:'assistant', at, knowledge:meta.knowledge };
   const knowledgeChanged = !referencesCurrent(row,index);
-  if (!stale && !knowledgeChanged) return safeAdvice({...shown,...reviewDraftPrices(row,index,pricing,currentStamps).answer});
+  const info = { role:'assistant', at, knowledge:meta.knowledge };
+  if (answer.answerMode==='official_direct' || !stale && !knowledgeChanged) {
+    const source = stale || knowledgeChanged ? {...row,stale:true} : row;
+    return safeAdvice({...reviewDraftPrices(source,index,pricing,currentStamps,now).answer,...info});
+  }
+  const shown = { ...answer, ...info };
   // 材料或依据变了，原话和下一步也不再作数。
   delete shown.quotes;
   delete shown.nextStep;
@@ -324,7 +354,7 @@ export function chatReadRoutes(options) {
       if (stampsCurrent(row,stamps)) assertCurrentInternalDependencies({options,identity,pricing,
         inheritedStamps:row.tacticStamps,expectedPolicy});
       const stale = !materialsCurrent(row,source) || !batchStampsCurrent(row,versions);
-      return [{ ...row.user, at:row.at }, historyAnswer(row,stale,index,pricing,stamps)];
+      return [{ ...row.user, at:row.at }, historyAnswer(row,stale,index,pricing,stamps,now)];
     });
     return reply(200, { ...info, messages });
   });
