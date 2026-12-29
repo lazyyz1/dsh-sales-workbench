@@ -28,9 +28,12 @@ export function conflictsWithProxyToken(token, env, ...otherTokens) {
 }
 
 const id = /^[A-Za-z0-9_-]{1,128}$/;
+export const validClientRequestId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{8,128}$/.test(value);
 export function bossMethods(path) {
   if (path === brainRoot + '/meta' || path === brainRoot + '/conversations' || path === directivesRoot) return ['GET'];
   if (isBossVoicePath(path) || path === brainRoot + '/chat' || path === directivesRoot + '/draft') return ['POST'];
+  const progress = brainRoot + '/progress/';
+  if (path.startsWith(progress) && validClientRequestId(path.slice(progress.length))) return ['GET'];
   const conversation = brainRoot + '/conversations/';
   if (path.startsWith(conversation) && id.test(path.slice(conversation.length))) return ['GET', 'DELETE'];
   if (path.startsWith(directivesRoot + '/')) {
