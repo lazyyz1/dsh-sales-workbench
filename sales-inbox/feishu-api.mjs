@@ -15,7 +15,7 @@ const clientCodes = new Set([400,401,403,404,409,422,429,10010,23001,230001,9999
 
 export function feishuInterrupted(error) {
   const { cause, diagnostic } = error ?? {};
-  if (diagnostic?.stage === 'json' || diagnostic?.interrupted === true ||
+  if (diagnostic?.stage === 'json' || error?.interrupted === true ||
       [408,504].includes(error?.httpStatus ?? diagnostic?.httpStatus ?? error?.status)) return true;
   return [error?.name,cause?.name,diagnostic?.causeName,error?.code,cause?.code,
     diagnostic?.causeCode,error?.message,cause?.message]
@@ -181,8 +181,8 @@ export function createFeishuApi({ appId: configuredAppId, appSecret, fetchImpl =
         const interrupted = feishuInterrupted(error);
         const definitelyNotSent = !interrupted && connectionErrors.has(error.cause?.code ?? error.code);
         throw new FeishuApiError(502, definitelyNotSent ? '无法连接飞书开放平台，请检查网络。' : '飞书请求结果未确认。', {
-          definitelyNotSent, hasMessageId:false, code:diagnosticToken(error.cause?.code ?? error.code),
-          diagnostic: { ...requestDiagnostic(), stage: 'fetch', interrupted,
+          interrupted, definitelyNotSent, hasMessageId:false, code:diagnosticToken(error.cause?.code ?? error.code),
+          diagnostic: { ...requestDiagnostic(), stage: 'fetch',
             causeCode: diagnosticToken(error.cause?.code ?? error.code),
             causeName: diagnosticToken(error.cause?.name ?? error.name) },
         });
