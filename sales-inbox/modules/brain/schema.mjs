@@ -32,6 +32,22 @@ export function ensureBrainSchema(db) {
     CREATE UNIQUE INDEX IF NOT EXISTS brain_requests_idem ON brain_requests(tenant_key,person_id,request_key);
     CREATE INDEX IF NOT EXISTS brain_request_history ON brain_requests(conversation_id);
 
+    CREATE TABLE IF NOT EXISTS boss_daily_brief_deliveries (
+      tenant_key TEXT NOT NULL, boss_person_id TEXT NOT NULL, business_date TEXT NOT NULL,
+      issuer_epoch INTEGER NOT NULL, app_id TEXT NOT NULL, open_id TEXT,
+      send_uuid TEXT NOT NULL, message_id TEXT,
+      delivery_status TEXT NOT NULL CHECK(delivery_status IN
+        ('pending','sending','sent','failed','unknown','unmapped','blocked')),
+      lease_token TEXT, lease_until INTEGER, attempts INTEGER NOT NULL DEFAULT 0,
+      next_attempt_at INTEGER NOT NULL, payload_hash TEXT, last_error TEXT,
+      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+      PRIMARY KEY (tenant_key,boss_person_id,business_date)
+    );
+    CREATE INDEX IF NOT EXISTS boss_daily_brief_due ON boss_daily_brief_deliveries
+      (delivery_status,next_attempt_at);
+    CREATE INDEX IF NOT EXISTS boss_daily_brief_lease ON boss_daily_brief_deliveries
+      (lease_until) WHERE delivery_status='sending';
+
     CREATE TRIGGER IF NOT EXISTS brain_conversation_delete AFTER DELETE ON brain_conversations
     BEGIN
       DELETE FROM brain_turns WHERE conversation_id=OLD.id;
