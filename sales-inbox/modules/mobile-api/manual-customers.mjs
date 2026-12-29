@@ -58,8 +58,9 @@ function newLead({ actor, person }, { name, ...metadata }, wecom, at) {
   };
 }
 
-export function manualCustomers({ storage, configuredCorps = () => [], manualNotices, deals, now, detailBody }) {
+export function manualCustomers({ storage, configuredCorps = () => [], manualNotices, aiTable, deals, now, detailBody }) {
   const receipts = storage.doc('manual-customer-receipts');
+  const enqueueDeletion = aiTable?.enqueueDeletion ?? manualNotices?.enqueueDeletion;
   async function create(request, identity, params) {
     parameters(params, []);
     const { actor, session, customerAccess } = identity;
@@ -112,8 +113,14 @@ export function manualCustomers({ storage, configuredCorps = () => [], manualNot
       if (deals.confirmed(id).length) throw new RequestError(409, '该客户已有有效成交记录，请先撤销成交后再删除',
         { code: 'ACTIVE_DEAL_BLOCKS_DELETE' });
       if (version !== undefined && version !== row.version) return versionConflict(row.version);
+      // Synchronous target snapshot + intent. Both must roll back with the customer.
+      enqueueDeletion?.(row.body);
       storage.deleteCustomer(id, { expectedVersion: row.version });
-      storage.afterCommit(() => manualNotices?.deleted(id));
+      storage.afterCommit(() => {
+        if (manualNotices?.deleted) manualNotices.deleted(id);
+        else if (aiTable) void Promise.resolve().then(() => aiTable.deleteRow(id))
+          .catch(() => console.warn('[sales-inbox] 手动客资总表删行待补偿'));
+      });
       return reply(200, { deleted: true, id });
     });
   }

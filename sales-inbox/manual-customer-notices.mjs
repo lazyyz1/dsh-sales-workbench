@@ -124,5 +124,6 @@ export function createManualCustomerNotices({ storage, businessLines, feishuTarg
     if (disabled()) return;
     void Promise.resolve().then(() => aiTable.deleteRow(id, disabled)).catch(() => warn('总表删行未确认'));
   }
-  return { enqueue, tick, deleted };
+  // Pass through the synchronous table hook for the existing mobile route wiring.
+  return { enqueue, tick, deleted, enqueueDeletion: aiTable?.enqueueDeletion };
 }

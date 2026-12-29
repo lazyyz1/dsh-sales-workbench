@@ -2,6 +2,8 @@
 // source revocations, quotas and M1 ledgers under their own retention rules.
 export function clearManualCustomerData(db, id) {
   const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map(row => row.name));
+  // Independent outbox, including the only surviving copy of late Feishu receipts.
+  tables.delete('manual_table_deletions');
   function remove(table, predicate = 'customer_id = ?') {
     if (tables.has(table)) db.prepare(`DELETE FROM ${table} WHERE ${predicate}`).run(id);
   }
