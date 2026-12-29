@@ -49,6 +49,20 @@ export function ensureDirectiveSchema(db) {
     CREATE INDEX IF NOT EXISTS directives_assignee ON directives(tenant_key, department, assignee_person_id, status, updated_at);
     CREATE INDEX IF NOT EXISTS directives_issuer ON directives(tenant_key, issuer_person_id, status, updated_at);
     CREATE INDEX IF NOT EXISTS directives_context ON directives(tenant_key, context_kind, context_id, status);
+    CREATE INDEX IF NOT EXISTS directives_pending_issuer ON directives(tenant_key, issuer_person_id, issuer_epoch)
+      WHERE status='draft' AND confirmed_at IS NULL;
+
+    -- Independent of draft lifetime: cancelling or discarding a turn never refunds rate quota.
+    CREATE TABLE IF NOT EXISTS directive_draft_rate_events (
+      id INTEGER PRIMARY KEY,
+      tenant_key TEXT NOT NULL,
+      issuer_person_id TEXT NOT NULL,
+      directive_id TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS directive_draft_rate_issuer
+      ON directive_draft_rate_events(tenant_key, issuer_person_id, created_at);
+    CREATE INDEX IF NOT EXISTS directive_draft_rate_expiry ON directive_draft_rate_events(created_at);
 
     CREATE TABLE IF NOT EXISTS directive_idempotency (
       tenant_key TEXT NOT NULL,
@@ -146,6 +160,11 @@ export function ensureDirectiveSchema(db) {
       WHERE directive_id=NEW.id AND tenant_key=NEW.tenant_key;
     END;
 
+  `);
+
+  // Standalone empty databases may lack one or both host tables. Core creates both before calling us.
+  if (db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type='table' AND name IN ('customers','people')").get().n < 2) return;
+  db.exec(`
     CREATE TRIGGER IF NOT EXISTS directive_customer_deleted AFTER DELETE ON customers
     BEGIN ${cancel("'customer_deleted'",customer)} END;
 

@@ -1,4 +1,5 @@
 import { forbidden } from '../read-tools/scope.mjs';
+import { draftGuardMessages } from '../directives/bus.mjs';
 import { limits, unavailable } from './budget.mjs';
 import { cleanAnswer, verifiedOutput } from './output.mjs';
 
@@ -34,6 +35,10 @@ async function execute(actor, call, tools, registry, turn) {
   let result;
   try { result = await registry.invokeTool(actor, name, args, turn); }
   catch (err) {
+    if (draft && err.status === 429 && Object.hasOwn(draftGuardMessages, err.code)) {
+      turn.draftGuardCode = err.code;
+      return error(err.code);
+    }
     if (draft && err.status === 409 && err.code?.startsWith('DIRECTIVE_')) {
       if (err.code === 'DIRECTIVE_DND_BLOCKS_FOLLOWUP') turn.blockedCustomer = args.contextId;
       return error(err.code);
@@ -82,7 +87,7 @@ export function createBrainOrchestrator({ brainStore, brainTools, budget, genera
         const reply = await budget.run(actor, round, () => generate({ messages, tools, signal }), signal);
         await verify();
         if (!reply || signal.aborted) {
-          if (turn.drafts.length) throw unavailable();
+          if (turn.drafts.length && !turn.draftGuardCode) throw unavailable();
           break;
         }
         if (!reply.tool_calls) {
@@ -91,7 +96,7 @@ export function createBrainOrchestrator({ brainStore, brainTools, budget, genera
         }
         calls += reply.tool_calls.length;
         if (calls > limits.calls) {
-          if (turn.drafts.length) throw unavailable();
+          if (turn.drafts.length && !turn.draftGuardCode) throw unavailable();
           break;
         }
         messages.push(reply);
@@ -104,15 +109,18 @@ export function createBrainOrchestrator({ brainStore, brainTools, budget, genera
         }
       }
       await verify();
-      const { results, drafts } = turn;
+      const { results, drafts, draftGuardCode } = turn;
+      const guardHint = draftGuardCode ? draftGuardMessages[draftGuardCode] + '。' : '';
       if (drafts.length) {
         if (signal.aborted) throw unavailable();
         // A draft can be the last permitted call. Always use the actual outcome,
         // even when the assistant claims that a notification was sent.
         answer = confirmation + (drafts.some(d => d.restrictionSnapshot?.fullDnd)
-          ? '全面勿扰客户仅限内部核查，禁止对外联系。' : '');
+          ? '全面勿扰客户仅限内部核查，禁止对外联系。' : '') + guardHint;
       } else if (turn.blockedCustomer) {
-        answer = '客户已设置全面勿扰，只允许内部核查。本轮未生成交办草稿。';
+        answer = '客户已设置全面勿扰，只允许内部核查。本轮未生成交办草稿。' + guardHint;
+      } else if (guardHint) {
+        answer = '本轮未生成交办草稿。' + guardHint;
       } else if (/draftDirectives/i.test(answer || '') ||
           ((turn.deniedDirective || turn.draftCalls) && /已.{0,8}(?:生成|下发|通知|发送|确认|交办|安排|创建)/.test(answer || ''))) {
         answer = '本轮未生成交办草稿。';

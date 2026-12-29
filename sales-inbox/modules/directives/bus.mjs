@@ -22,6 +22,10 @@ const salesScope = `tenant_key=? AND department='sales' AND assignee_person_id=?
   AND confirmed_at IS NOT NULL AND status IN ('dispatched','accepted','completed','cancelled')`;
 const scope = sales => sales ? salesScope : ownerScope;
 const keys = ({ tenantKey, personId, salesEpoch }) => [tenantKey,personId,salesEpoch];
+export const draftGuardMessages = Object.freeze({
+  RATE_LIMITED:'起草交办过于频繁，请稍后再试',
+  DIRECTIVE_DRAFT_BACKLOG_LIMIT:'待确认交办草稿已达上限，请先确认下发或取消旧草稿',
+});
 
 function text(value, max) {
   if (typeof value !== 'string' || value.includes('\0')) throw invalid();
@@ -56,8 +60,16 @@ function changes(op, input, at) {
   return { completed_at:at, receipt_text:receipt };
 }
 
+function positiveInteger(value, fallback) {
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) value = Number(value);
+  return Number.isSafeInteger(value) && value > 0 ? value : fallback;
+}
+
 // One registry per Core, never share adapters or identity dependencies across workspaces.
-export function createDirectiveBus({ storage, now, notifications, accounts }) {
+export function createDirectiveBus({ storage, now, notifications, accounts, limits = {}, sourceEnv = {} }) {
+  const draftRateLimit = positiveInteger(limits.draftRateLimit ?? sourceEnv.DSH_BOSS_DIRECTIVES_DRAFT_RATE_LIMIT, 20);
+  const draftWindowMs = positiveInteger(limits.draftWindowMs ?? sourceEnv.DSH_BOSS_DIRECTIVES_DRAFT_WINDOW_MS, 600_000);
+  const maxPendingDrafts = positiveInteger(limits.maxPendingDrafts ?? sourceEnv.DSH_BOSS_DIRECTIVES_DRAFT_BACKLOG_LIMIT, 30);
   const adapters = new Map();
   function registerDepartmentAdapter(adapter) {
     if (!adapter.department || adapters.has(adapter.department)) throw new Error('重复或缺失交办部门');
@@ -171,6 +183,16 @@ export function createDirectiveBus({ storage, now, notifications, accounts }) {
         if (sales) context(adapter, db, tenantKey, values(current), caller);
         return JSON.parse(previous.response_json);
       }
+      if (op === 'draft') {
+        const recent = db.prepare(`SELECT count(*) AS n FROM directive_draft_rate_events
+          WHERE tenant_key=? AND issuer_person_id=? AND created_at>?`).get(tenantKey,personId,at-draftWindowMs);
+        if (recent.n >= draftRateLimit)
+          throw new RequestError(429, draftGuardMessages.RATE_LIMITED, { code:'RATE_LIMITED' });
+        const pending = db.prepare(`SELECT count(*) AS n FROM directives WHERE ${ownerScope}
+          AND status='draft' AND confirmed_at IS NULL`).get(...keys(actor));
+        if (pending.n >= maxPendingDrafts)
+          throw new RequestError(429, draftGuardMessages.DIRECTIVE_DRAFT_BACKLOG_LIMIT, { code:'DIRECTIVE_DRAFT_BACKLOG_LIMIT' });
+      }
       if (row && row.version !== input.expectedVersion) throw conflict();
       if (row && !action.from.includes(row.status)) throw invalidState();
 
@@ -199,6 +221,9 @@ export function createDirectiveBus({ storage, now, notifications, accounts }) {
           issuer_epoch:salesEpoch, conversation_id:conversation, created_at:at });
         const columns = Object.keys(patch);
         db.prepare(`INSERT INTO directives(${columns}) VALUES(${columns.map(() => '?')})`).run(...Object.values(patch));
+        db.prepare(`INSERT INTO directive_draft_rate_events(tenant_key,issuer_person_id,directive_id,created_at)
+          VALUES(?,?,?,?)`).run(tenantKey,personId,id,at);
+        db.prepare('DELETE FROM directive_draft_rate_events WHERE created_at<=?').run(at-draftWindowMs);
       } else {
         patch.card_version = op === 'confirm' ? 1 : row.card_version + Number(row.confirmed_at != null);
         const set = Object.keys(patch).map(k => k + '=?');
