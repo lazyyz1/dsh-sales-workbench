@@ -1,20 +1,77 @@
     const brainPath = '/api/boss-board/v1/brain';
     const emptyChat = () => ({ list:[], id:'', turns:[], draft:'', pending:'', busy:'', error:'', expanded:false });
     const validConversation = id => typeof id === 'string' && /^[\w-]{1,128}$/.test(id);
+    const progressStages = [
+      { stage:'verifying_scope', label:'核验老板权限与业务日' },
+      { stage:'planning', label:'理解问题与规划查询' },
+      { stage:'calling_tools', label:'核对实时只读工具数据' },
+      { stage:'synthesizing', label:'汇总脱敏真数卡片' },
+    ];
+    const progressStageMap = new Map(progressStages.map(item => [item.stage, item.label]));
+    const defaultProgress = clientRequestId => ({
+      clientRequestId, state:'running', stage:'verifying_scope', round:0, pendingSync:true,
+      steps:progressStages.map((item, i) => ({ ...item, status:i === 0 ? 'active' : 'pending' })),
+    });
+    function normalizeBrainProgress(raw, expectedId) {
+      if (!raw || typeof raw !== 'object' || raw.clientRequestId !== expectedId) return null;
+      if (!['running','completed','degraded','failed','aborted'].includes(raw.state)) return null;
+      const stage = progressStageMap.has(raw.stage) ? raw.stage : null;
+      const steps = Array.isArray(raw.steps)
+        ? raw.steps.filter(step => step && progressStageMap.has(step.stage) &&
+            ['pending','active','done','failed'].includes(step.status))
+            .map(step => ({
+              stage:step.stage,
+              label:typeof step.label === 'string' && step.label.trim() ? step.label.trim().slice(0,40) : progressStageMap.get(step.stage),
+              status:step.status,
+              ...(step.stage === 'calling_tools' && Array.isArray(step.tools) && {
+                tools:step.tools.filter(t => t && typeof t.toolId === 'string' && typeof t.title === 'string' &&
+                  ['running','done','failed'].includes(t.status)).slice(0,8).map(t => ({
+                  toolId:t.toolId.slice(0,64),
+                  department:typeof t.department === 'string' ? t.department.slice(0,32) : '',
+                  title:t.title.trim().slice(0,40),
+                  status:t.status,
+                })),
+              }),
+            }))
+        : [];
+      return {
+        clientRequestId:expectedId, state:raw.state, stage,
+        round:Number.isSafeInteger(raw.round) && raw.round >= 0 ? raw.round : 0,
+        steps:steps.length ? steps : defaultProgress(expectedId).steps,
+        pendingSync:false,
+      };
+    }
 
     // Keep conversation state above the tab views. Snapshot refresh hides it
     // until meta revalidates the same login, without cancelling a running turn.
     function useBossBrain(selectedTab, setSelectedTab, onSessionExpired) {
       const probeRequest = useRef(null);
       const session = useRef(null);
+      const activeRun = useRef({ token:0, controller:null, timer:null, clientRequestId:'' });
       const [meta, setMeta] = useState(null);
       const [chat, setChat] = useState(emptyChat);
+      const [progress, setProgress] = useState(null);
       const update = patch => setChat(old => ({ ...old, ...patch }));
       const current = session.current;
       const live = () => current && current === session.current && !current.controller.signal.aborted;
       const interactive = () => live() && probeRequest.current && !current.locked;
       const voice = useBrainVoice(meta?.voiceInputEnabled === true, interactive, setChat,
         (blob, signal) => request('/voice-transcribe', 'POST', blob, brainPath, signal));
+
+      function stopActiveTurn(abort = false) {
+        const run = activeRun.current;
+        if (run.timer) {
+          clearTimeout(run.timer);
+          run.timer = null;
+        }
+        if (abort) {
+          run.token++;
+          run.controller?.abort();
+          run.controller = null;
+          run.clientRequestId = '';
+        }
+        setProgress(null);
+      }
 
       function suspend() {
         voice.cancel();
@@ -23,6 +80,7 @@
         setMeta(null);
       }
       function reset() {
+        stopActiveTurn(true);
         suspend();
         session.current?.controller.abort();
         session.current = null;
@@ -30,6 +88,7 @@
         setSelectedTab(tab => tab === 'brain' ? 'overview' : tab);
       }
       useEffect(() => () => {
+        stopActiveTurn(true);
         voice.cancel();
         probeRequest.current?.abort();
         session.current?.controller.abort();
@@ -99,27 +158,32 @@
 
       async function perform(busy, action, pending = '') {
         if (!interactive()) return;
+        const lockId = current.lockId = (current.lockId || 0) + 1;
         current.locked = true;
         update({ busy, pending, error:'', expanded:false });
         try {
           await action();
         } catch (error) {
-          if (!live()) return;
+          if (!live() || current.lockId !== lockId) return;
           const message = error.status && /[\u4e00-\u9fff]/.test(error.message) ? error.message
             : busy === '发送中' ? '网络异常，未能确认回答。请先查看最近问答，避免重复提问。' : '网络异常，请稍后重试。';
           update({ error:message });
         } finally {
-          current.locked = false;
-          if (live()) update({ busy:'', pending:'' });
+          if (current.lockId === lockId) {
+            current.locked = false;
+            if (live()) update({ busy:'', pending:'' });
+          }
         }
       }
       function start() {
         if (!interactive()) return;
+        stopActiveTurn(true);
         voice.cancel();
         setChat(old => ({ ...emptyChat(), list:old.list }));
       }
       function open(id) {
         return perform('读取中', async () => {
+          stopActiveTurn(true);
           voice.cancel();
           const data = await request('/conversations/' + id);
           if (!live()) return;
@@ -130,6 +194,7 @@
       function remove(row) {
         if (!interactive()) return;
         return perform('删除中', async () => {
+          stopActiveTurn(true);
           voice.cancel();
           const data = await request('/conversations/' + row.id, 'DELETE');
           if (!live() || !data.deleted) return;
@@ -137,25 +202,86 @@
           loadList();
         });
       }
+      function pollProgress(clientRequestId, runToken, signal) {
+        const headers = current?.contextId ? { 'x-boss-brain-context':current.contextId } : {};
+        async function step() {
+          if (signal.aborted || !live() || activeRun.current.token !== runToken) return;
+          try {
+            const raw = await fetchBoardJson(brainPath + '/progress/' + encodeURIComponent(clientRequestId),
+              signal, { method:'GET', headers, redirect:'error' });
+            if (signal.aborted || !live() || activeRun.current.token !== runToken) return;
+            const parsed = normalizeBrainProgress(raw, clientRequestId);
+            if (parsed) {
+              setProgress(parsed);
+              if (parsed.state !== 'running') return;
+            }
+          } catch (error) {
+            if (signal.aborted || !live() || activeRun.current.token !== runToken) return;
+            // Progress 404 (not registered yet or already cleaned) must NEVER clear the active conversation.
+            if (error.status === 401 || error.status === 403) {
+              reset();
+              if (error.status === 401) onSessionExpired?.();
+              return;
+            }
+            if (error.status !== 404) return;
+          }
+          if (signal.aborted || !live() || activeRun.current.token !== runToken) return;
+          activeRun.current.timer = setTimeout(step, 700);
+        }
+        activeRun.current.timer = setTimeout(step, 350);
+      }
+
+      function cancelSend() {
+        if (!live() || !activeRun.current.controller) return;
+        current.lockId = (current.lockId || 0) + 1;
+        stopActiveTurn(true);
+        current.locked = false;
+        update({ busy:'', pending:'', error:'' });
+      }
+
       function send(text) {
         const message = text.trim();
         if (!message || voice.isActive()) return;
         return perform('发送中', async () => {
           const idempotencyKey = crypto.randomUUID();
-          const body = { message, idempotencyKey, ...(chat.id && { conversationId:chat.id }) };
-          const payload = await request('/chat', 'POST', body);
-          if (!live()) return;
-          const id = payload.conversationId;
-          if (!validConversation(id) || (chat.id && chat.id !== id)) throw Error();
-          if (Array.isArray(payload.draftDirectives) && payload.draftDirectives.length)
-            current.syncDrafts?.(payload.draftDirectives);
-          update({ id, draft:text === chat.draft ? '' : chat.draft,
-            turns:[...chat.turns, { id:idempotencyKey, role:'user', content:message },
-              { id:payload.turnId, role:'assistant', content:payload.answer, payload }] });
-          loadList();
+          const progressEnabled = meta?.turnProgressEnabled === true;
+          const clientRequestId = progressEnabled ? 'req_' + crypto.randomUUID().replaceAll('-', '').slice(0, 24) : '';
+          const body = { message, idempotencyKey, ...(chat.id && { conversationId:chat.id }),
+            ...(progressEnabled && { clientRequestId }) };
+          const turnController = new AbortController();
+          const runToken = ++activeRun.current.token;
+          if (activeRun.current.timer) clearTimeout(activeRun.current.timer);
+          activeRun.current = { token:runToken, controller:turnController, timer:null, clientRequestId };
+          if (progressEnabled) {
+            setProgress(defaultProgress(clientRequestId));
+            pollProgress(clientRequestId, runToken, AbortSignal.any([current.controller.signal, turnController.signal]));
+          }
+          try {
+            const payload = await request('/chat', 'POST', body, brainPath, turnController.signal);
+            if (!live() || activeRun.current.token !== runToken) return;
+            const id = payload.conversationId;
+            if (!validConversation(id) || (chat.id && chat.id !== id)) throw Error();
+            if (Array.isArray(payload.draftDirectives) && payload.draftDirectives.length)
+              current.syncDrafts?.(payload.draftDirectives);
+            update({ id, draft:text === chat.draft ? '' : chat.draft,
+              turns:[...chat.turns, { id:idempotencyKey, role:'user', content:message },
+                { id:payload.turnId, role:'assistant', content:payload.answer, payload }] });
+            loadList();
+          } catch (error) {
+            if (turnController.signal.aborted && activeRun.current.token !== runToken) return;
+            throw error;
+          } finally {
+            if (activeRun.current.token === runToken) {
+              if (activeRun.current.timer) clearTimeout(activeRun.current.timer);
+              activeRun.current.timer = null;
+              activeRun.current.controller = null;
+              activeRun.current.clientRequestId = '';
+              setProgress(null);
+            }
+          }
         }, message);
       }
-      return { meta, chat, voice, reset, suspend, probe, start, open, remove, send,
+      return { meta, chat, progress, voice, reset, suspend, probe, start, open, remove, send, cancelSend,
         attachDraftSync(syncDrafts) {
           if (!live()) return;
           current.syncDrafts = syncDrafts;
@@ -317,8 +443,31 @@
         ...directives);
     }
 
+    function brainProgressCard(progress, onCancel) {
+      const steps = progress.steps || [];
+      const active = steps.find(step => step.status === 'active') || steps.at(-1);
+      const toolStep = steps.find(step => step.stage === 'calling_tools' && step.tools?.length);
+      const title = progress.pendingSync ? '正在连接大脑并核验权限与业务日…' : (active?.label || '正在处理提问') + '…';
+      return h('section', { className:'bb-brain-progress', role:'status', 'aria-live':'polite' },
+        h('div', { className:'bb-progress-head' },
+          h('strong', null, h('span', { className:'bb-progress-spin', 'aria-hidden':'true' }), title),
+          h('span', { className:'bb-pill', 'data-tone':'blue' }, '真实可验证阶段'),
+          onCancel && h('button', { type:'button', className:'bb-btn bb-btn-ghost', onClick:onCancel }, '取消本次提问')),
+        h('div', { className:'bb-progress-steps' },
+          ...steps.map((step, i) => h('div', { key:step.stage, className:'bb-progress-step', 'data-state':step.status },
+            step.status === 'done' ? '✓ ' : (i + 1) + '. ', step.label))),
+        toolStep && h('div', { className:'bb-progress-tools' },
+          ...toolStep.tools.map((tool, i) => h('span', { key:tool.toolId + '-' + i, className:'bb-pill',
+            'data-tone':tool.status === 'done' ? 'green' : tool.status === 'failed' ? 'red' : 'blue' },
+            tool.department ? brainDepartment(tool.department) + ' · ' : '', tool.title,
+            tool.status === 'done' ? ' ✓' : tool.status === 'failed' ? ' 失败' : ' 查询中'))),
+        h('div', { className:'bb-progress-meta' },
+          h('span', null, '绑定请求标识：' + progress.clientRequestId),
+          h('span', null, '零推理草稿 · 零原始参数 · 零未核验数字')));
+    }
+
     function BrainView({ brain, onNavigate, board }) {
-      const { chat, meta, voice, start, open, remove, edit, toggle, send } = brain;
+      const { chat, meta, progress, voice, start, open, remove, edit, toggle, send, cancelSend } = brain;
       useEffect(() => () => voice?.cancel(), []);
       const { panel, renderDirective, directivesOpen, toggleDirectives, directiveStats } =
         useDirectives(brain, meta?.directivesEnabled === true && !board?.boardSummaryOnly, onNavigate);
@@ -383,7 +532,9 @@
               ? h('div', { className:'bb-brain-user', key:turn.id }, turn.content)
               : brainAnswer(turn, onNavigate, renderDirective)),
             pending && h('div', { className:'bb-brain-user' }, pending),
-            busy && h('div', { className:'bb-brain-note', role:'status' }, busy + '…')),
+            busy === '发送中' && progress && meta?.turnProgressEnabled === true
+              ? brainProgressCard(progress, cancelSend)
+              : busy && h('div', { className:'bb-brain-note', role:'status' }, busy + '…')),
           error && h('div', { className:'bb-brain-warning', role:'alert' }, error),
           voice?.phase && h('div', { className:'bb-brain-voice', 'data-recording':recording },
             h('span', { role:'status' }, recording ? '录音中' : voice.phase === 'starting' ? '正在打开麦克风…' : '语音识别中…'),

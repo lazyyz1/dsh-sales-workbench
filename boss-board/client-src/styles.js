@@ -122,6 +122,28 @@
       .bb-brain-row > strong { background:var(--bb-blue-fill); color:var(--bb-blue); }
       .bb-brain-warning { padding:9px 12px; color:var(--bb-heading); background:var(--bb-blue-fill);
         border-left:3px solid var(--bb-blue); font-size:13px; font-weight:600; }
+      .bb-brain-progress { border:1px solid var(--bb-blue-stroke); background:var(--bb-bg);
+        border-radius:12px; padding:12px 14px; margin-bottom:16px; display:grid; gap:10px;
+        box-shadow:var(--bb-card-shadow); }
+      .bb-progress-head { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+      .bb-progress-head strong { font-size:13px; color:var(--bb-blue); display:inline-flex; align-items:center; gap:6px; }
+      .bb-progress-head .bb-btn { margin-left:auto; min-height:28px; font-size:12px; padding:3px 10px; }
+      .bb-progress-spin { display:inline-block; width:12px; height:12px; border-radius:999px;
+        border:2px solid var(--bb-blue-stroke); border-top-color:var(--bb-blue);
+        animation:bb-spin 0.8s linear infinite; }
+      @keyframes bb-spin { to { transform:rotate(360deg); } }
+      .bb-progress-steps { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; }
+      .bb-progress-step { border:1px solid var(--bb-line); background:var(--bb-surface); border-radius:8px;
+        padding:7px 9px; font-size:12px; color:var(--bb-muted); }
+      .bb-progress-step[data-state="active"] { border-color:var(--bb-blue); background:var(--bb-blue-fill);
+        color:var(--bb-blue); font-weight:600; }
+      .bb-progress-step[data-state="done"] { border-color:var(--bb-green-stroke); background:var(--bb-green-fill);
+        color:var(--bb-green); font-weight:600; }
+      .bb-progress-step[data-state="failed"] { border-color:var(--bb-red-stroke); background:var(--bb-red-fill);
+        color:var(--bb-red); font-weight:600; }
+      .bb-progress-tools { display:flex; flex-wrap:wrap; gap:6px; }
+      .bb-progress-meta { display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px;
+        font-size:11px; color:var(--bb-subtle); font-family:ui-monospace,Consolas,monospace; }
       .bb-brain-card { margin:16px 0 10px; padding:14px; font-size:13px; border:1px solid var(--bb-line);
         border-radius:var(--bb-radius); overflow-x:auto; }
       .bb-brain-card h4 { display:flex; align-items:center; gap:8px; margin:0 0 12px; font-size:14px; color:var(--bb-heading); }
@@ -166,6 +188,7 @@
         .bb-brain-main { --gutter:12px; }
         .bb-brain-prompts { flex-wrap:nowrap; overflow:auto; padding-bottom:8px; }
         .bb-brain-answer { padding:12px; }
+        .bb-progress-steps { grid-template-columns:repeat(2,minmax(0,1fr)); }
         .bb-brain-card { padding:10px; }
         .bb-brain-trace time { margin:0; width:100%; }
         .bb-brain-table th:nth-child(2) { width:16%; }
