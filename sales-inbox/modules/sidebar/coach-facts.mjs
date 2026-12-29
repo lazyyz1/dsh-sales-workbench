@@ -115,35 +115,59 @@ function violatesAction(guard,sentence,draft) {
 function misattributed(source,sentence) {
   if (!source.background || !source.layers) return false;
   const attribution=/(客户|对方|您|你|他|她).{0,12}(?:承诺|答应|同意|确认|约好|说好|保证)/;
-  const uncertain=/还没|没有|并未|尚未|不曾|未核|待核|转述|是否|(?:没|未|不)(?:承诺|答应|同意|确认|约好|说好|保证)/;
+  const openAttribution=/(?:客户|对方|您|你|他|她).{0,12}(?:承诺|答应|同意|确认|约好|说好|保证)(?:了|过|会|要|可以|愿意|按.{1,8}|先|会先)?$/;
+  const uncertain=/还没|没有|并未|尚未|不曾|未核|待核|转述|是否|(?:请|先|需|要|去|再)(?:核实|核对)|(?:核实|核对|确认|问)一下|问问|求证|查证|据说|听说|疑似|(?:没|未|不)(?:承诺|答应|同意|确认|约好|说好|保证)/;
+  const topicBreak=/^(?:但是|但|不过|然而|而|并且|而且|且|只是|同时|另外|其余|余款|尾款|至于|关于)/;
+  const directTail=/^[”’"》』】]?(?:这?一?(?:件事|事|说法|承诺|约定|消息|情况|点)|的(?:说法|承诺|约定|消息|内容)|本身)?(?:还|仍|尚|暂|目前|暂时)?(?:没|未|待|不|是否|只是|仅是|属于)?(?:还没|没有|并未|尚未|不曾|未核|待核|转述|是否|存疑|待确认|未确认|待定|未定|属实)/;
   const normalize=s=>compact(s).replace(/\p{P}/gu,'');
-  const clauses=sentence.split(/[,，;；、()（）]|——+|(?=(?:但是|但|不过|然而|并且|而且|且|只是|同时|另外|其余|余款|尾款))/).filter(Boolean);
+  const clauses=sentence.split(/[,，;；、()（）]|(?<!\d)[:：](?!\d)|——+|(?=(?:但是|但|不过|然而|并且|而且|(?<!因|从|进|转|反|继|然)而|且|只是|同时|另外|其余|余款|尾款|至于|关于))/).filter(Boolean);
   const parts=clauses.map(normalize);
   const text=parts.join('');
   // Track the shortest span containing each quotation, including quotes split by punctuation.
   const starts=[];
   let offset=0;
   for (const part of parts) { starts.push(offset); offset+=part.length; }
+  function trimAfterQuote(clause, need) {
+    let seen=0, cut=clause.length;
+    for (let i=0;i<clause.length;i++) {
+      if (!/\p{P}/u.test(clause[i]) && ++seen===need) { cut=i+1; break; }
+    }
+    const tail=clause.slice(cut);
+    return directTail.test(tail) ? clause : clause.slice(0,cut);
+  }
   function attributed(quote) {
     for (let pos=text.indexOf(quote);pos>=0;pos=text.indexOf(quote,pos+1)) {
       let first=starts.findLastIndex(start=>start<=pos);
       let last=starts.findLastIndex(start=>start<pos+quote.length);
-      const claim=()=>clauses.slice(first,last+1).join('').replace(/\[待核价\]/g,'');
-      if (!attribution.test(claim())) {
+      const quoteLast=trimAfterQuote(clauses[last],pos+quote.length-starts[last]);
+      const spanText=(from,to)=>{
+        const items=clauses.slice(from,to+1);
+        if (to===last) items[items.length-1]=quoteLast;
+        return items.join('').replace(/\[待核价\]/g,'');
+      };
+      const base=spanText(first,last);
+      if (!attribution.test(base)) {
+        if (conditional.test(base) || uncertain.test(base)) continue;
         let matched=false;
         for (let k=first-1;k>=0;k--) {
-          const span=clauses.slice(k,last+1).join('').replace(/\[待核价\]/g,'');
-          if (attribution.test(span)) { first=k; matched=true; break; }
-          if (/^(?:但是|但|不过|然而)/.test(clauses[k]) || conditional.test(clauses[k]) || uncertain.test(clauses[k])) break;
+          const prev=clauses[k].replace(/[。！？!?：:\s]+$/u,'');
+          if (openAttribution.test(prev)) { first=k; matched=true; break; }
+          if (topicBreak.test(clauses[k]) || conditional.test(clauses[k]) || uncertain.test(clauses[k]) || attribution.test(prev)) break;
         }
         if (!matched) {
-          if (last+1<clauses.length && attribution.test(clauses[last+1])) last++;
+          const next=last+1<clauses.length ? clauses[last+1].replace(/[。！？!?：:\s]+$/u,'') : '';
+          if (next && openAttribution.test(next) && !/^(?:关于|至于|另外|同时)/.test(clauses[last+1])) last++;
           else continue;
         }
       }
-      const target=claim();
+      const target=spanText(first,last);
       if (conditional.test(target) || uncertain.test(target)) continue;
-      if (first && /如果|假如|(?<!主)要是|除非|^等(?:到)?/.test(clauses[first-1])) continue;
+      let guarded=false;
+      for (let k=first-1;k>=0;k--) {
+        if (/如果|假如|(?<!主)要是|除非|^等(?:到)?/.test(clauses[k])) { guarded=true; break; }
+        if (topicBreak.test(clauses[k])) break;
+      }
+      if (guarded) continue;
       return true;
     }
     return false;
