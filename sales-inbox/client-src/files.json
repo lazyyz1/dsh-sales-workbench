@@ -16,6 +16,7 @@
   "reports.js",
   "progress.js",
   "coach-visual.js",
+  "../../mobile-client/src/voice/recording-logic.js",
   "v2-ai.js",
   "v2-screenshots.js",
   "v2-followups.js",

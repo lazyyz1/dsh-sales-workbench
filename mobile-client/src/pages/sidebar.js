@@ -492,6 +492,7 @@ export function sidebarPage(options) {
       return;
     }
     if (!customerId) {
+      chatSession?.cancelVoice();
       activeSidebarTab = 'profile';
       draw();
       return;
@@ -616,6 +617,7 @@ export function sidebarPage(options) {
   function openArchive() {
     if (signal.aborted || archive) return;
     if (chatSession?.isRunning?.()) return toast('请等待当前操作结束后切换');
+    chatSession?.cancelVoice();
     drawCleanup?.();
     drawCleanup = null;
     const view = archive = new AbortController();
@@ -1050,6 +1052,7 @@ export function sidebarPage(options) {
           ],
           onChange(next) {
             if (chatSession?.isRunning?.()) return toast('请等待当前操作结束后切换');
+            if (next !== 'coach') chatSession?.cancelVoice();
             activeSidebarTab = next;
             draw();
           },

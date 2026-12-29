@@ -128,6 +128,7 @@ function streamRevocation(code) {
 }
 
 function invalidatesSession(status, code, path) {
+  if (status === 401 && path === '/coach/voice-transcribe') return true;
   return (status === 401 && /^MOBILE_SESSION_/.test(code)) || (status === 403 && (revoked.has(code)
     || (code === 'FORBIDDEN' && path.split('?')[0] === '/wecom/jssdk-sign')));
 }
@@ -253,9 +254,9 @@ class MobileRequestError extends Error {
 
 // base 默认是手机端接口；老板汇总走老板看板接口（同一个手机 Bearer），那边 401 一律视为登录失效。
 function createApi({ session, onInvalidSession, fetchImpl = fetch, timeoutMs = 20000, base = '/sales/m-api', revokeOn401 = false }) {
-  // body 用于 multipart 上传（FormData），浏览器自带边界，不设置 content-type。
+  // 只给二进制 Blob 透传类型，FormData 的 multipart 边界由浏览器设置。
   // token 可显式指定：登出等动作要绑定到发起时页面所属的会话，不能临时读到另一页刚换的令牌。
-  async function request(path, { method = 'GET', json, body, authenticated = true, token: bound, signal, timeoutMs: deadline = timeoutMs } = {}) {
+  async function request(path, { method = 'GET', json, body, contentType, authenticated = true, token: bound, signal, timeoutMs: deadline = timeoutMs } = {}) {
     const token = authenticated ? (bound || session.read()?.token || null) : null;
     if (authenticated && !token) {
       const error = new MobileRequestError(errorMessages.MOBILE_SESSION_INVALID, 'MOBILE_SESSION_INVALID', 401);
@@ -265,6 +266,7 @@ function createApi({ session, onInvalidSession, fetchImpl = fetch, timeoutMs = 2
     const headers = new Headers({ accept: 'application/json' });
     if (token) headers.set('authorization', 'Bearer ' + token);
     if (json !== undefined) headers.set('content-type', 'application/json');
+    else if (contentType && body instanceof Blob) headers.set('content-type', contentType);
     const controller = new AbortController();
     const leave = () => controller.abort('leave');
     if (signal?.aborted) leave();
@@ -10761,6 +10763,192 @@ async function connectWecom({ ww, request, href, signal }) {
   };
 }
 
+// 仅用于军师提问，和客户通话录音上传相互独立。两端共用，音频只留在内存里。
+const voiceRate = 16000;
+const voiceSeconds = 60;
+
+function encodeVoiceWav(samples, sourceRate) {
+  const ratio = sourceRate / voiceRate;
+  const count = Math.min(voiceRate * voiceSeconds, Math.floor(samples.length / ratio));
+  const bytes = new DataView(new ArrayBuffer(44 + 2 * count));
+  const tag = (offset, value) => {
+    for (let i = 0; i < value.length; i++) bytes.setUint8(offset + i, value.charCodeAt(i));
+  };
+  tag(0, 'RIFF');
+  bytes.setUint32(4, 36 + count * 2, true);
+  tag(8, 'WAVEfmt ');
+  bytes.setUint32(16, 16, true);
+  bytes.setUint16(20, 1, true);
+  bytes.setUint16(22, 1, true);
+  bytes.setUint32(24, voiceRate, true);
+  bytes.setUint32(28, voiceRate * 2, true);
+  bytes.setUint16(32, 2, true);
+  bytes.setUint16(34, 16, true);
+  tag(36, 'data');
+  bytes.setUint32(40, count * 2, true);
+  // 按输出采样区间加权平均，保留 44.1 kHz 等非整倍数输入的跨帧部分。
+  for (let i = 0; i < count; i++) {
+    const start = i * ratio, end = (i + 1) * ratio;
+    let sum = 0;
+    for (let j = Math.floor(start); j < end; j++) {
+      sum += samples[j] * (Math.min(j + 1, end) - Math.max(j, start));
+    }
+    const value = Math.max(-1, Math.min(1, sum / ratio));
+    bytes.setInt16(44 + i * 2, Math.round(value * (value < 0 ? 32768 : 32767)), true);
+  }
+  return new Blob([bytes], { type: 'audio/wav' });
+}
+
+function appendVoiceText(draft, text, limit) {
+  const room = Math.max(0, limit - Array.from(draft).length);
+  const gap = room > 1 && draft && !/\s$/.test(draft) && !/^[，。！？、；：,.!?]/.test(text) ? ' ' : '';
+  const added = Array.from(gap + text);
+  return { value: draft + added.slice(0, room).join(''), truncated: added.length > room };
+}
+
+function voiceFailure(error) {
+  switch (error?.name) {
+    case 'SecurityError': case 'NotAllowedError': case 'PermissionDeniedError':
+      return '未获麦克风权限，请在浏览器或应用设置中允许使用麦克风。';
+    case 'NotFoundError': case 'DevicesNotFoundError':
+      return '未找到麦克风，请检查设备连接。';
+    case 'NotReadableError': case 'TrackStartError':
+      return '麦克风被占用或已断开，请检查后重试。';
+  }
+  switch (error?.code) {
+    case 'VOICE_EMPTY': return '没有听清语音，请靠近麦克风再试。';
+    case 'VOICE_UNAVAILABLE': return '语音输入暂不可用，请直接输入文字。';
+    case 'VOICE_ASR_UNAVAILABLE': return '语音识别服务暂不可用，请稍后重试。';
+    case 'RATE_LIMITED': return '语音输入过于频繁，请稍后重试。';
+    case 'VOICE_INVALID_AUDIO': case 'VOICE_TOO_LARGE': return '录音时长或格式不符合要求，请重新录制。';
+    case 'REQUEST_TIMEOUT': return '语音识别超时，请稍后重试。';
+    default: return '语音输入失败，请检查麦克风和网络，或直接输入文字。';
+  }
+}
+
+function stopVoiceTracks(stream) {
+  for (const track of stream?.getTracks() || []) {
+    try { track.stop(); } catch { /* 继续关闭其他音轨 */ }
+  }
+}
+
+function createCoachVoice() {
+  let active = null;
+  function start({ onState, onText, onError, transcribe, isCurrent }) {
+    if (active || !isCurrent()) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let context, stream, source, processor, timer, ticker, samples, rate, length = 0;
+    const current = () => !signal.aborted && isCurrent();
+    function release() {
+      clearTimeout(timer);
+      clearInterval(ticker);
+      if (processor) processor.onaudioprocess = null;
+      if (context) context.onstatechange = null;
+      try { processor?.disconnect(); } catch {}
+      try { source?.disconnect(); } catch {}
+      const input = stream;
+      stream = null;
+      stopVoiceTracks(input);
+      try { context?.close()?.catch(() => {}); } catch {}
+      context = source = processor = null;
+    }
+    function cancel() {
+      if (signal.aborted) return;
+      controller.abort();
+      release();
+      samples = null;
+      window.removeEventListener('pagehide', cancel);
+      active = null;
+      onState(null);
+    }
+    function fail(error, message = voiceFailure(error)) {
+      if (signal.aborted) return;
+      const show = current();
+      cancel();
+      if (show) onError(error, message);
+    }
+    async function stop() {
+      if (!processor || signal.aborted) return;
+      release();
+      if (!current()) return cancel();
+      if (length < rate * 0.15) return fail(null, '录音太短，请多说几秒再停止。');
+      onState({ phase: 'recognizing', label: '识别中…' });
+      try {
+        const wav = encodeVoiceWav(samples.subarray(0, length), rate);
+        samples = null;
+        const result = await transcribe(wav, signal);
+        if (!current()) return;
+        const text = typeof result?.text === 'string' && result.text.trim();
+        if (!text) return fail({ code: 'VOICE_EMPTY' });
+        onText(text);
+      } catch (error) { fail(error); }
+      finally { cancel(); }
+    }
+    async function begin() {
+      const devices = window.navigator?.mediaDevices;
+      const Audio = window.AudioContext || window.webkitAudioContext;
+      if (window.isSecureContext === false) return fail(null, '请使用 HTTPS 或 localhost 打开页面后使用麦克风。');
+      if (!devices?.getUserMedia || !Audio) return fail(null, '当前浏览器不支持麦克风录音，请换用系统浏览器或输入文字。');
+      onState({ phase: 'starting', label: '正在开启麦克风…' });
+      // Safari 需要在点击事件内启动音频上下文。授权框关闭前也可以取消。
+      context = new Audio();
+      const acquired = devices.getUserMedia({ audio: true }).then(input => {
+        if (signal.aborted) return stopVoiceTracks(input);
+        stream = input;
+        // 个别 WebView 授权后 resume 仍可能挂起，不能让音轨无限等待。
+        timer = setTimeout(() => fail(null, '麦克风启动超时，请重新录音。'), 10000);
+        for (const track of input.getTracks()) {
+          track.addEventListener?.('ended', () => {
+            if (stream) fail(null, '麦克风已断开，请重新录音。');
+          }, { once: true, signal });
+        }
+      });
+      const resumed = context.state === 'suspended' ? context.resume() : undefined;
+      await Promise.all([resumed, acquired]);
+      if (!current()) return cancel();
+      clearTimeout(timer);
+      context.onstatechange = () => {
+        if (context && context.state !== 'running') fail(null, '录音已中断，请重新录音。');
+      };
+      rate = context.sampleRate;
+      samples = new Float32Array(rate * voiceSeconds);
+      source = context.createMediaStreamSource(stream);
+      // 由 Web Audio 混成单声道，输出缓冲保持静音，不将麦克风回放到扬声器。
+      processor = context.createScriptProcessor(2048, 1, 1);
+      processor.onaudioprocess = event => {
+        if (!processor) return;
+        try {
+          const block = event.inputBuffer.getChannelData(0).subarray(0, samples.length - length);
+          samples.set(block, length);
+          length += block.length;
+          if (length === samples.length) void stop();
+        } catch (error) { fail(error); }
+      };
+      source.connect(processor);
+      processor.connect(context.destination);
+      const started = Date.now();
+      const tick = () => {
+        if (!processor) return;
+        if (!current()) return cancel();
+        const elapsed = Math.floor((Date.now() - started) / 1000);
+        if (elapsed >= voiceSeconds) return void stop();
+        onState({ phase: 'recording', label: '录音中 00:' + String(elapsed).padStart(2, '0') + ' / 60s' });
+      };
+      timer = setTimeout(stop, voiceSeconds * 1000);
+      ticker = setInterval(tick, 1000);
+      tick();
+    }
+    active = { cancel, stop };
+    window.addEventListener('pagehide', cancel);
+    void begin().catch(error => fail(error));
+  }
+  return {
+    start, stop: () => active?.stop(), cancel: () => active?.cancel(),
+    get busy() { return Boolean(active); },
+  };
+}
+
 
 // 对话式 AI 军师共用组件：企微侧栏、客户页抽屉 / /c/:id/coach、通用入口 /sales/m/coach 三处共用。
 
@@ -11024,6 +11212,9 @@ function createCoachChat({
   let pendingStaleSync = false;
   let receiptText = '';
   let noticeState = null;
+  let voiceDraft = false;
+  const voice = createCoachVoice();
+  signal.addEventListener('abort', voice.cancel, { once: true });
 
   const live = () => !signal.aborted;
   // 切到别的客户时页面会整体重建；仍停在本页说明没读到当前联系人，要说清楚为什么没反应。
@@ -11215,9 +11406,75 @@ function createCoachChat({
   const questionInput = element('textarea', undefined, 'mc-input');
   questionInput.rows = 1;
   questionInput.setAttribute('aria-label', cid ? '向军师提问关于 ' + (customerName || '当前客户') : '向军师提问');
-  // 360 宽侧栏只放得下约 12 个字，提示再长会折行被截断。
+  // 窄侧栏给附件、语音和发送按钮留出空间。
   questionInput.placeholder = cid ? '问问怎么回复或推进…' : '输入产品、报价、交付或合规制度问题…';
   if (cid && enablePasteImages) questionInput.title = '支持 Ctrl+V 粘贴聊天截图';
+
+  const voiceBar = element('div', undefined, 'mc-voice-bar');
+  voiceBar.hidden = true;
+  const voiceStatus = element('span');
+  voiceStatus.setAttribute('role', 'status');
+  const cancelVoice = element('button', '取消', 'mc-voice-cancel');
+  cancelVoice.type = 'button';
+  cancelVoice.addEventListener('click', voice.cancel);
+  voiceBar.append(voiceStatus, cancelVoice);
+  const voiceBtn = element('button', undefined, 'mc-voice-btn');
+  voiceBtn.type = 'button';
+  voiceBtn.setAttribute('aria-label', '语音输入');
+  voiceBtn.append(iconSvg('mic', 19));
+  voiceBtn.addEventListener('click', () => {
+    if (voiceBtn.disabled || !live() || running || uploading || locked || gone || revoked || readOnly || isContactBlocked()) return;
+    if (voice.busy) return void voice.stop();
+    const token = currentToken();
+    if (!token) return setNotice('登录已失效，请重新登录。', true);
+    const path = '/coach/voice-transcribe';
+    setNotice('');
+    setAttachOpen(false);
+    voice.start({
+      isCurrent: () => live() && !revoked && !locked && !gone && !isContactBlocked() && currentToken() === token,
+      onState(state) {
+        if (!live()) return;
+        voiceBar.hidden = !state;
+        voiceStatus.textContent = state?.label || '';
+        const phase = state?.phase || '';
+        if (voiceBtn.dataset.phase === phase) return;
+        voiceBtn.dataset.phase = phase;
+        const recording = phase === 'recording';
+        voiceBtn.setAttribute('aria-label', recording ? '停止录音' : '语音输入');
+        voiceBtn.replaceChildren(iconSvg(recording ? 'stop' : 'mic', 19));
+        syncComposerState();
+      },
+      async transcribe(body, voiceSignal) {
+        const result = await request(path, { method: 'POST', body, contentType: 'audio/wav', token, signal: voiceSignal });
+        if (!verifyContact || voiceSignal.aborted) return result;
+        const confirmed = await verifyContact();
+        if (!confirmed && !voiceSignal.aborted) {
+          voice.cancel();
+          setNotice('未确认当前客户，请回到对应的单聊后重试。', true);
+        }
+        return result;
+      },
+      onText(text) {
+        const next = appendVoiceText(questionInput.value, text, coachLimits.question);
+        voiceDraft = voiceDraft || next.value !== questionInput.value;
+        questionInput.value = next.value;
+        resizeTextarea();
+        syncComposerState();
+        syncDraftStore();
+        if (next.truncated) setNotice('提问已达字数上限，部分语音未填入。', true);
+        questionInput.focus?.();
+      },
+      onError(error, message) {
+        const { code, status } = error || {};
+        const rev = streamRevocation(code);
+        if (rev || status === 401 || status === 403 || coachRevokeClearCodes.has(code)) {
+          const reason = errorMessages[code] || '登录或权限已变更，请重新打开军师。';
+          clearAndRevoke(code, reason, rev || 'session');
+          if (invalidatesSession(status, code, path) || rev === 'session') revokeSession(token, reason);
+        } else setNotice(message, true);
+      },
+    });
+  });
 
   // 发送 / 停止 共用一个位置
   const sendStopBtn = element('button', undefined, 'mc-send-btn');
@@ -11239,8 +11496,8 @@ function createCoachChat({
 
   const composerRow = element('div', undefined, 'mc-composer-row');
   if (cid) composerRow.append(attachWrap);
-  composerRow.append(questionInput, sendStopBtn);
-  composerForm.append(attChips, composerRow);
+  composerRow.append(questionInput, voiceBtn, sendStopBtn);
+  composerForm.append(attChips, voiceBar, composerRow);
 
   // 企微侧栏底部轻工具行：拖入提示 + 传完截图自动问军师开关（不放进对话页「挖出痛点」）
   const footBar = element('div', undefined, 'mc-dock-foot');
@@ -11281,6 +11538,7 @@ function createCoachChat({
   if (draftStore && draftKey && !locked && !readOnly && !isContactBlocked()) {
     const saved = draftStore.get(draftKey);
     if (saved) {
+      voiceDraft = Boolean(saved.voiceDraft && saved.question);
       if (typeof saved.question === 'string' && saved.question) questionInput.value = saved.question;
       if (typeof saved.pasted === 'string' && saved.pasted) {
         pastedInput.value = saved.pasted;
@@ -11306,6 +11564,7 @@ function createCoachChat({
   }
 
   function syncDraftStore() {
+    if (!questionInput.value) voiceDraft = false;
     if (!draftStore || !draftKey) return;
     if (locked || gone || revoked || readOnly || isContactBlocked()) {
       draftStore.delete(draftKey);
@@ -11313,7 +11572,7 @@ function createCoachChat({
     }
     const q = questionInput.value;
     const p = pastedInput.value;
-    if (q || p) draftStore.set(draftKey, { question: q, pasted: p });
+    if (q || p) draftStore.set(draftKey, { question: q, pasted: p, ...(voiceDraft && { voiceDraft: true }) });
     else draftStore.delete(draftKey);
   }
 
@@ -11407,7 +11666,7 @@ function createCoachChat({
     for (const item of profileGap ? [...suggestions.slice(0, 3), profileGap] : suggestions) {
       const chip = element('button', item.label || item.question, 'mc-sug-chip');
       chip.type = 'button';
-      chip.disabled = running || uploading || Boolean(locked) || gone;
+      chip.disabled = running || uploading || voice.busy || Boolean(locked) || gone;
       chip.title = item.question;
       chip.addEventListener('click', () => {
         void sendTurn({ overrideQuestion: item.question, suggestionId: item.id });
@@ -11419,10 +11678,12 @@ function createCoachChat({
 
   function syncComposerState() {
     const blockedNow = Boolean(locked) || gone || revoked || readOnly || isContactBlocked();
+    voiceBtn.disabled = blockedNow || running || uploading || (voice.busy && voiceBtn.dataset.phase !== 'recording');
     dock.hidden = blockedNow;
     if (inlineHistoryBtn) inlineHistoryBtn.disabled = Boolean(revoked || gone);
     if (inlineNewBtn) inlineNewBtn.disabled = Boolean(blockedNow);
     if (blockedNow) {
+      voice.cancel();
       setAttachOpen(false);
       return;
     }
@@ -11442,7 +11703,7 @@ function createCoachChat({
 
     questionInput.disabled = running;
     pastedInput.disabled = running;
-    attachBtn.disabled = running || uploading;
+    attachBtn.disabled = running || uploading || voice.busy;
     shotMenuItem.disabled = running || uploading || !cid || !canUploadScreenshot || readOnly;
     pasteMenuItem.disabled = running;
     if (audioMenuItem) audioMenuItem.disabled = running || uploading || !cid || !canUploadRecording || readOnly;
@@ -11456,7 +11717,7 @@ function createCoachChat({
       sendStopBtn.replaceChildren(iconSvg('stop', 16));
     } else {
       sendStopBtn.type = 'submit';
-      sendStopBtn.disabled = uploading || !hasInput || overLimit;
+      sendStopBtn.disabled = uploading || voice.busy || !hasInput || overLimit;
       sendStopBtn.dataset.mode = 'send';
       sendStopBtn.setAttribute('aria-label', '发送');
       sendStopBtn.title = '发送';
@@ -11885,6 +12146,8 @@ function createCoachChat({
   }
 
   function clearAndRevoke(code, message, kind) {
+    voice.cancel();
+    voiceDraft = false;
     streamCtrl?.abort();
     streamCtrl = null;
     sugCtrl?.abort();
@@ -12039,6 +12302,8 @@ function createCoachChat({
 
   function startNewChat() {
     if (revoked || gone || !live()) return;
+    voice.cancel();
+    voiceDraft = false;
     streamCtrl?.abort();
     streamCtrl = null;
     staleCtrl?.abort();
@@ -12072,6 +12337,8 @@ function createCoachChat({
   function hydrateConversation(conv) {
     if (!conv || !live() || revoked || gone) return;
     if ((conv.customerId || null) !== cid) return;
+    voice.cancel();
+    voiceDraft = false;
     streamCtrl?.abort();
     streamCtrl = null;
     staleCtrl?.abort();
@@ -12102,10 +12369,13 @@ function createCoachChat({
   }
 
   async function sendTurn({ overrideQuestion = null, suggestionId = '', retryMsg = null, fromAutoShot = false } = {}) {
+    // 截图回执可能在录音期间或回填后到达，语音草稿必须由本人点击发送。
+    if (voice.busy || (fromAutoShot && voiceDraft)) return;
     if (running || streamCtrl || uploading || locked || gone || revoked || readOnly || isContactBlocked() || !live()) return;
     const token = currentToken();
     if (!token) return;
     if (!await contactConfirmed()) return;
+    if (voice.busy || (fromAutoShot && voiceDraft)) return;
     if (!live() || running || streamCtrl || locked || gone || revoked || isContactBlocked()) return;
 
     let json;
@@ -12188,13 +12458,17 @@ function createCoachChat({
       }
       messages.push(userMsg, assistantState);
       if (!retryMsg && (overrideQuestion === null || Boolean(suggestionId) || fromAutoShot)) {
-        if (overrideQuestion === null) questionInput.value = '';
+        if (overrideQuestion === null) {
+          questionInput.value = '';
+          voiceDraft = false;
+        }
         pastedInput.value = '';
         pasteOpen = false;
         pastePanel.hidden = true;
         batches.length = 0;
         contextBatches.length = 0;
-        draftStore?.delete?.(draftKey);
+        if (voiceDraft) syncDraftStore();
+        else draftStore?.delete?.(draftKey);
         resizeTextarea();
         syncPasteUi();
       }
@@ -12321,6 +12595,7 @@ function createCoachChat({
   }
 
   async function handleScreenshots(files) {
+    if (voice.busy) return toast('请先结束语音输入。');
     if (!cid || !canUploadScreenshot || readOnly || uploading || running || locked || gone || !live()) return;
     const busyMsg = shotStrip?.blocked?.();
     if (busyMsg) return void toast(busyMsg);
@@ -12383,9 +12658,9 @@ function createCoachChat({
     renderAttachmentChips();
     syncComposerState();
     toast(receiptText);
-    if (mayAsk && autoAskToggle?.get() && !isContactBlocked() && !uploading && !running && live()) {
+    if (mayAsk && autoAskToggle?.get() && !voice.busy && !voiceDraft && !isContactBlocked() && !uploading && !running && live()) {
       if (!verifyContact || await verifyContact()) {
-        if (live() && !running && !uploading && !locked && !gone && !isContactBlocked()) {
+        if (live() && !voice.busy && !voiceDraft && !running && !uploading && !locked && !gone && !isContactBlocked()) {
           onAutoAsk?.();
           void sendTurn({ fromAutoShot: true });
         }
@@ -12394,6 +12669,7 @@ function createCoachChat({
   }
 
   async function handleAudioFile(file) {
+    if (voice.busy) return toast('请先结束语音输入。');
     if (!file || !cid || readOnly || !canUploadRecording || uploading || running || locked || gone || !live()) return;
     if (isTranscriptFile(file)) {
       return openSpeakerReview({
@@ -12620,6 +12896,7 @@ function createCoachChat({
     },
     getConversationId: () => conversationId,
     isRunning: () => running || uploading,
+    cancelVoice: voice.cancel,
     dispose: () => scope.abort(),
   };
 }
@@ -13598,6 +13875,7 @@ function sidebarPage(options) {
       return;
     }
     if (!customerId) {
+      chatSession?.cancelVoice();
       activeSidebarTab = 'profile';
       draw();
       return;
@@ -13722,6 +14000,7 @@ function sidebarPage(options) {
   function openArchive() {
     if (signal.aborted || archive) return;
     if (chatSession?.isRunning?.()) return toast('请等待当前操作结束后切换');
+    chatSession?.cancelVoice();
     drawCleanup?.();
     drawCleanup = null;
     const view = archive = new AbortController();
@@ -14156,6 +14435,7 @@ function sidebarPage(options) {
           ],
           onChange(next) {
             if (chatSession?.isRunning?.()) return toast('请等待当前操作结束后切换');
+            if (next !== 'coach') chatSession?.cancelVoice();
             activeSidebarTab = next;
             draw();
           },

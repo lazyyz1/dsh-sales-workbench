@@ -69,6 +69,7 @@
 
     // R-01: 按客户 ID key 彻底隔离单个客户的军师上下文、计划草稿与截图上传器；切客立即卸载销毁，杜绝跨客计划串写
     function CoachCustomerSession({
+      employeeId,
       currentId,
       card,
       canShot,
@@ -146,6 +147,7 @@
       return h(Fragment, null,
         h(CoachChatPanel, {
           key: 'standalone-coach:' + currentId,
+          employeeId,
           customerId: currentId,
           card,
           facts,
@@ -202,7 +204,7 @@
 
     // 独立对话式「AI 军师」工作页：选了客户就带客户资料，没选客户只查知识库；
     // 勿扰与只读客户严格提示限制、绝不自动切到无客户提问；切客卸载子会话防串写
-    function CoachModuleHost({ selectedId, onSelectCustomer, onOpenCustomer, coachSeed = null, onConsumeSeed = null, resume = null, onResumeUsed = null }) {
+    function CoachModuleHost({ employeeId, selectedId, onSelectCustomer, onOpenCustomer, coachSeed = null, onConsumeSeed = null, resume = null, onResumeUsed = null }) {
       const [currentId, setCurrentId] = useState(() => coachSeed?.customerId || resume?.customerId || selectedId || '');
       const [detailState, setDetailState] = useState({ id: '', data: null, loading: false, error: '' });
       const [pickerOpen, setPickerOpen] = useState(false);
@@ -411,6 +413,7 @@
           : !currentId
             ? h(CoachChatPanel, {
               key: 'coach-session:general',
+              employeeId,
               customerId: null,
               card: null,
               plan: null,
@@ -427,6 +430,7 @@
             : currentId && card && canCoach
               ? h(CoachCustomerSession, {
                 key: 'coach-session:' + currentId,
+                employeeId,
                 currentId,
                 card,
                 canShot,
@@ -1037,6 +1041,7 @@
         if (tab === 'coach' && useV2Workbench) {
           return h(CoachModuleHost, {
             key: coachEntry,
+            employeeId: data?.person?.id,
             selectedId: coachEntry === 0 ? linkedId : '',
             onSelectCustomer: setSelectedCustomerId,
             onOpenCustomer: (id, { source = null, conversationId = '' } = {}) => {

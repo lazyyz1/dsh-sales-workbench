@@ -3,6 +3,7 @@
     // 先用电脑端登录换一张短期销售令牌（POST team-api/pc-mobile-session），再带 Bearer 调与手机端相同的接口，
     // 权限、AI 次数、撤权都由服务端按同一套规则判定。令牌只放在内存里，不写本地存储。
     const v2Base = '/sales/m-api';
+    const coachVoicePath = '/coach/voice-transcribe';
     const v2Messages = {
       MOBILE_SESSION_INVALID: '登录已失效，请刷新页面后重试。',
       MOBILE_SESSION_EXPIRED: '登录已到期，请刷新页面后重试。',
@@ -151,6 +152,7 @@
       const reqGeneration = v2SessionGeneration;
       const assertSameSession = () => {
         if (reqGeneration !== v2SessionGeneration) throw v2Error('MOBILE_LOGOUT', 401, '登录状态已变更，请重新操作。');
+        if (path === coachVoicePath && controller.signal.aborted) throw new Error('aborted');
       };
       const controller = new AbortController();
       const leave = () => controller.abort('leave');
@@ -183,7 +185,8 @@
           assertSameSession();
           // R-02: 仅允许同一代次内明确的短期令牌到期（MOBILE_SESSION_EXPIRED）透明换票重发；
           // 跨标签页视角切换（可能返回 MOBILE_SESSION_INVALID 或 MOBILE_SESSION_VIEW_CHANGED）、登出或撤权一律立即作废旧令牌并终止，绝不重发业务 POST
-          if (attempt === 0 && v2RetryableSessionCodes.has(data?.code) && [401, 403].includes(response.status)) {
+          // 语音只提交一次，失效时立即丢弃，不自动重发音频。
+          if (path !== coachVoicePath && attempt === 0 && v2RetryableSessionCodes.has(data?.code) && [401, 403].includes(response.status)) {
             if (v2Token?.token === token) clearPrivateReview();
             if (v2Token?.token === token) v2Token = null;
             continue;
@@ -205,7 +208,9 @@
     }
 
     async function v2Request(path, { method = 'GET', json, body, signal, timeoutMs = 20000, reviewOwner, expectedEmployee } = {}) {
-      const headers = { accept: 'application/json', ...((path === '/overnight-card/mine' || /^\/directives(?:\/|$)/.test(path)) && expectedEmployee &&
+      const voice = path === coachVoicePath;
+      const headers = { accept: 'application/json', ...(voice && { 'content-type': 'audio/wav' }),
+        ...((voice || path === '/overnight-card/mine' || /^\/directives(?:\/|$)/.test(path)) && expectedEmployee &&
         { 'X-Sales-Employee-ID': expectedEmployee }), ...(json !== undefined && { 'content-type': 'application/json' }) };
       const { response, reqGeneration, release } = await v2Fetch(path, { method, headers, body: json !== undefined ? JSON.stringify(json) : body },
         signal, timeoutMs, reviewOwner);
@@ -664,6 +669,7 @@
 
     // —— 统一对话式 AI 军师面板：选了客户带客户资料，没选客户只查知识库 ——
     function CoachChatPanel({
+      employeeId,
       customerId = null,
       card = null,
       facts = null,
@@ -704,6 +710,8 @@
       const [locked, setLocked] = useState('');
       const [gone, setGone] = useState(false);
       const [showJumpBottom, setShowJumpBottom] = useState(false);
+      const [voice] = useState(createCoachVoice);
+      const [voiceState, setVoiceState] = useState(null);
 
       const scopeRef = useRef(null);
       const streamRef = useRef(null);
@@ -725,14 +733,59 @@
       const latestMediaRevRef = useRef(plan?.data?.mediaRevision);
       latestMediaRevRef.current = plan?.data?.mediaRevision;
       const latchedRevRef = useRef(null);
+      const questionRef = useRef(question);
+      questionRef.current = question;
 
       const planRevocationError = plan?.error && ([401, 403, 404].includes(plan.error.status) ||
         Boolean(v2Revocation(plan.error.code)) || ['READ_ONLY', 'CONTACT_RESTRICTED'].includes(plan.error.code)) ? plan.error : null;
       const planReady = !plan || (!planRevocationError && Boolean(plan.data || plan.error));
 
       const live = () => !scopeRef.current?.signal.aborted;
+      const voiceBlocked = Boolean(running || locked || gone || planRevocationError ||
+        card?.readOnly || card?.canEdit === false || card?.contactRestricted);
+
+      useLayoutEffect(() => {
+        const resetVoice = () => {
+          if (!v2Token && voice.busy) {
+            voice.cancel();
+            setNotice({ error: true, text: '登录状态已变更，语音输入已取消。' });
+          }
+        };
+        v2SessionListeners.add(resetVoice);
+        return () => {
+          v2SessionListeners.delete(resetVoice);
+          voice.cancel();
+        };
+      }, [cid, employeeId, resetNonce, hydratedConv?.nonce, voiceBlocked]);
+
+      function toggleVoice() {
+        if (voiceBlocked || streamRef.current || !live() || revokedRef.current) return;
+        if (voice.busy) return void voice.stop();
+        const session = v2SessionGeneration;
+        setNotice(null);
+        voice.start({
+          isCurrent: () => live() && !revokedRef.current && !streamRef.current && session === v2SessionGeneration,
+          onState: setVoiceState,
+          transcribe: (body, signal) => v2Request(coachVoicePath, {
+            method: 'POST', body, signal, expectedEmployee: employeeId,
+          }),
+          onText(text) {
+            const next = appendVoiceText(questionRef.current, text, coachChatLimits.question);
+            setQuestion(next.value);
+            if (next.truncated) setNotice({ error: true, text: '提问已达字数上限，部分语音未填入。' });
+            inputRef.current?.focus?.();
+          },
+          onError(error, message) {
+            const code = error?.code;
+            if (v2Revocation(code) || [401, 403].includes(error?.status) || coachRevokeClearCodes.has(code)) {
+              clearAndRevoke(code, v2Messages[code], v2Revocation(code) || 'session');
+            } else setNotice({ error: true, text: message });
+          },
+        });
+      }
 
       function clearAndRevoke(code, message, kind) {
+        voice.cancel();
         if (kind === 'session' && officeSalesFrame && v2Revocation(code) === 'session') {
           officeSalesFrame.stop(true);
           return;
@@ -1013,7 +1066,7 @@
       }, [question]);
 
       async function sendTurn({ overrideQuestion = null, suggestionId = '', retryMsg = null } = {}) {
-        if (running || streamRef.current || locked || gone || planRevocationError || !live()) return;
+        if (voice.busy || running || streamRef.current || locked || gone || planRevocationError || !live()) return;
         let json;
         let reqGen;
         const isMismatchRetry = Boolean(retryMsg && retryMsg.error?.code === 'COACH_CONVERSATION_MISMATCH');
@@ -1248,7 +1301,7 @@
       const suggestionNode = h(CoachSuggestions, {
         items: askList,
         compact: hasMessages,
-        disabled,
+        disabled: disabled || Boolean(voiceState),
         onPick: item => void sendTurn({ overrideQuestion: item.question, suggestionId: item.local ? '' : item.id }),
       });
       const lastAssistantId = [...messages].reverse().find(m => m.role === 'assistant')?.id || '';
@@ -1403,11 +1456,19 @@
                   }, visIcon('file-description', 14), h('span', null, '粘贴聊天文本')))),
               h('div', { className: 'cx-send-area' },
                 qLen > 1500 && h('small', { className: qLen > coachChatLimits.question ? 'red' : 'quiet' }, qLen + '/' + coachChatLimits.question),
+                voiceState && h('span', { className: 'cx-voice-status', role: 'status' }, voiceState.label),
+                voiceState && visButton('取消', voice.cancel, 'txt cx-voice-cancel'),
+                visButton(null, toggleVoice, 'cx-voice-btn', voiceState?.phase === 'recording' ? 'player-stop' : 'microphone', {
+                  'aria-label': voiceState?.phase === 'recording' ? '停止录音' : '语音输入',
+                  title: voiceState?.phase === 'recording' ? '停止并识别' : '语音输入，识别后可编辑',
+                  'data-phase': voiceState?.phase,
+                  disabled: voiceBlocked || Boolean(voiceState && voiceState.phase !== 'recording'),
+                }),
                 running
                   ? visButton('停止', () => streamRef.current?.abort(), 'cx-send-btn', 'player-stop')
                   : visButton('发送', undefined, 'primary cx-send-btn', null, {
                     type: 'submit',
-                    disabled: disabled || !hasInput || overLimit,
+                    disabled: disabled || Boolean(voiceState) || !hasInput || overLimit,
                     title: 'Enter 发送，Shift+Enter 换行',
                   })))),
             h('small', { className: 'cx-foot-hint' }, visIcon('lock', 12),

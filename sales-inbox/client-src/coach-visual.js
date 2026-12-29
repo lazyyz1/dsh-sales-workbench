@@ -1959,6 +1959,7 @@
       }
       .cx-composer-foot {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         justify-content: space-between;
         gap: 8px;
@@ -2002,7 +2003,16 @@
       }
       .cx-attach-item:hover:not(:disabled) { background: var(--surface-hover); }
       .cx-attach-item small { margin-left: auto; font-size: 11px; color: var(--subtle); }
-      .cx-send-area { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+      .cx-send-area { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-left: auto; }
+      .cx-shell .cx-voice-btn {
+        width: 32px; min-height: 32px; padding: 0; border-radius: 9px;
+        background: var(--card); border-color: var(--cx-line); color: var(--cx-tone);
+      }
+      .cx-shell .cx-voice-btn:hover:not(:disabled) { background: var(--cx-tint); }
+      .cx-shell .cx-voice-btn[data-phase=recording]:not(:disabled) {
+        background: var(--red-soft); color: var(--red); border-color: var(--red-stroke);
+      }
+      .cx-voice-status { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
       .cx-send-btn {
         min-height: 30px;
         padding: 0 13px;

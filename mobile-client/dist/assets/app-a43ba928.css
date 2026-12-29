@@ -2296,6 +2296,40 @@ main.coach-shell {
   padding-right: 6px;
 }
 .mc-q-count.over { color: var(--red); }
+.mc-voice-btn {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  color: var(--mc-tone, var(--ink));
+  background: var(--card);
+}
+.mc-voice-btn:disabled { opacity: .4; }
+.mc-voice-btn[data-phase=recording] {
+  color: var(--red);
+  border-color: var(--red-stroke);
+  background: var(--red-soft);
+}
+.mc-voice-bar:not([hidden]) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-left: 8px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.mc-voice-cancel {
+  min-height: 40px;
+  padding: 0 12px;
+  border: 0;
+  color: var(--mc-tone, var(--ink));
+  background: transparent;
+}
 .mc-send-btn {
   flex: none;
   min-width: 40px;

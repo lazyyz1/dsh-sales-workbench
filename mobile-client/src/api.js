@@ -10,9 +10,9 @@ export class MobileRequestError extends Error {
 
 // base 默认是手机端接口；老板汇总走老板看板接口（同一个手机 Bearer），那边 401 一律视为登录失效。
 export function createApi({ session, onInvalidSession, fetchImpl = fetch, timeoutMs = 20000, base = '/sales/m-api', revokeOn401 = false }) {
-  // body 用于 multipart 上传（FormData），浏览器自带边界，不设置 content-type。
+  // 只给二进制 Blob 透传类型，FormData 的 multipart 边界由浏览器设置。
   // token 可显式指定：登出等动作要绑定到发起时页面所属的会话，不能临时读到另一页刚换的令牌。
-  async function request(path, { method = 'GET', json, body, authenticated = true, token: bound, signal, timeoutMs: deadline = timeoutMs } = {}) {
+  async function request(path, { method = 'GET', json, body, contentType, authenticated = true, token: bound, signal, timeoutMs: deadline = timeoutMs } = {}) {
     const token = authenticated ? (bound || session.read()?.token || null) : null;
     if (authenticated && !token) {
       const error = new MobileRequestError(errorMessages.MOBILE_SESSION_INVALID, 'MOBILE_SESSION_INVALID', 401);
@@ -22,6 +22,7 @@ export function createApi({ session, onInvalidSession, fetchImpl = fetch, timeou
     const headers = new Headers({ accept: 'application/json' });
     if (token) headers.set('authorization', 'Bearer ' + token);
     if (json !== undefined) headers.set('content-type', 'application/json');
+    else if (contentType && body instanceof Blob) headers.set('content-type', contentType);
     const controller = new AbortController();
     const leave = () => controller.abort('leave');
     if (signal?.aborted) leave();

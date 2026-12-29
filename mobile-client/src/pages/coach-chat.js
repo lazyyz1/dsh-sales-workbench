@@ -1,6 +1,7 @@
 import { coachChatBuildRequest, coachChatCreateTurn, coachChatFinish, coachChatReduce, coachChatRetryRequest, coachDraftNeedsPriceCheck, coachDraftPlainText, coachExtractPastedImages, coachHistoryToMessages, coachIsEnterSend, coachIsNoKnowledgeFallback, coachLimits, coachLockCodes, coachMarkdownToPlainText, coachParseInlineTokens, coachParseMarkdownBlocks, coachResolveCitations, coachRevokeClearCodes, coachSameCitations, coachStageLabels, coachWarningText, createSseParser, screenshotCoachEligible } from '../coach-logic.js';
 import { copyDraftText, draftLength } from '../draft-logic.js';
-import { errorMessages, streamRevocation } from '../errors.js';
+import { errorMessages, invalidatesSession, streamRevocation } from '../errors.js';
+import { appendVoiceText, createCoachVoice } from '../voice/recording-logic.js';
 import { profilePartitionGroups } from '../profile-facts.js';
 import { pageConfirm } from '../page-dialog.js';
 import { recordingUploadError } from '../recording-compress.js';
@@ -272,6 +273,9 @@ export function createCoachChat({
   let pendingStaleSync = false;
   let receiptText = '';
   let noticeState = null;
+  let voiceDraft = false;
+  const voice = createCoachVoice();
+  signal.addEventListener('abort', voice.cancel, { once: true });
 
   const live = () => !signal.aborted;
   // 切到别的客户时页面会整体重建；仍停在本页说明没读到当前联系人，要说清楚为什么没反应。
@@ -463,9 +467,75 @@ export function createCoachChat({
   const questionInput = element('textarea', undefined, 'mc-input');
   questionInput.rows = 1;
   questionInput.setAttribute('aria-label', cid ? '向军师提问关于 ' + (customerName || '当前客户') : '向军师提问');
-  // 360 宽侧栏只放得下约 12 个字，提示再长会折行被截断。
+  // 窄侧栏给附件、语音和发送按钮留出空间。
   questionInput.placeholder = cid ? '问问怎么回复或推进…' : '输入产品、报价、交付或合规制度问题…';
   if (cid && enablePasteImages) questionInput.title = '支持 Ctrl+V 粘贴聊天截图';
+
+  const voiceBar = element('div', undefined, 'mc-voice-bar');
+  voiceBar.hidden = true;
+  const voiceStatus = element('span');
+  voiceStatus.setAttribute('role', 'status');
+  const cancelVoice = element('button', '取消', 'mc-voice-cancel');
+  cancelVoice.type = 'button';
+  cancelVoice.addEventListener('click', voice.cancel);
+  voiceBar.append(voiceStatus, cancelVoice);
+  const voiceBtn = element('button', undefined, 'mc-voice-btn');
+  voiceBtn.type = 'button';
+  voiceBtn.setAttribute('aria-label', '语音输入');
+  voiceBtn.append(iconSvg('mic', 19));
+  voiceBtn.addEventListener('click', () => {
+    if (voiceBtn.disabled || !live() || running || uploading || locked || gone || revoked || readOnly || isContactBlocked()) return;
+    if (voice.busy) return void voice.stop();
+    const token = currentToken();
+    if (!token) return setNotice('登录已失效，请重新登录。', true);
+    const path = '/coach/voice-transcribe';
+    setNotice('');
+    setAttachOpen(false);
+    voice.start({
+      isCurrent: () => live() && !revoked && !locked && !gone && !isContactBlocked() && currentToken() === token,
+      onState(state) {
+        if (!live()) return;
+        voiceBar.hidden = !state;
+        voiceStatus.textContent = state?.label || '';
+        const phase = state?.phase || '';
+        if (voiceBtn.dataset.phase === phase) return;
+        voiceBtn.dataset.phase = phase;
+        const recording = phase === 'recording';
+        voiceBtn.setAttribute('aria-label', recording ? '停止录音' : '语音输入');
+        voiceBtn.replaceChildren(iconSvg(recording ? 'stop' : 'mic', 19));
+        syncComposerState();
+      },
+      async transcribe(body, voiceSignal) {
+        const result = await request(path, { method: 'POST', body, contentType: 'audio/wav', token, signal: voiceSignal });
+        if (!verifyContact || voiceSignal.aborted) return result;
+        const confirmed = await verifyContact();
+        if (!confirmed && !voiceSignal.aborted) {
+          voice.cancel();
+          setNotice('未确认当前客户，请回到对应的单聊后重试。', true);
+        }
+        return result;
+      },
+      onText(text) {
+        const next = appendVoiceText(questionInput.value, text, coachLimits.question);
+        voiceDraft = voiceDraft || next.value !== questionInput.value;
+        questionInput.value = next.value;
+        resizeTextarea();
+        syncComposerState();
+        syncDraftStore();
+        if (next.truncated) setNotice('提问已达字数上限，部分语音未填入。', true);
+        questionInput.focus?.();
+      },
+      onError(error, message) {
+        const { code, status } = error || {};
+        const rev = streamRevocation(code);
+        if (rev || status === 401 || status === 403 || coachRevokeClearCodes.has(code)) {
+          const reason = errorMessages[code] || '登录或权限已变更，请重新打开军师。';
+          clearAndRevoke(code, reason, rev || 'session');
+          if (invalidatesSession(status, code, path) || rev === 'session') revokeSession(token, reason);
+        } else setNotice(message, true);
+      },
+    });
+  });
 
   // 发送 / 停止 共用一个位置
   const sendStopBtn = element('button', undefined, 'mc-send-btn');
@@ -487,8 +557,8 @@ export function createCoachChat({
 
   const composerRow = element('div', undefined, 'mc-composer-row');
   if (cid) composerRow.append(attachWrap);
-  composerRow.append(questionInput, sendStopBtn);
-  composerForm.append(attChips, composerRow);
+  composerRow.append(questionInput, voiceBtn, sendStopBtn);
+  composerForm.append(attChips, voiceBar, composerRow);
 
   // 企微侧栏底部轻工具行：拖入提示 + 传完截图自动问军师开关（不放进对话页「挖出痛点」）
   const footBar = element('div', undefined, 'mc-dock-foot');
@@ -529,6 +599,7 @@ export function createCoachChat({
   if (draftStore && draftKey && !locked && !readOnly && !isContactBlocked()) {
     const saved = draftStore.get(draftKey);
     if (saved) {
+      voiceDraft = Boolean(saved.voiceDraft && saved.question);
       if (typeof saved.question === 'string' && saved.question) questionInput.value = saved.question;
       if (typeof saved.pasted === 'string' && saved.pasted) {
         pastedInput.value = saved.pasted;
@@ -554,6 +625,7 @@ export function createCoachChat({
   }
 
   function syncDraftStore() {
+    if (!questionInput.value) voiceDraft = false;
     if (!draftStore || !draftKey) return;
     if (locked || gone || revoked || readOnly || isContactBlocked()) {
       draftStore.delete(draftKey);
@@ -561,7 +633,7 @@ export function createCoachChat({
     }
     const q = questionInput.value;
     const p = pastedInput.value;
-    if (q || p) draftStore.set(draftKey, { question: q, pasted: p });
+    if (q || p) draftStore.set(draftKey, { question: q, pasted: p, ...(voiceDraft && { voiceDraft: true }) });
     else draftStore.delete(draftKey);
   }
 
@@ -655,7 +727,7 @@ export function createCoachChat({
     for (const item of profileGap ? [...suggestions.slice(0, 3), profileGap] : suggestions) {
       const chip = element('button', item.label || item.question, 'mc-sug-chip');
       chip.type = 'button';
-      chip.disabled = running || uploading || Boolean(locked) || gone;
+      chip.disabled = running || uploading || voice.busy || Boolean(locked) || gone;
       chip.title = item.question;
       chip.addEventListener('click', () => {
         void sendTurn({ overrideQuestion: item.question, suggestionId: item.id });
@@ -667,10 +739,12 @@ export function createCoachChat({
 
   function syncComposerState() {
     const blockedNow = Boolean(locked) || gone || revoked || readOnly || isContactBlocked();
+    voiceBtn.disabled = blockedNow || running || uploading || (voice.busy && voiceBtn.dataset.phase !== 'recording');
     dock.hidden = blockedNow;
     if (inlineHistoryBtn) inlineHistoryBtn.disabled = Boolean(revoked || gone);
     if (inlineNewBtn) inlineNewBtn.disabled = Boolean(blockedNow);
     if (blockedNow) {
+      voice.cancel();
       setAttachOpen(false);
       return;
     }
@@ -690,7 +764,7 @@ export function createCoachChat({
 
     questionInput.disabled = running;
     pastedInput.disabled = running;
-    attachBtn.disabled = running || uploading;
+    attachBtn.disabled = running || uploading || voice.busy;
     shotMenuItem.disabled = running || uploading || !cid || !canUploadScreenshot || readOnly;
     pasteMenuItem.disabled = running;
     if (audioMenuItem) audioMenuItem.disabled = running || uploading || !cid || !canUploadRecording || readOnly;
@@ -704,7 +778,7 @@ export function createCoachChat({
       sendStopBtn.replaceChildren(iconSvg('stop', 16));
     } else {
       sendStopBtn.type = 'submit';
-      sendStopBtn.disabled = uploading || !hasInput || overLimit;
+      sendStopBtn.disabled = uploading || voice.busy || !hasInput || overLimit;
       sendStopBtn.dataset.mode = 'send';
       sendStopBtn.setAttribute('aria-label', '发送');
       sendStopBtn.title = '发送';
@@ -1133,6 +1207,8 @@ export function createCoachChat({
   }
 
   function clearAndRevoke(code, message, kind) {
+    voice.cancel();
+    voiceDraft = false;
     streamCtrl?.abort();
     streamCtrl = null;
     sugCtrl?.abort();
@@ -1287,6 +1363,8 @@ export function createCoachChat({
 
   function startNewChat() {
     if (revoked || gone || !live()) return;
+    voice.cancel();
+    voiceDraft = false;
     streamCtrl?.abort();
     streamCtrl = null;
     staleCtrl?.abort();
@@ -1320,6 +1398,8 @@ export function createCoachChat({
   function hydrateConversation(conv) {
     if (!conv || !live() || revoked || gone) return;
     if ((conv.customerId || null) !== cid) return;
+    voice.cancel();
+    voiceDraft = false;
     streamCtrl?.abort();
     streamCtrl = null;
     staleCtrl?.abort();
@@ -1350,10 +1430,13 @@ export function createCoachChat({
   }
 
   async function sendTurn({ overrideQuestion = null, suggestionId = '', retryMsg = null, fromAutoShot = false } = {}) {
+    // 截图回执可能在录音期间或回填后到达，语音草稿必须由本人点击发送。
+    if (voice.busy || (fromAutoShot && voiceDraft)) return;
     if (running || streamCtrl || uploading || locked || gone || revoked || readOnly || isContactBlocked() || !live()) return;
     const token = currentToken();
     if (!token) return;
     if (!await contactConfirmed()) return;
+    if (voice.busy || (fromAutoShot && voiceDraft)) return;
     if (!live() || running || streamCtrl || locked || gone || revoked || isContactBlocked()) return;
 
     let json;
@@ -1436,13 +1519,17 @@ export function createCoachChat({
       }
       messages.push(userMsg, assistantState);
       if (!retryMsg && (overrideQuestion === null || Boolean(suggestionId) || fromAutoShot)) {
-        if (overrideQuestion === null) questionInput.value = '';
+        if (overrideQuestion === null) {
+          questionInput.value = '';
+          voiceDraft = false;
+        }
         pastedInput.value = '';
         pasteOpen = false;
         pastePanel.hidden = true;
         batches.length = 0;
         contextBatches.length = 0;
-        draftStore?.delete?.(draftKey);
+        if (voiceDraft) syncDraftStore();
+        else draftStore?.delete?.(draftKey);
         resizeTextarea();
         syncPasteUi();
       }
@@ -1569,6 +1656,7 @@ export function createCoachChat({
   }
 
   async function handleScreenshots(files) {
+    if (voice.busy) return toast('请先结束语音输入。');
     if (!cid || !canUploadScreenshot || readOnly || uploading || running || locked || gone || !live()) return;
     const busyMsg = shotStrip?.blocked?.();
     if (busyMsg) return void toast(busyMsg);
@@ -1631,9 +1719,9 @@ export function createCoachChat({
     renderAttachmentChips();
     syncComposerState();
     toast(receiptText);
-    if (mayAsk && autoAskToggle?.get() && !isContactBlocked() && !uploading && !running && live()) {
+    if (mayAsk && autoAskToggle?.get() && !voice.busy && !voiceDraft && !isContactBlocked() && !uploading && !running && live()) {
       if (!verifyContact || await verifyContact()) {
-        if (live() && !running && !uploading && !locked && !gone && !isContactBlocked()) {
+        if (live() && !voice.busy && !voiceDraft && !running && !uploading && !locked && !gone && !isContactBlocked()) {
           onAutoAsk?.();
           void sendTurn({ fromAutoShot: true });
         }
@@ -1642,6 +1730,7 @@ export function createCoachChat({
   }
 
   async function handleAudioFile(file) {
+    if (voice.busy) return toast('请先结束语音输入。');
     if (!file || !cid || readOnly || !canUploadRecording || uploading || running || locked || gone || !live()) return;
     if (isTranscriptFile(file)) {
       return openSpeakerReview({
@@ -1868,6 +1957,7 @@ export function createCoachChat({
     },
     getConversationId: () => conversationId,
     isRunning: () => running || uploading,
+    cancelVoice: voice.cancel,
     dispose: () => scope.abort(),
   };
 }

@@ -15,7 +15,7 @@ const bundle = {
         if (data.code === 'WECOM_BINDING_REQUIRED') window.dispatchEvent(new Event('sales-binding-required'));
       }, () => undefined);
     }
-    const { createElement: h, Fragment, useEffect, useRef, useState } = require('react');
+    const { createElement: h, Fragment, useEffect, useLayoutEffect = useEffect, useRef, useState } = require('react');
     const mine = 'sales-mine';
 // Shared by the desktop and H5 clients. A refreshed URL must refer to the
 // exact same customer, media kind and resource. The server reauthorizes each read.
@@ -8921,6 +8921,7 @@ function screenshotDraftImages(item, localFiles) {
       }
       .cx-composer-foot {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         justify-content: space-between;
         gap: 8px;
@@ -8964,7 +8965,16 @@ function screenshotDraftImages(item, localFiles) {
       }
       .cx-attach-item:hover:not(:disabled) { background: var(--surface-hover); }
       .cx-attach-item small { margin-left: auto; font-size: 11px; color: var(--subtle); }
-      .cx-send-area { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+      .cx-send-area { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-left: auto; }
+      .cx-shell .cx-voice-btn {
+        width: 32px; min-height: 32px; padding: 0; border-radius: 9px;
+        background: var(--card); border-color: var(--cx-line); color: var(--cx-tone);
+      }
+      .cx-shell .cx-voice-btn:hover:not(:disabled) { background: var(--cx-tint); }
+      .cx-shell .cx-voice-btn[data-phase=recording]:not(:disabled) {
+        background: var(--red-soft); color: var(--red); border-color: var(--red-stroke);
+      }
+      .cx-voice-status { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
       .cx-send-btn {
         min-height: 30px;
         padding: 0 13px;
@@ -9244,11 +9254,197 @@ function screenshotDraftImages(item, localFiles) {
         .cx-shell .cx-composer-foot { flex-wrap: wrap; }
       }
     `;
+// 仅用于军师提问，和客户通话录音上传相互独立。两端共用，音频只留在内存里。
+const voiceRate = 16000;
+const voiceSeconds = 60;
+
+function encodeVoiceWav(samples, sourceRate) {
+  const ratio = sourceRate / voiceRate;
+  const count = Math.min(voiceRate * voiceSeconds, Math.floor(samples.length / ratio));
+  const bytes = new DataView(new ArrayBuffer(44 + 2 * count));
+  const tag = (offset, value) => {
+    for (let i = 0; i < value.length; i++) bytes.setUint8(offset + i, value.charCodeAt(i));
+  };
+  tag(0, 'RIFF');
+  bytes.setUint32(4, 36 + count * 2, true);
+  tag(8, 'WAVEfmt ');
+  bytes.setUint32(16, 16, true);
+  bytes.setUint16(20, 1, true);
+  bytes.setUint16(22, 1, true);
+  bytes.setUint32(24, voiceRate, true);
+  bytes.setUint32(28, voiceRate * 2, true);
+  bytes.setUint16(32, 2, true);
+  bytes.setUint16(34, 16, true);
+  tag(36, 'data');
+  bytes.setUint32(40, count * 2, true);
+  // 按输出采样区间加权平均，保留 44.1 kHz 等非整倍数输入的跨帧部分。
+  for (let i = 0; i < count; i++) {
+    const start = i * ratio, end = (i + 1) * ratio;
+    let sum = 0;
+    for (let j = Math.floor(start); j < end; j++) {
+      sum += samples[j] * (Math.min(j + 1, end) - Math.max(j, start));
+    }
+    const value = Math.max(-1, Math.min(1, sum / ratio));
+    bytes.setInt16(44 + i * 2, Math.round(value * (value < 0 ? 32768 : 32767)), true);
+  }
+  return new Blob([bytes], { type: 'audio/wav' });
+}
+
+function appendVoiceText(draft, text, limit) {
+  const room = Math.max(0, limit - Array.from(draft).length);
+  const gap = room > 1 && draft && !/\s$/.test(draft) && !/^[，。！？、；：,.!?]/.test(text) ? ' ' : '';
+  const added = Array.from(gap + text);
+  return { value: draft + added.slice(0, room).join(''), truncated: added.length > room };
+}
+
+function voiceFailure(error) {
+  switch (error?.name) {
+    case 'SecurityError': case 'NotAllowedError': case 'PermissionDeniedError':
+      return '未获麦克风权限，请在浏览器或应用设置中允许使用麦克风。';
+    case 'NotFoundError': case 'DevicesNotFoundError':
+      return '未找到麦克风，请检查设备连接。';
+    case 'NotReadableError': case 'TrackStartError':
+      return '麦克风被占用或已断开，请检查后重试。';
+  }
+  switch (error?.code) {
+    case 'VOICE_EMPTY': return '没有听清语音，请靠近麦克风再试。';
+    case 'VOICE_UNAVAILABLE': return '语音输入暂不可用，请直接输入文字。';
+    case 'VOICE_ASR_UNAVAILABLE': return '语音识别服务暂不可用，请稍后重试。';
+    case 'RATE_LIMITED': return '语音输入过于频繁，请稍后重试。';
+    case 'VOICE_INVALID_AUDIO': case 'VOICE_TOO_LARGE': return '录音时长或格式不符合要求，请重新录制。';
+    case 'REQUEST_TIMEOUT': return '语音识别超时，请稍后重试。';
+    default: return '语音输入失败，请检查麦克风和网络，或直接输入文字。';
+  }
+}
+
+function stopVoiceTracks(stream) {
+  for (const track of stream?.getTracks() || []) {
+    try { track.stop(); } catch { /* 继续关闭其他音轨 */ }
+  }
+}
+
+function createCoachVoice() {
+  let active = null;
+  function start({ onState, onText, onError, transcribe, isCurrent }) {
+    if (active || !isCurrent()) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let context, stream, source, processor, timer, ticker, samples, rate, length = 0;
+    const current = () => !signal.aborted && isCurrent();
+    function release() {
+      clearTimeout(timer);
+      clearInterval(ticker);
+      if (processor) processor.onaudioprocess = null;
+      if (context) context.onstatechange = null;
+      try { processor?.disconnect(); } catch {}
+      try { source?.disconnect(); } catch {}
+      const input = stream;
+      stream = null;
+      stopVoiceTracks(input);
+      try { context?.close()?.catch(() => {}); } catch {}
+      context = source = processor = null;
+    }
+    function cancel() {
+      if (signal.aborted) return;
+      controller.abort();
+      release();
+      samples = null;
+      window.removeEventListener('pagehide', cancel);
+      active = null;
+      onState(null);
+    }
+    function fail(error, message = voiceFailure(error)) {
+      if (signal.aborted) return;
+      const show = current();
+      cancel();
+      if (show) onError(error, message);
+    }
+    async function stop() {
+      if (!processor || signal.aborted) return;
+      release();
+      if (!current()) return cancel();
+      if (length < rate * 0.15) return fail(null, '录音太短，请多说几秒再停止。');
+      onState({ phase: 'recognizing', label: '识别中…' });
+      try {
+        const wav = encodeVoiceWav(samples.subarray(0, length), rate);
+        samples = null;
+        const result = await transcribe(wav, signal);
+        if (!current()) return;
+        const text = typeof result?.text === 'string' && result.text.trim();
+        if (!text) return fail({ code: 'VOICE_EMPTY' });
+        onText(text);
+      } catch (error) { fail(error); }
+      finally { cancel(); }
+    }
+    async function begin() {
+      const devices = window.navigator?.mediaDevices;
+      const Audio = window.AudioContext || window.webkitAudioContext;
+      if (window.isSecureContext === false) return fail(null, '请使用 HTTPS 或 localhost 打开页面后使用麦克风。');
+      if (!devices?.getUserMedia || !Audio) return fail(null, '当前浏览器不支持麦克风录音，请换用系统浏览器或输入文字。');
+      onState({ phase: 'starting', label: '正在开启麦克风…' });
+      // Safari 需要在点击事件内启动音频上下文。授权框关闭前也可以取消。
+      context = new Audio();
+      const acquired = devices.getUserMedia({ audio: true }).then(input => {
+        if (signal.aborted) return stopVoiceTracks(input);
+        stream = input;
+        // 个别 WebView 授权后 resume 仍可能挂起，不能让音轨无限等待。
+        timer = setTimeout(() => fail(null, '麦克风启动超时，请重新录音。'), 10000);
+        for (const track of input.getTracks()) {
+          track.addEventListener?.('ended', () => {
+            if (stream) fail(null, '麦克风已断开，请重新录音。');
+          }, { once: true, signal });
+        }
+      });
+      const resumed = context.state === 'suspended' ? context.resume() : undefined;
+      await Promise.all([resumed, acquired]);
+      if (!current()) return cancel();
+      clearTimeout(timer);
+      context.onstatechange = () => {
+        if (context && context.state !== 'running') fail(null, '录音已中断，请重新录音。');
+      };
+      rate = context.sampleRate;
+      samples = new Float32Array(rate * voiceSeconds);
+      source = context.createMediaStreamSource(stream);
+      // 由 Web Audio 混成单声道，输出缓冲保持静音，不将麦克风回放到扬声器。
+      processor = context.createScriptProcessor(2048, 1, 1);
+      processor.onaudioprocess = event => {
+        if (!processor) return;
+        try {
+          const block = event.inputBuffer.getChannelData(0).subarray(0, samples.length - length);
+          samples.set(block, length);
+          length += block.length;
+          if (length === samples.length) void stop();
+        } catch (error) { fail(error); }
+      };
+      source.connect(processor);
+      processor.connect(context.destination);
+      const started = Date.now();
+      const tick = () => {
+        if (!processor) return;
+        if (!current()) return cancel();
+        const elapsed = Math.floor((Date.now() - started) / 1000);
+        if (elapsed >= voiceSeconds) return void stop();
+        onState({ phase: 'recording', label: '录音中 00:' + String(elapsed).padStart(2, '0') + ' / 60s' });
+      };
+      timer = setTimeout(stop, voiceSeconds * 1000);
+      ticker = setInterval(tick, 1000);
+      tick();
+    }
+    active = { cancel, stop };
+    window.addEventListener('pagehide', cancel);
+    void begin().catch(error => fail(error));
+  }
+  return {
+    start, stop: () => active?.stop(), cancel: () => active?.cancel(),
+    get busy() { return Boolean(active); },
+  };
+}
 
     // —— 电脑端调用 V2 业务接口（/sales/m-api）——
     // 先用电脑端登录换一张短期销售令牌（POST team-api/pc-mobile-session），再带 Bearer 调与手机端相同的接口，
     // 权限、AI 次数、撤权都由服务端按同一套规则判定。令牌只放在内存里，不写本地存储。
     const v2Base = '/sales/m-api';
+    const coachVoicePath = '/coach/voice-transcribe';
     const v2Messages = {
       MOBILE_SESSION_INVALID: '登录已失效，请刷新页面后重试。',
       MOBILE_SESSION_EXPIRED: '登录已到期，请刷新页面后重试。',
@@ -9397,6 +9593,7 @@ function screenshotDraftImages(item, localFiles) {
       const reqGeneration = v2SessionGeneration;
       const assertSameSession = () => {
         if (reqGeneration !== v2SessionGeneration) throw v2Error('MOBILE_LOGOUT', 401, '登录状态已变更，请重新操作。');
+        if (path === coachVoicePath && controller.signal.aborted) throw new Error('aborted');
       };
       const controller = new AbortController();
       const leave = () => controller.abort('leave');
@@ -9429,7 +9626,8 @@ function screenshotDraftImages(item, localFiles) {
           assertSameSession();
           // R-02: 仅允许同一代次内明确的短期令牌到期（MOBILE_SESSION_EXPIRED）透明换票重发；
           // 跨标签页视角切换（可能返回 MOBILE_SESSION_INVALID 或 MOBILE_SESSION_VIEW_CHANGED）、登出或撤权一律立即作废旧令牌并终止，绝不重发业务 POST
-          if (attempt === 0 && v2RetryableSessionCodes.has(data?.code) && [401, 403].includes(response.status)) {
+          // 语音只提交一次，失效时立即丢弃，不自动重发音频。
+          if (path !== coachVoicePath && attempt === 0 && v2RetryableSessionCodes.has(data?.code) && [401, 403].includes(response.status)) {
             if (v2Token?.token === token) clearPrivateReview();
             if (v2Token?.token === token) v2Token = null;
             continue;
@@ -9451,7 +9649,9 @@ function screenshotDraftImages(item, localFiles) {
     }
 
     async function v2Request(path, { method = 'GET', json, body, signal, timeoutMs = 20000, reviewOwner, expectedEmployee } = {}) {
-      const headers = { accept: 'application/json', ...((path === '/overnight-card/mine' || /^\/directives(?:\/|$)/.test(path)) && expectedEmployee &&
+      const voice = path === coachVoicePath;
+      const headers = { accept: 'application/json', ...(voice && { 'content-type': 'audio/wav' }),
+        ...((voice || path === '/overnight-card/mine' || /^\/directives(?:\/|$)/.test(path)) && expectedEmployee &&
         { 'X-Sales-Employee-ID': expectedEmployee }), ...(json !== undefined && { 'content-type': 'application/json' }) };
       const { response, reqGeneration, release } = await v2Fetch(path, { method, headers, body: json !== undefined ? JSON.stringify(json) : body },
         signal, timeoutMs, reviewOwner);
@@ -9910,6 +10110,7 @@ function screenshotDraftImages(item, localFiles) {
 
     // —— 统一对话式 AI 军师面板：选了客户带客户资料，没选客户只查知识库 ——
     function CoachChatPanel({
+      employeeId,
       customerId = null,
       card = null,
       facts = null,
@@ -9950,6 +10151,8 @@ function screenshotDraftImages(item, localFiles) {
       const [locked, setLocked] = useState('');
       const [gone, setGone] = useState(false);
       const [showJumpBottom, setShowJumpBottom] = useState(false);
+      const [voice] = useState(createCoachVoice);
+      const [voiceState, setVoiceState] = useState(null);
 
       const scopeRef = useRef(null);
       const streamRef = useRef(null);
@@ -9971,14 +10174,59 @@ function screenshotDraftImages(item, localFiles) {
       const latestMediaRevRef = useRef(plan?.data?.mediaRevision);
       latestMediaRevRef.current = plan?.data?.mediaRevision;
       const latchedRevRef = useRef(null);
+      const questionRef = useRef(question);
+      questionRef.current = question;
 
       const planRevocationError = plan?.error && ([401, 403, 404].includes(plan.error.status) ||
         Boolean(v2Revocation(plan.error.code)) || ['READ_ONLY', 'CONTACT_RESTRICTED'].includes(plan.error.code)) ? plan.error : null;
       const planReady = !plan || (!planRevocationError && Boolean(plan.data || plan.error));
 
       const live = () => !scopeRef.current?.signal.aborted;
+      const voiceBlocked = Boolean(running || locked || gone || planRevocationError ||
+        card?.readOnly || card?.canEdit === false || card?.contactRestricted);
+
+      useLayoutEffect(() => {
+        const resetVoice = () => {
+          if (!v2Token && voice.busy) {
+            voice.cancel();
+            setNotice({ error: true, text: '登录状态已变更，语音输入已取消。' });
+          }
+        };
+        v2SessionListeners.add(resetVoice);
+        return () => {
+          v2SessionListeners.delete(resetVoice);
+          voice.cancel();
+        };
+      }, [cid, employeeId, resetNonce, hydratedConv?.nonce, voiceBlocked]);
+
+      function toggleVoice() {
+        if (voiceBlocked || streamRef.current || !live() || revokedRef.current) return;
+        if (voice.busy) return void voice.stop();
+        const session = v2SessionGeneration;
+        setNotice(null);
+        voice.start({
+          isCurrent: () => live() && !revokedRef.current && !streamRef.current && session === v2SessionGeneration,
+          onState: setVoiceState,
+          transcribe: (body, signal) => v2Request(coachVoicePath, {
+            method: 'POST', body, signal, expectedEmployee: employeeId,
+          }),
+          onText(text) {
+            const next = appendVoiceText(questionRef.current, text, coachChatLimits.question);
+            setQuestion(next.value);
+            if (next.truncated) setNotice({ error: true, text: '提问已达字数上限，部分语音未填入。' });
+            inputRef.current?.focus?.();
+          },
+          onError(error, message) {
+            const code = error?.code;
+            if (v2Revocation(code) || [401, 403].includes(error?.status) || coachRevokeClearCodes.has(code)) {
+              clearAndRevoke(code, v2Messages[code], v2Revocation(code) || 'session');
+            } else setNotice({ error: true, text: message });
+          },
+        });
+      }
 
       function clearAndRevoke(code, message, kind) {
+        voice.cancel();
         if (kind === 'session' && officeSalesFrame && v2Revocation(code) === 'session') {
           officeSalesFrame.stop(true);
           return;
@@ -10259,7 +10507,7 @@ function screenshotDraftImages(item, localFiles) {
       }, [question]);
 
       async function sendTurn({ overrideQuestion = null, suggestionId = '', retryMsg = null } = {}) {
-        if (running || streamRef.current || locked || gone || planRevocationError || !live()) return;
+        if (voice.busy || running || streamRef.current || locked || gone || planRevocationError || !live()) return;
         let json;
         let reqGen;
         const isMismatchRetry = Boolean(retryMsg && retryMsg.error?.code === 'COACH_CONVERSATION_MISMATCH');
@@ -10494,7 +10742,7 @@ function screenshotDraftImages(item, localFiles) {
       const suggestionNode = h(CoachSuggestions, {
         items: askList,
         compact: hasMessages,
-        disabled,
+        disabled: disabled || Boolean(voiceState),
         onPick: item => void sendTurn({ overrideQuestion: item.question, suggestionId: item.local ? '' : item.id }),
       });
       const lastAssistantId = [...messages].reverse().find(m => m.role === 'assistant')?.id || '';
@@ -10649,11 +10897,19 @@ function screenshotDraftImages(item, localFiles) {
                   }, visIcon('file-description', 14), h('span', null, '粘贴聊天文本')))),
               h('div', { className: 'cx-send-area' },
                 qLen > 1500 && h('small', { className: qLen > coachChatLimits.question ? 'red' : 'quiet' }, qLen + '/' + coachChatLimits.question),
+                voiceState && h('span', { className: 'cx-voice-status', role: 'status' }, voiceState.label),
+                voiceState && visButton('取消', voice.cancel, 'txt cx-voice-cancel'),
+                visButton(null, toggleVoice, 'cx-voice-btn', voiceState?.phase === 'recording' ? 'player-stop' : 'microphone', {
+                  'aria-label': voiceState?.phase === 'recording' ? '停止录音' : '语音输入',
+                  title: voiceState?.phase === 'recording' ? '停止并识别' : '语音输入，识别后可编辑',
+                  'data-phase': voiceState?.phase,
+                  disabled: voiceBlocked || Boolean(voiceState && voiceState.phase !== 'recording'),
+                }),
                 running
                   ? visButton('停止', () => streamRef.current?.abort(), 'cx-send-btn', 'player-stop')
                   : visButton('发送', undefined, 'primary cx-send-btn', null, {
                     type: 'submit',
-                    disabled: disabled || !hasInput || overLimit,
+                    disabled: disabled || Boolean(voiceState) || !hasInput || overLimit,
                     title: 'Enter 发送，Shift+Enter 换行',
                   })))),
             h('small', { className: 'cx-foot-hint' }, visIcon('lock', 12),
@@ -19811,6 +20067,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
 
     // R-01: 按客户 ID key 彻底隔离单个客户的军师上下文、计划草稿与截图上传器；切客立即卸载销毁，杜绝跨客计划串写
     function CoachCustomerSession({
+      employeeId,
       currentId,
       card,
       canShot,
@@ -19888,6 +20145,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
       return h(Fragment, null,
         h(CoachChatPanel, {
           key: 'standalone-coach:' + currentId,
+          employeeId,
           customerId: currentId,
           card,
           facts,
@@ -19944,7 +20202,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
 
     // 独立对话式「AI 军师」工作页：选了客户就带客户资料，没选客户只查知识库；
     // 勿扰与只读客户严格提示限制、绝不自动切到无客户提问；切客卸载子会话防串写
-    function CoachModuleHost({ selectedId, onSelectCustomer, onOpenCustomer, coachSeed = null, onConsumeSeed = null, resume = null, onResumeUsed = null }) {
+    function CoachModuleHost({ employeeId, selectedId, onSelectCustomer, onOpenCustomer, coachSeed = null, onConsumeSeed = null, resume = null, onResumeUsed = null }) {
       const [currentId, setCurrentId] = useState(() => coachSeed?.customerId || resume?.customerId || selectedId || '');
       const [detailState, setDetailState] = useState({ id: '', data: null, loading: false, error: '' });
       const [pickerOpen, setPickerOpen] = useState(false);
@@ -20153,6 +20411,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
           : !currentId
             ? h(CoachChatPanel, {
               key: 'coach-session:general',
+              employeeId,
               customerId: null,
               card: null,
               plan: null,
@@ -20169,6 +20428,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
             : currentId && card && canCoach
               ? h(CoachCustomerSession, {
                 key: 'coach-session:' + currentId,
+                employeeId,
                 currentId,
                 card,
                 canShot,
@@ -20779,6 +21039,7 @@ function callPendingList({request,signal,onSelect,customerId}) {
         if (tab === 'coach' && useV2Workbench) {
           return h(CoachModuleHost, {
             key: coachEntry,
+            employeeId: data?.person?.id,
             selectedId: coachEntry === 0 ? linkedId : '',
             onSelectCustomer: setSelectedCustomerId,
             onOpenCustomer: (id, { source = null, conversationId = '' } = {}) => {

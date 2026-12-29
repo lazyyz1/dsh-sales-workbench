@@ -126,6 +126,7 @@ export function streamRevocation(code) {
 }
 
 export function invalidatesSession(status, code, path) {
+  if (status === 401 && path === '/coach/voice-transcribe') return true;
   return (status === 401 && /^MOBILE_SESSION_/.test(code)) || (status === 403 && (revoked.has(code)
     || (code === 'FORBIDDEN' && path.split('?')[0] === '/wecom/jssdk-sign')));
 }
