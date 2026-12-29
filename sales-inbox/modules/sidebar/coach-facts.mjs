@@ -112,13 +112,15 @@ function violatesAction(guard,sentence,draft) {
 
 // Only an actual background quotation, attributed as an accomplished commitment,
 // is evidence of a false attribution. A status verb alone proves nothing.
-const attribution=/(客户|对方|您|你|他|她).{0,12}(?:承诺|答应|同意|确认|约好|说好|保证)/;
-const openAttribution=/(?:客户|对方|您|你|他|她).{0,12}(?:承诺|答应|同意|确认|约好|说好|保证)(?:了|过|会|要|可以|愿意|如下|内容如下)?(?:[：:]?(?:按.{1,8}|先|会先))?[：:]?$/;
+const attribution=/(客户|对方|您|你|他|她).{0,12}?(?:承诺|答应|同意|确认|约好|说好|保证)/;
+const openAttribution=/(?:客户|对方|您|你|他|她).{0,12}?(?:承诺|答应|同意|确认|约好|说好|保证)(?:了|过|会|要|可以|愿意|如下|内容如下)?(?:[：:]?(?:按.{1,8}|先|会先))?[：:]?$/;
 const uncertain=/还没|没有|并未|尚未|不曾|未核|待核|转述|是否|(?:请|先|需|需要|须|要|去|再)(?:核实|核对)|(?:核实|核对|确认|问)一下|问问|求证|查证|据说|听说|疑似|(?:并非|不是).{0,6}(?:客户|对方|您|你|他|她)|(?:没|未|不)(?:承诺|答应|同意|确认|约好|说好|保证)/;
 const topicBreak=/^(?:但是|但|不过|然而|而|并且|而且|且|只是|同时|另外|至于|关于)/;
+const circumstance=/在[^,，;；。！？!?]{1,16}?(?:的情况下|的前提下|期间|之前|时|前)(?=(?:已|已经|也|仍|还是|就|便|都|均)?(?:承诺|答应|同意|确认|约好|说好|保证|还没|没有|并未|尚未|不曾|没|未|不))/g;
 const stative=/(?:(?:还没|没有|并未|尚未|不曾|暂未|未经|未|待|有待|尚待|亟待)(?:核实|核对|核|确认|证实|查证|考证|确定|定)|不确定|不属实|转述|是否属实|存疑)/;
-const directTail=new RegExp('^[”’"》』】]?(?:(?:(?:这?一?(?:件事|事|说法|承诺|约定|消息|情况|点)|的(?:说法|承诺|约定|消息|内容)|本身)(?:真伪|真假)?(?:是否属实)?(?:目前|暂时|当前|至今)?(?:还|仍|尚|暂|仅|只|仅为|只是|系|属于|有|需|需要|须|要|未经|未|没|不|是否)?(?:'+stative.source+'|核实|核对|证实|查证|考证|确认|确定|属实))|(?:(?:是否属实)?(?:目前|暂时|当前|至今)?(?:还|仍|尚|暂|仅|只|仅为|只是|系|属于|有)?'+stative.source+'))[。！？!?]*$');
-const clauseSplit=/[,，;；、()（）]|——+|(?=(?:但是|但|不过|然而|并且|而且|(?<!因|从|进|转|反|继|然)而|且|只是))/;
+const modalVerify=/(?:(?:仍|还|尚)?(?:需|需要|须|要)|请|先)(?:核实|核对|证实|查证|考证|确认|确定)|是否(?:属实|核实|核对|证实|确认|确定)/;
+const directTail=new RegExp('^[”’"》』】]?(?:(?:(?:这?一?(?:件事|事|说法|承诺|约定|消息|情况|点)|的(?:说法|承诺|约定|消息|内容)|本身)(?:真伪|真假)?(?:是否属实)?(?:目前|暂时|当前|至今)?(?:还|仍|尚|暂|仅|只|仅为|只是|系|属于|有)?(?:'+stative.source+'|'+modalVerify.source+'))|(?:(?:是否属实)?(?:目前|暂时|当前|至今)?(?:还|仍|尚|暂|仅|只|仅为|只是|系|属于|有)?'+stative.source+'))[。！？!?]*$');
+const clauseSplit=/[,，;；、()（）]|——+|(?=(?:但是|但|不过|然而|并且|而且|(?<!因|从|进|转|反|继|然)而|且|只是|(?:同时|另外)(?=(?:客户|对方|您|你|他|她))))/;
 function misattributed(source,sentence) {
   if (!source.background || !source.layers) return false;
   const normalize=s=>compact(s).replace(/\p{P}/gu,'');
@@ -129,19 +131,22 @@ function misattributed(source,sentence) {
   const starts=[];
   let offset=0;
   for (const part of parts) { starts.push(offset); offset+=part.length; }
-  function trimAfterQuote(clause, need) {
+  function trimAfterQuote(prefixClauses, clause, need) {
     let seen=0, cut=clause.length;
     for (let i=0;i<clause.length;i++) {
       if (!/\p{P}/u.test(clause[i]) && ++seen===need) { cut=i+1; break; }
     }
     const tail=clause.slice(cut);
     if (directTail.test(tail)) return { text:clause, hedged:true };
-    const post=attribution.exec(tail);
-    if (post) {
-      let end=post.index+post[0].length;
-      const suffix=/^(?:的(?!说法|承诺|约定|消息|内容)|[了过])+/.exec(tail.slice(end));
-      if (suffix) end+=suffix[0].length;
-      return directTail.test(tail.slice(end)) ? { text:clause, hedged:true } : { text:clause.slice(0,cut+end), hedged:false };
+    const pre=(prefixClauses+clause.slice(0,cut)).replace(/\[待核价\]/g,'');
+    if (!attribution.test(pre) && !topicBreak.test(tail.replace(/^[”’"》』】]+/,''))) {
+      const post=attribution.exec(tail);
+      if (post) {
+        let end=post.index+post[0].length;
+        const suffix=/^(?:的(?!说法|承诺|约定|消息|内容)|[了过])+/.exec(tail.slice(end));
+        if (suffix) end+=suffix[0].length;
+        return directTail.test(tail.slice(end)) ? { text:clause, hedged:true } : { text:clause.slice(0,cut+end), hedged:false };
+      }
     }
     return { text:clause.slice(0,cut), hedged:false };
   }
@@ -149,7 +154,7 @@ function misattributed(source,sentence) {
     for (let pos=text.indexOf(quote);pos>=0;pos=text.indexOf(quote,pos+1)) {
       let first=starts.findLastIndex(start=>start<=pos);
       let last=starts.findLastIndex(start=>start<pos+quote.length);
-      const quoteEnd=trimAfterQuote(clauses[last],pos+quote.length-starts[last]);
+      const quoteEnd=trimAfterQuote(clauses.slice(first,last).join(''),clauses[last],pos+quote.length-starts[last]);
       if (quoteEnd.hedged) continue;
       const spanText=(from,to)=>{
         const items=clauses.slice(from,to+1);
@@ -158,12 +163,12 @@ function misattributed(source,sentence) {
       };
       const base=spanText(first,last);
       if (!attribution.test(base)) {
-        if (conditional.test(base) || uncertain.test(base)) continue;
+        if (conditional.test(base) || uncertain.test(base.replace(circumstance,''))) continue;
         let matched=false;
         for (let k=first-1;k>=0;k--) {
           const prev=clauses[k].replace(/[。！？!?：:\s]+$/u,'');
           if (openAttribution.test(prev)) { first=k; matched=true; break; }
-          if (topicBreak.test(clauses[k]) || conditional.test(clauses[k]) || uncertain.test(clauses[k]) || attribution.test(prev)) break;
+          if (topicBreak.test(clauses[k]) || conditional.test(clauses[k]) || uncertain.test(clauses[k].replace(circumstance,'')) || attribution.test(prev)) break;
         }
         if (!matched) {
           const next=last+1<clauses.length ? clauses[last+1].replace(/[。！？!?：:\s]+$/u,'') : '';
@@ -172,7 +177,8 @@ function misattributed(source,sentence) {
         }
       }
       const target=spanText(first,last);
-      if (conditional.test(target) || uncertain.test(target)) continue;
+      const targetCore=target.replace(circumstance,'');
+      if (conditional.test(targetCore) || uncertain.test(targetCore)) continue;
       let guarded=false;
       for (let k=first-1;k>=0;k--) {
         if (/如果|假如|(?<!主)要是|除非|^等(?:到)?/.test(clauses[k])) { guarded=true; break; }
