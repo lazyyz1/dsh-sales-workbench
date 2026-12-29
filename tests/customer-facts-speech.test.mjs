@@ -188,6 +188,13 @@ test('假承诺只按归因和原话所在的分句核对，不借后句待核�
     for (const adv of ['曾','曾经','早','已','昨天','刚刚','现在'])
       assert.equal(unsafeAdvice(source,'客户'+adv+'在付款方式尚未确定时承诺“'+quote+'”。'),true,adv);
     assert.equal(unsafeAdvice(source,'客户并没有在付款方式尚未确定时承诺“'+quote+'”。'),false);
+    for (const neg of ['并没有','还没','并未','没有']) {
+      assert.equal(unsafeAdvice(source,'客户昨天在会上'+neg+'提前承诺“'+quote+'”。'),false,'提前:'+neg);
+      assert.equal(unsafeAdvice(source,'客户昨天在会上'+neg+'及时承诺“'+quote+'”。'),false,'及时:'+neg);
+      assert.equal(unsafeAdvice(source,'客户昨天在会上'+neg+'明确说明何时承诺“'+quote+'”。'),false,'何时:'+neg);
+      assert.equal(unsafeAdvice(source,'客户昨天在会上'+neg+'在签约前承诺“'+quote+'”。'),false,'签约前:'+neg);
+    }
+    assert.equal(unsafeAdvice(source,'客户昨天在余款还没确定时已承诺“'+quote+'”。'),true);
     assert.equal(unsafeAdvice(source,'“'+quote+'”是客户在付款方式尚未确定的情况下已承诺的。'),true);
     assert.equal(unsafeAdvice(source,'“'+quote+'”是客户昨天在付款方式尚未确定时承诺的。'),true);
     assert.equal(unsafeAdvice(source,'“'+quote+'”是客户在其他费用待核实的情况下已承诺的。'),true);
