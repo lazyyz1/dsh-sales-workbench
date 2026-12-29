@@ -216,7 +216,7 @@ test('转交、出池、软删、硬删和全面勿扰自动取消，停待发�
   }
   assert.deepEqual((await f.phone(f.other)()).items,[]);
   const ctx = f.customer();
-  f.update("INSERT INTO brain_conversations VALUES ('conv','tenant',?,0,'version','title',0,0,?)",f.id,f.now()+60000);
+  f.update("INSERT INTO brain_conversations (id,tenant_key,person_id,sales_epoch,auth_version,title,created_at,updated_at,expires_at) VALUES ('conv','tenant',?,0,'version','title',0,0,?)",f.id,f.now()+60000);
   const sent = await f.dispatch({...ctx,conversationId:'conv'});
   f.update("DELETE FROM brain_conversations WHERE id='conv'");
   assert.equal(f.sql('SELECT status FROM directives WHERE id=?',sent.id)[0].status,'dispatched');

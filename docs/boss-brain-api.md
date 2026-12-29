@@ -63,6 +63,14 @@
 
 - 独立开关 `DSH_BOSS_DAILY_BRIEF_PUSH=1` 与白名单 `DSH_BOSS_DAILY_BRIEF_PUSH_EMPLOYEES` 同时启用且非只读/非沙箱时，Core 注册 15 秒轮询，于每晚北京时间 22:05 起向合资格显式老板投递刚结束业务日的确定性 Card 2.0 简报（`aiCalls: 0`，含全池/在池双口径上传率与未知保留）。
 - 投递记录持久化于 `boss_daily_brief_deliveries`（`pending / sending / sent / failed / unknown / unmapped / blocked` 七态），跨午夜重试固定原目标业务日与 `send_uuid`，默认次日北京时间 10:00 截止补发窗口。租约过期或含糊回执转 `unknown` 停止自动重发，发前实时复核权限、任期、白名单与飞书个人映射。
+- **可选全公司公共 AI 短评（Wave 2 本地候选，默认关闭）**：独立开关 `DSH_BOSS_DAILY_BRIEF_AI=1` 开启时，仅基于白名单脱敏的全公司 `ALL` 汇总指标生成 1–2 句（10–180 字）简短提示，按 `(tenantKey, businessDate, 'ALL', aggregateHash)` 跨老板复用缓存，绝不混入人名、交办、客户明细或个体隐私。走独立日限额 `boss-daily-brief-ai-usage`（默认 10 次/日，可通过 `DSH_BOSS_DAILY_BRIEF_AI_DAILY_LIMIT` 调整，不扣老板个人 120 次/日大脑额度）及 Core 全局健康熔断；数字、未知不报零与人名/联系方式校验不通过或超过 10 秒硬超时时静默省略短评，不阻断确定性简报投递。
+
+## 飞书私聊老板大脑只读通道（Wave 2 本地候选，默认关闭）
+
+- 独立开关 `DSH_FEISHU_BOSS_BRAIN=1` 与白名单 `DSH_FEISHU_BOSS_BRAIN_EMPLOYEES`（均纳入 `brainSwitchHash`）同时启用且非只读/非沙箱时，Core 启用独立 1 秒队列 `feishu-boss-dm` 承接老板在飞书与机器人的一对一私聊只读问数；关闭或未命中白名单时原有普通飞书机器人能力与回落逻辑保持不变。
+- 渠道授权统一经 `channel-auth.mjs` 四类模型管理（`web_boss`、`daily_brief`、`feishu_dm_readonly`、预留且本期拒绝的 `feishu_directive`）。飞书私聊严格按 `(feishuTenant, feishuAppId, feishuOpenId)` 三元组精确匹配在职显式老板并实时核验 `sales_epoch`、`boss:board(ALL)`、`sales:board:read(ALL)` 与 `customers:read`，严禁降级到 `union_id`/`user_id`。
+- 消息经 `feishu_boss_dm_tasks` 异步入队并快速 ACK，推理与回复独立于普通机器人事件流；仅开放只读工具（名录、客户检索带姓名指纹，枚举与执行双重拒绝 `directives.draft.v1`）。回复以 Card 2.0 卡片发送，经营数字仅由程序依据已核实工具结果拼装，含数字的模型自由文本会被服务端兜底替换；发前实时复验资格、映射与租约，超时且有本轮真数时按降级卡片回复，未知回执或回复租约过期转 `unknown` 停止自动重发。
+- 会话历史按 `(channel='feishu_dm', channel_app_id, channel_chat_id)` 与网页会话隔离，仅续接同业务日最近 6 条；与网页大脑共享按 `(tenant_key, person_id)` 的单并发租约与每日默认 120 次提问额度，并通过 `brain_budget_charges` 账本防止跨进程重启接管同一 `request_id` 时重复扣费。离职、停用、移出销售、换任期、换租户或删人触发器同步清理并阻断待处理私聊任务。
 
 ## 对话与幂等
 

@@ -47,8 +47,17 @@
 | `status` | `{stage}`，可先于 meta，依次为 `understanding`、`searching`、`answering`。重放可省略 |
 | `meta` | `{conversationId,requestId,generation?,customerId,contextVersion,knowledgeStatus,knowledge:[{ref,title,url}],missingCalls?,invalidatedReason?}`。无客户时 customerId 为 null。新发现不可复用的历史轮次时 invalidatedReason 为 context_changed，其他有效问答仍可用 |
 | `delta` | `{text}`，按顺序追加已核价正文。先拼齐价格与必要条件再发出，未核实的金额替换为 ［待核价］ |
-| `answer` | `{messageId,text,refs,priceVerification,quotes?,nextStep?,drafts:[{id,label?,text,refs,priceVerification,warnings?}]}`。用完整正文替换累计内容，不能重复追加 |
+| `answer` | `{messageId,text,refs,priceVerification,answerMode?,quotes?,nextStep?,drafts:[{id,label?,text,refs,priceVerification,warnings?}]}`。用完整正文替换累计内容，不能重复追加。仅官方知识确定性直返且核价通过时返回 `answerMode:"official_direct"` |
 | `done` 或 `error` | 成功为 `{}`，失败为 `{code,message}`。失败及提前断流没有可用的完整结果 |
+
+#### 官方知识确定性直返（Wave 2 本地候选）
+
+纯知识问答模式（`mode:"knowledge"`、无 `customerId`、无 `suggestionId`、无截图批次、无粘贴文本）下，对明确的“在售产品目录 / 单一官方产品标准报价、档位、计费单位或适用条件”查询，服务端可在调用模型前走确定性直返（`answerMode:"official_direct"`）：
+
+- 完整保留既有销售会话鉴权、租户校验、AI 开关检查、同键互斥租约、中止取消、SSE 事件顺序（`meta -> delta -> answer -> done`，省略 `status`）与 30 天落库回读。
+- 命中后零模型调用、不扣员工每日交互 AI 额度（私人复盘等其他类别不适用）。
+- 八项硬性准入全部满足才允许直返：纯知识无客户且无附加材料；无多轮指代且显式匹配目录或唯一官方产品；无比较/选型/异议/话术/折扣/算账/退费等复杂意图；完整目录精确归属且无歧义/无冲突；仅采信本租户官方正式价目且不含未编码资格/限时/优惠限制；全部引用可按 URL 与原段指纹复核且知识快照为 5 分钟内有效 `ready`；正文仅由结构化字段生成并逐句通过严格核价、违规承诺与 P0 红线检查。任一不满足立即回退原模型路径。
+- 历史回读与同键重放均实时复核原段指纹、官方来源与 5 分钟快照有效期；任一依据变化、过期、标记 `stale` 或核价不通过时，服务端撤销 `answerMode`、标记 `stale:true` 并对金额遮价为 `［待核价］`。客户端仅依据显式 `answerMode === "official_direct"` 且未失效、未待核价时展示「官方知识直出」徽章，禁止凭耗时或缺少 `status` 事件推断。
 
 #### 客户原话、下一步与草稿用途名
 
