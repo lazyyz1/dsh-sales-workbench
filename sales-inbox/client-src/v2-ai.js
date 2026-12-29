@@ -834,7 +834,7 @@
           isCurrent: () => live() && !revokedRef.current && !streamRef.current && session === v2SessionGeneration,
           onState: setVoiceState,
           transcribe: (body, signal) => v2Request(coachVoicePath, {
-            method: 'POST', body, signal, expectedEmployee: employeeId,
+            method: 'POST', body, signal, timeoutMs: 35000, expectedEmployee: employeeId,
           }),
           onText(text) {
             const next = appendVoiceText(questionRef.current, text, coachChatLimits.question);

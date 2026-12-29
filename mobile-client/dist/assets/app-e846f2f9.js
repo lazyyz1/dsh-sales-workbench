@@ -11792,7 +11792,7 @@ function createCoachChat({
         syncComposerState();
       },
       async transcribe(body, voiceSignal) {
-        const result = await request(path, { method: 'POST', body, contentType: 'audio/wav', token, signal: voiceSignal });
+        const result = await request(path, { method: 'POST', body, contentType: 'audio/wav', token, signal: voiceSignal, timeoutMs: 35000 });
         if (!verifyContact || voiceSignal.aborted) return result;
         const confirmed = await verifyContact();
         if (!confirmed && !voiceSignal.aborted) {

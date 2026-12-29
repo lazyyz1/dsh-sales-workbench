@@ -469,3 +469,35 @@ test('拒绝授权、缺少设备、非安全上下文、不支持录音均使�
   assert.ok(!m.input.disabled);
   assert.ok(!m.calls.some(c => c.url === salesVoicePath));
 });
+
+test('双端语音请求使用专属 35s 超时，不放宽普通接口默认 20s 超时', async t => {
+  const { readFileSync } = await import('node:fs');
+  const v2Ai = readFileSync(new URL('../sales-inbox/client-src/v2-ai.js', import.meta.url), 'utf8');
+  assert.match(v2Ai, /timeoutMs\s*=\s*20000/);
+  assert.match(v2Ai, /v2Request\(coachVoicePath,\s*\{[\s\S]*?timeoutMs:\s*35000/);
+
+  const seen = [];
+  const { win } = setupRichDom(t);
+  const audio = audioDevice();
+  Object.assign(win, audio.browser);
+  const page = new AbortController();
+  const request = (p, opts) => {
+    seen.push({ p, opts });
+    return p === path ? Promise.resolve({ schemaVersion: 1, text: '超时核验' }) : Promise.resolve({ items: [] });
+  };
+  const chat = createCoachChat({
+    request, signal: page.signal, currentToken: () => 'tok',
+    draftStore: new Map(), draftKey: 'k', openStream: async () => {},
+  });
+  t.after(() => page.abort());
+  const mic = chat.root.querySelector('.mc-voice-btn');
+  mic.click();
+  await settle();
+  audio.speak();
+  mic.click();
+  await settle();
+  const voiceCall = seen.find(c => c.p === path);
+  assert.equal(voiceCall?.opts?.timeoutMs, 35000);
+  const apiSrc = readFileSync(new URL('../mobile-client/src/api.js', import.meta.url), 'utf8');
+  assert.match(apiSrc, /timeoutMs\s*=\s*20000/);
+});
