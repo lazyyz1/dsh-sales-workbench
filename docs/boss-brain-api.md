@@ -50,6 +50,7 @@
 - 确认时在写事务内复验执行人任期、客户和限制。全面勿扰和旧 D 级禁止对客跟进，仅可内部核查，确认须额外传 `ackContactRestricted: true`。此确认不能解除禁联。取消只需公共写参数。删除关联对话不删除交办。
 - 成功写入返回 `{directive}`。列表项与写响应都含 `id, department, issuerPersonId, assigneePersonId, conversationId, title, instruction, priority, dueAt, actionType, channel, purchaseItemId, contextKind, contextId, contextLabel, restrictionSnapshot, status, cancelReason, receiptText, version, cardVersion, overdue, createdAt, confirmedAt, acceptedAt, completedAt, cancelledAt, updatedAt, actionLinks`。时间为 Unix 毫秒，未发生为 null。仅已下发或已接受且超过期限才标为逾期。客户标签脱敏，限制快照含 `fullDnd, contactRestricted, blockedChannels, warnings`。链接仅作导航，打开后须独立验权。
 - 不存在或无权操作返回 404 `DIRECTIVE_NOT_FOUND`。409 包括版本冲突 `DIRECTIVE_VERSION_CONFLICT`、非法迁移 `DIRECTIVE_INVALID_STATE`、无效执行人 `DIRECTIVE_ASSIGNEE_INVALID`、客户或事项无效 `DIRECTIVE_CONTEXT_INVALID`、禁联 `DIRECTIVE_DND_BLOCKS_FOLLOWUP`、未确认警示 `DIRECTIVE_DND_ACK_REQUIRED`、渠道或联系内容受限 `DIRECTIVE_CHANNEL_BLOCKED`。
+- **受控拟稿限频与未确认草稿积压保护（Wave 1 本地候选）**：`POST /directives/draft` 与 `directives_draft_v1` 共享按 `(tenant_key, issuer_person_id)` 的滑动窗口限频（默认 10 分钟 20 条，可由 `DSH_BOSS_DIRECTIVES_DRAFT_RATE_LIMIT`、`DSH_BOSS_DIRECTIVES_DRAFT_WINDOW_MS` 调整）及按本任期的未确认草稿积压上限（默认 30 条，可由 `DSH_BOSS_DIRECTIVES_DRAFT_BACKLOG_LIMIT` 调整）。超限分别返回 429 `RATE_LIMITED` 和 429 `DIRECTIVE_DRAFT_BACKLOG_LIMIT`。已成功草稿的同键同参幂等重放不消耗额度且不受限频/积压阻断；确认或取消旧草稿即释放积压槽位。老板端受控批量拟稿单批最多 5 项、逐项独立幂等键，全面勿扰客户仅限内部核查且严禁批量确认。`directives_draft_v1` 遇到上述 429 时不转 503，而是将错误码透传给编排层并保留本轮已成功的先序草稿。
 
 ## 飞书个人交办卡
 
@@ -57,6 +58,11 @@
 - 仅按本租户、执行人和实际通知应用查询个人映射。应用未配置或映射不符时显示“站内已达，飞书未绑定”，不向群聊或替代身份发送。应用配置沿用销售通知设置。启用 `DSH_BOSS_DIRECTIVES=1` 后重启 Core 才注册 15 秒轮询，关闭开关、只读和沙箱模式均阻断外发。
 - 首发前复验本人、任期、业务范围及收件映射。明确失败按退避重试，最多 3 次。超时、缺有效消息编号或首发租约过期标记为 `unknown` 并记录事件，须人工核对。已发卡按原消息编号更新，`sent` 表示已取得消息编号，卡片版本仍可能待同步。首发尝试与更新失败共用计数，计数达到 6 时停止自动更新。
 - 卡片仅展示脱敏摘要，要求最多 400 字，完成回执最多 300 字。取消后仅显示原因。直达按钮只使用已配置的 HTTPS 域名和交办编号，打开后按当前会话重新验权。
+
+## 22:05 确定性经营简报私聊推送（Wave 1 本地候选，默认关闭）
+
+- 独立开关 `DSH_BOSS_DAILY_BRIEF_PUSH=1` 与白名单 `DSH_BOSS_DAILY_BRIEF_PUSH_EMPLOYEES` 同时启用且非只读/非沙箱时，Core 注册 15 秒轮询，于每晚北京时间 22:05 起向合资格显式老板投递刚结束业务日的确定性 Card 2.0 简报（`aiCalls: 0`，含全池/在池双口径上传率与未知保留）。
+- 投递记录持久化于 `boss_daily_brief_deliveries`（`pending / sending / sent / failed / unknown / unmapped / blocked` 七态），跨午夜重试固定原目标业务日与 `send_uuid`，默认次日北京时间 10:00 截止补发窗口。租约过期或含糊回执转 `unknown` 停止自动重发，发前实时复核权限、任期、白名单与飞书个人映射。
 
 ## 对话与幂等
 

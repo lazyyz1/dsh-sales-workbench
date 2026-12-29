@@ -20,12 +20,12 @@ const say = content => ({ role:'assistant', content });
 const toolResults = round => round.messages.filter(m => m.role === 'tool')
   .map(m => JSON.parse(m.content.split('<untrusted_data>')[1].split('</untrusted_data>')[0]));
 
-async function fixture(t, dnd = false) {
+async function fixture(t, dnd = false, extraOverrides = {}) {
   const model = [], rounds = [], deliveries = [];
   let time = Date.parse('2026-12-28T13:59:00Z');
   const f = await setup(t, { team:true, now:() => time, sandbox:{enabled:false},
     overrides:{ DSH_BOSS_DIRECTIVES:'1', DEEPSEEK_API_KEY:'offline',
-      DSH_SALES_FEISHU_APP_ID:'sender', DSH_SALES_FEISHU_APP_SECRET:'fake' },
+      DSH_SALES_FEISHU_APP_ID:'sender', DSH_SALES_FEISHU_APP_SECRET:'fake', ...extraOverrides },
     async fetchImpl(url, options) {
       const { hostname, pathname } = new URL(url);
       const body = JSON.parse(options.body);
@@ -399,7 +399,7 @@ test('被勿扰拦截后不得移除客户引用重试，确认键也不能从�
 });
 
 test('长中文草稿不回传模型，长回执按模型预算截断但保留卡片和准确计数',async t => {
-  const f = await fixture(t);
+  const f = await fixture(t, false, { DSH_BOSS_DIRECTIVES_DRAFT_RATE_LIMIT:'25' });
   const instruction = '核'.repeat(2000);
   f.model.push(f.lookup[0],calls([draft,{...f.fields,instruction}]),say('请确认'));
   const result = await f.chat();

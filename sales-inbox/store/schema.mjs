@@ -8,6 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { ensureFeishuCardEvents } from './feishu-card-events.mjs';
 import { ensureFeishuBotEvents } from './feishu-bot-events.mjs';
 import { ensureNotificationMutes } from './notification-mutes.mjs';
+import { ensureManualTableDeletionSchema } from './manual-table-deletions.mjs';
 import { ensurePeopleSchema } from '../people.mjs';
 
 export const databaseName = 'workbench.sqlite';
@@ -49,6 +50,7 @@ export function ensureSchema(db) {
   ensurePeopleSchema(db);
   ensureBrainSchema(db);
   ensureDirectiveSchema(db);
+  ensureManualTableDeletionSchema(db);
   ensureDispositionSchema(db);
   ensurePrivateReviewSchema(db);
   ensureTacticSchema(db);

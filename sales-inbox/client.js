@@ -13999,6 +13999,7 @@ function salesDirectiveInbox({ request, signal, publish, target = '' }) {
       DIRECTIVE_RECEIPT_REQUIRED: '请填写 5 至 500 字的办理回执。',
       DIRECTIVE_ASSIGNEE_INVALID: '执行人的销售资格已变化，请重新选择。',
       DIRECTIVE_CONTEXT_INVALID: '客户归属、跟进范围或购买事项已变化，请重新核对。',
+      DIRECTIVE_DRAFT_BACKLOG_LIMIT: '待确认交办草稿已达上限，请先确认下发或取消旧草稿。',
       IDEMPOTENCY_CONFLICT: '该请求标识已用于其他内容，请刷新后重试。',
       BOSS_BRAIN_RATE_LIMITED: '今日 AI 调用次数已达上限。',
       BOSS_BRAIN_PAUSED: '老板大脑的模型调用已暂停。',

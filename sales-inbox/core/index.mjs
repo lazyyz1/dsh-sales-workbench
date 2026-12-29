@@ -74,6 +74,7 @@ import { createTacticRoutes } from '../modules/tactics/routes.mjs';
 import { createTeamCohortRoutes } from '../modules/team-cohort/routes.mjs';
 import { createSalesReadTools } from '../modules/read-tools/index.mjs';
 import { createBossBusinessApi } from '../modules/brain/routes.mjs';
+import { createBossDailyBriefDelivery } from '../modules/brain/daily-brief-delivery.mjs';
 import { createDirectiveBus } from '../modules/directives/bus.mjs';
 import { createDirectiveFeishuCards } from '../modules/directives/notifications/feishu-card.mjs';
 import { createDirectiveOverdueReminders } from '../modules/directives/notifications/overdue-reminder.mjs';
@@ -1172,7 +1173,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const directiveCards = createDirectiveFeishuCards({ storage, directory:accounts.directory, feishu, sandbox,
     publicOrigin:workbenchOrigin, enabled:directivesEnabled, now, logger,
     validateDelivery:(db,row) => directiveBus.validateDelivery(db,row) });
-  const directiveBus = createDirectiveBus({ storage, now, accounts, notifications:directiveCards });
+  const directiveBus = createDirectiveBus({ storage, now, accounts, notifications:directiveCards, sourceEnv });
   directiveBus.registerDepartmentAdapter(createSalesAdapter(readDeps));
   const overdueReminders = directivesEnabled() && sourceEnv.DSH_BOSS_DIRECTIVES_OVERDUE_REMINDER === '1'
     ? createDirectiveOverdueReminders({ storage, accounts, sourceEnv, explicitBoss:currentBoss, companyIdentity,
@@ -1380,6 +1381,13 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   }
   const brainDay = (at = now()) => lastCompletedDate(at, { timezone:'Asia/Shanghai', daily:{ cutoff:'22:00' } });
   const brainStore = createBrainStore({ storage, now, businessDate:brainDay });
+  const briefEnabled = () => sourceEnv.DSH_BOSS_DAILY_BRIEF_PUSH === '1' && !storage.readOnly && !portraitAcceptance &&
+    sourceEnv.DSH_SALES_SANDBOX_LOCAL !== '1' && sourceEnv.DSH_SALES_SANDBOX !== '1';
+  const dailyBriefDelivery = briefEnabled()
+    ? createBossDailyBriefDelivery({ storage, accounts, sourceEnv, explicitBoss:currentBoss, companyIdentity,
+        configuredCorps, cohortCheckpoint:cohortSync.checkpoint, feishu, sandbox, enabled:briefEnabled,
+        now, logger, backfillCutoffHour:10 })
+    : null;
   const scheduler = createScheduler([
     ['boss-brain-cleanup', 60 * 60_000, brainStore.cleanup, '老板大脑过期会话清理失败', { unref:true, immediate:true }],
     ...(!portraitAcceptance && !feishuTargets.legacyEnabled() ? [
@@ -1394,8 +1402,10 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     }, '工作详报补充字段待重试']] : []),
     ...(directivesEnabled() ? [['directive-feishu-cards', 15000, directiveCards.tick, '交办卡片投递失败']] : []),
     ...(overdueReminders ? [['directive-overdue-reminders', 60000, overdueReminders.tick, '交办超期提醒投递失败']] : []),
+    ...(dailyBriefDelivery ? [['boss-daily-brief', 15000, dailyBriefDelivery.tick, '老板经营简报投递失败']] : []),
     ...(!portraitAcceptance ? [
       ['manual-customer-notices', 15000, manualNotices.tick, '手动客资群播报重试失败'],
+      ['manual-table-deletions', 15000, stopped => aiTable.tickDeletions(() => stopped() || sandbox.settings().enabled), '手动客资总表删行补偿失败'],
       ['ai-table-fill', 60000, stopped => !sandbox.settings().enabled && aiTable.tick(stopped), '客户跟进总表自动填写失败'],
       ['ai-table-basics', 120000, stopped => !sandbox.settings().enabled && aiTable.basics(stopped), '客户跟进总表新客户建行失败'],
       // 整轮扫描共用一次读缓存：跟进状态、成交评级里的全局查询每轮只算一次（不加时 361 位客户约 50 秒，加了约 1 秒）
@@ -1741,5 +1751,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     gatewayConfig, wecomLoginConfig, allowFeishuCallback: () => Boolean(oauth && feishuLogin.callback),
     signedCallback, handleIntakeDirectoryEvent, capabilities, followup, recordings, platform, bossBoardHost, bossBusinessApi, brainTools, crmV2Migration,
     voiceSource:voiceInput.source,
-    tickDirectiveFeishuCards:() => directiveCards.tick(() => !active), reconcileAutoStage };
+    tickDirectiveFeishuCards:() => directiveCards.tick(() => !active),
+    tickBossDailyBrief:dailyBriefDelivery ? () => dailyBriefDelivery.tick(() => !active) : null,
+    tickManualTableDeletions:() => aiTable.tickDeletions(() => !active || sandbox.settings().enabled),
+    reconcileAutoStage };
 }
