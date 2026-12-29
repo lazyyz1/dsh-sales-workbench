@@ -5,6 +5,7 @@ import { normalizeContentHash } from '../sales-inbox/modules/playbook/guard.mjs'
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
+import { createFeishuApi, createFeishuTransport } from '../sales-inbox/feishu-api.mjs';
 import { createFollowupFeishuTransport } from '../sales-inbox/followup-feishu.mjs';
 import { ensurePlaybookSchema } from '../sales-inbox/modules/playbook/schema.mjs';
 import { PlaybookDocTreeError, verifyDocBlocks } from '../sales-inbox/modules/playbook/doc-tree.mjs';
@@ -187,9 +188,9 @@ test('B09 根 ACL 持续核验，隔离在分享失败时仍永久保留，未�
   const f = fixture(t);
   const check = () => verifyPlaybookRootAndAcl({ ...f.ctx, playbookRoot: 'root', allowedEditors: ['editor'] });
   assert.equal((await check()).restrictionVersion, 2);
-  f.api.members = async () => [{ member_id: 'other', perm: 'edit' }];
+  f.api.members = async () => [{ member_type: 'openid', member_id: 'other', perm: 'edit' }];
   assert.equal((await check()).aclVerified, false);
-  f.api.members = async () => [{ member_id: 'editor', perm: 'full_access' }];
+  f.api.members = async () => [{ member_type: 'openid', member_id: 'editor', perm: 'full_access' }];
   f.api.linkSharing = async r => r.type === 'docx' ? 'tenant_readable' : 'closed';
   assert.equal((await check()).ok, true);
   f.api.probeWrite = async () => undefined;
@@ -197,6 +198,124 @@ test('B09 根 ACL 持续核验，隔离在分享失败时仍永久保留，未�
   f.api.linkSharing = async () => 'anyone_readable';
   assert.equal((await check()).status, 'permission_denied');
   assert.equal(restrictionVersion(f.db, 't'), 2);
+});
+
+const ownApp = { member_type: 'app', member_id: 'cli_test_app', perm: 'full_access' };
+const editor = { member_type: 'openid', member_id: 'ou_editor_1', perm: 'edit' };
+function aclTransport(f) {
+  const members = { wiki: [ownApp, editor], docx: [ownApp, editor] };
+  const fetchImpl = async url => {
+    const { pathname, searchParams } = new URL(url);
+    const ok = data => Response.json({ code: 0, data });
+    if (pathname.endsWith('/auth/v3/tenant_access_token/internal'))
+      return Response.json({ code: 0, tenant_access_token: 'fixture-token', expire: 7200 });
+    if (pathname.endsWith('/wiki/v2/spaces/get_node')) return ok({ node: f.nodes.get(searchParams.get('token')) });
+    if (pathname.endsWith('/public')) return ok({ permission_public: { link_share_entity: 'closed' } });
+    if (pathname.endsWith('/members')) return ok({ items: members[searchParams.get('type')], has_more: false });
+    if (pathname.endsWith('/members/auth')) return ok({ auth_result: true });
+    const match = pathname.match(/\/docx\/v1\/documents\/([^/]+)(\/blocks)?$/);
+    if (match) {
+      const doc = f.docs.get(match[1]);
+      return ok(match[2] ? { items: doc.blocks, has_more: false } :
+        { document: { document_id: match[1], revision_id: doc.revision } });
+    }
+    assert.fail(pathname);
+  };
+  const api = createFeishuApi({ appId: 'cli_test_app', appSecret: 'sec', fetchImpl });
+  const transport = createFollowupFeishuTransport(api);
+  const allowedEditors = ['ou_editor_1'];
+  const check = (allowed = allowedEditors) =>
+    verifyPlaybookRootAndAcl({ ...f.ctx, api: transport, playbookRoot: 'root', allowedEditors: allowed });
+  return { api, transport, members, allowedEditors, check };
+}
+
+test('B09 默认应用与跟进传输只暴露只读 appId，严格名单下根及场景均通过且不冻结', async t => {
+  const f = await published(t);
+  const { api, transport, allowedEditors, check } = aclTransport(f);
+  const wrapper = createFeishuTransport({ env: {
+    DSH_SALES_FEISHU_APP_ID: ' cli_test_app ', DSH_SALES_FEISHU_APP_SECRET: 'sec',
+  } });
+  for (const client of [api, wrapper.application(), transport]) {
+    assert.equal(client.appId, 'cli_test_app');
+    assert.equal('appSecret' in client, false);
+    assert.throws(() => { client.appId = 'cli_other_app'; }, TypeError);
+    assert.equal(Reflect.defineProperty(client, 'appId', { value: 'cli_other_app' }), false);
+    assert.equal(Reflect.deleteProperty(client, 'appId'), false);
+    assert.equal(client.appId, 'cli_test_app');
+  }
+  assert.equal((await check()).aclVerified, true);
+  const result = await f.pull({ api: transport, allowedEditors });
+  assert.deepEqual(result.failures, []);
+  assert.equal(f.row().sync_frozen, 0);
+  assert.equal(f.row().last_pull_at, config.now);
+});
+
+test('B09 两层独立规范化应用 ID，空白与非字符串不成为身份', () => {
+  for (const appId of [undefined, null, '', '  ', 42, ['cli_test_app'], ' cli_test_app ']) {
+    const expected = appId === ' cli_test_app ' ? 'cli_test_app' : null;
+    assert.equal(createFeishuApi({ appId }).appId, expected);
+    const source = { appId };
+    const transport = createFollowupFeishuTransport(source);
+    source.appId = 'cli_other_app';
+    assert.equal(transport.appId, expected);
+  }
+});
+
+test('B09 严格名单拒绝其他应用、陌生人和冒用应用或名单 ID 的成员', async t => {
+  const { members, check } = aclTransport(fixture(t));
+  members.wiki = [editor];
+  members.docx = [editor];
+  assert.equal((await check()).ok, true);
+  for (const member of [
+    { ...ownApp, member_id: 'cli_other_app', perm: 'edit' },
+    { ...editor, member_id: 'ou_other' }, { ...editor, member_id: ownApp.member_id },
+    { ...ownApp, member_id: 'CLI_TEST_APP' }, { ...ownApp, member_id: 'cli_test_app ' },
+    { ...ownApp, member_type: 'APP' }, { ...ownApp, type: 'user' }, { ...editor, type: 'chat' },
+    ...['app', 'appid', 'openchat', 'unknown', undefined].map(member_type => ({ ...editor, member_type })),
+  ]) {
+    members.docx = [editor, member];
+    const result = await check();
+    assert.equal(result.reason, 'UNKNOWN_EDITOR', JSON.stringify(member));
+    assert.equal(result.ok, false);
+  }
+});
+
+test('B09 即使名单中有同值也拒绝非人员成员和畸形 ID', async t => {
+  const { members, check } = aclTransport(fixture(t));
+  members.wiki = [];
+  for (const member of [
+    { ...ownApp, member_id: 'cli_other_app' }, { ...editor, member_type: 'groupid' },
+    ...[42, '', ' ', ' ou_editor_1'].map(member_id => ({ ...editor, member_id })),
+  ]) {
+    members.docx = [member];
+    assert.equal((await check([member.member_id])).reason, 'UNKNOWN_EDITOR', JSON.stringify(member));
+  }
+});
+
+test('B09 无写探针时仅文档自身应用的编辑或管理权限能证明可写', async t => {
+  const { transport, members, check } = aclTransport(fixture(t));
+  delete transport.probeWrite;
+  members.wiki = [editor];
+  for (const member of [ownApp, { ...ownApp, member_type: 'appid', perm: 'edit' }]) {
+    members.docx = [editor, member];
+    assert.equal((await check()).ok, true);
+  }
+  members.wiki = [ownApp];
+  for (const items of [[editor], [editor, { ...ownApp, perm: 'view' }]]) {
+    members.docx = items;
+    assert.equal((await check()).reason, 'WRITE_UNVERIFIED');
+  }
+});
+
+test('B09 自定义传输中相等的非字符串或空白 ID 也不能证明应用可写', async t => {
+  const f = fixture(t);
+  delete f.api.probeWrite;
+  for (const appId of [42, ' ', 'cli_test_app ', ['cli_test_app']]) {
+    f.api.appId = appId;
+    f.api.members = async () => [{ ...ownApp, member_id: appId }];
+    const result = await verifyPlaybookRootAndAcl({ ...f.ctx, playbookRoot: 'root' });
+    assert.equal(result.reason, 'WRITE_UNVERIFIED');
+  }
 });
 
 test('B09 超时建成只核对唯一候选，隔离世代推进，同名冲突或并发均不重建', async t => {

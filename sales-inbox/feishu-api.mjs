@@ -137,7 +137,8 @@ function excerpt(content, keyword, after) {
   return start < 0 ? '' : lines.slice(start, start + after + 1).join('\n');
 }
 
-export function createFeishuApi({ appId, appSecret, fetchImpl = fetch, now = Date.now, sleep = delay, sandbox } = {}) {
+export function createFeishuApi({ appId: configuredAppId, appSecret, fetchImpl = fetch, now = Date.now, sleep = delay, sandbox } = {}) {
+  const appId = typeof configuredAppId === 'string' ? configuredAppId.trim() || null : null;
   let cachedToken;
   let loadingToken;
   let lastTokenResult = null;
@@ -515,8 +516,9 @@ export function createFeishuApi({ appId, appSecret, fetchImpl = fetch, now = Dat
     }
   }
 
-  return { call, accessToken, authorized, replyMessage, uploadMedia, followupPermissions, status: () => ({ token: lastTokenResult,
+  const api = { call, accessToken, authorized, replyMessage, uploadMedia, followupPermissions, status: () => ({ token: lastTokenResult,
     permissionHints: [...new Set(permissions.values())] }) };
+  return Object.defineProperty(api, 'appId', { value: appId, enumerable: true });
 }
 
 export function createFeishuTransport({ env = process.env, cli, now = Date.now, ...options }) {

@@ -236,6 +236,7 @@ export function validateFollowupTarget(value, original) {
 }
 
 export function createFollowupFeishuTransport(api, { accessTokenFor } = {}) {
+  const appId = api?.appId;
   const data = async (path, method, payload) => {
     const response = await api.authorized(path, { method, payload });
     guard(response?.data && typeof response.data === 'object', 502, '飞书结果待核对');
@@ -266,7 +267,7 @@ export function createFollowupFeishuTransport(api, { accessTokenFor } = {}) {
     guard(doc?.document_id === id && Number.isInteger(doc.revision_id) && doc.revision_id > 0, 502, '无法确认飞书文档版本');
     return doc.revision_id;
   }
-  return {
+  const transport = {
     readRevision,
     async probeWrite(id) {
       // 探针只在飞书明确答复「无编辑权限」时拦截；探针本身失败（应用没开该接口权限、网络抖动）不拦，交给真实写入判断。
@@ -346,6 +347,10 @@ export function createFollowupFeishuTransport(api, { accessTokenFor } = {}) {
         { start_index: start, end_index: end });
     },
   };
+  return Object.defineProperty(transport, 'appId', {
+    value: typeof appId === 'string' ? appId.trim() || null : null,
+    enumerable: true, writable: false, configurable: false,
+  });
 }
 
 export function createFollowupPublisher({ storage, source, readTarget, transport, checkInput,

@@ -95,6 +95,7 @@ function checkNode(node, space, parent, nodeId, documentId) {
 async function verifyAcl(api, node, allowedEditors = []) {
   const wiki = { type: 'wiki', token: node.node_token }, doc = { type: 'docx', token: node.obj_token };
   requireProof(Array.isArray(allowedEditors) && typeof api.linkSharing === 'function', denied, 'ACL_UNVERIFIED');
+  const appId = api.appId;
   let appWriter = false;
   for (const resource of [wiki, doc]) {
     requireProof(['closed','tenant_readable'].includes(await api.linkSharing(resource)), denied, 'UNSAFE_SHARING');
@@ -104,9 +105,14 @@ async function verifyAcl(api, node, allowedEditors = []) {
       for (const member of members) {
         if (member.perm === 'view') continue;
         requireProof(['edit','full_access'].includes(member.perm), denied, 'UNKNOWN_MEMBER');
-        const app = member.member_type === 'app' && member.member_id === api.appId && !!api.appId;
+        const { member_type: kind, member_id: id, type } = member;
+        // Drive SDK 使用 appid，既有传输契约使用 app。人员名单不能为应用或群组授权。
+        const app = (kind === 'app' || kind === 'appid') && (type === undefined || type === 'app') &&
+          token(appId) && id === appId;
+        const person = ['openid', 'userid', 'unionid', 'email'].includes(kind) &&
+          (type === undefined || type === 'user') && typeof id === 'string' && !!id && !/\s/.test(id);
         if (app && resource === doc) appWriter = true;
-        requireProof(app || !allowedEditors.length || allowedEditors.includes(member.member_id), denied, 'UNKNOWN_EDITOR');
+        requireProof(app || !allowedEditors.length || (person && allowedEditors.includes(id)), denied, 'UNKNOWN_EDITOR');
       }
     }
   }
