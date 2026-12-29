@@ -772,6 +772,7 @@
       const stageText = coachStageLabels[message.stage] || '正在思考…';
       const validDrafts = done ? (Array.isArray(message.drafts) ? message.drafts : []).filter(d => typeof d?.text === 'string' && coachDraftPlainText(d.text).length > 0) : [];
       const answerCitations = done ? coachResolveCitations(message.knowledge, message.refs) : [];
+      const isOfficialDirect = done && !effectiveStale && !answerPriceBlocked && coachIsOfficialDirect(message);
       const knowledgeNote = done && message.knowledgeStatus && message.knowledgeStatus !== 'matched'
         ? (message.knowledgeStatus === 'partial'
           ? '仅参考了部分知识库资料，请核对后使用。'
@@ -788,6 +789,10 @@
           effectiveStale && done && h('div', { className: 'cx-stale-note', role: 'status' },
             visIcon('info-circle', 14),
             h('span', null, '依据的材料已变更，本条仅供参考，草稿暂不可复制。')),
+          isOfficialDirect && h('div', { className: 'cx-direct-badge', 'data-answer-mode': 'official_direct' },
+            h('span', { className: 'cx-direct-pill' }, '官方知识直出'),
+            h('span', { className: 'cx-direct-meta' }, answerCitations.length
+              ? '已核对 ' + answerCitations.length + ' 份官方出处' : '官方核准口径')),
           answerText.trim() && h('div', {
             ref: bodyRef,
             className: 'cx-md' + (failed ? ' cx-msg-dim' : ''),
@@ -1497,6 +1502,28 @@
         align-items: center;
         gap: 8px;
         flex-wrap: wrap;
+      }
+      .cx-direct-badge {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .cx-direct-pill {
+        display: inline-flex;
+        align-items: center;
+        min-height: 22px;
+        padding: 1px 9px;
+        border-radius: 999px;
+        background: var(--blue-soft);
+        border: 1px solid var(--blue-stroke);
+        color: var(--blue);
+        font-size: 11.5px;
+        font-weight: 600;
+      }
+      .cx-direct-meta {
+        font-size: 11.5px;
+        color: var(--muted);
       }
       .cx-bubble-ai .cx-copy-answer {
         font-size: 12px;

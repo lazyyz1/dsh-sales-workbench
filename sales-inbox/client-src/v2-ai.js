@@ -434,6 +434,7 @@
         knowledgeStatus: '',
         missingCalls: 0,
         invalidatedReason: '',
+        answerMode: '',
         drafts: [],
         stale: false,
         error: null,
@@ -494,6 +495,7 @@
           text: payload.text,
           refs: Array.isArray(payload.refs) ? payload.refs : [],
           ...(Object.hasOwn(payload, 'priceVerification') && { priceVerification: payload.priceVerification }),
+          answerMode: payload.answerMode === 'official_direct' ? 'official_direct' : '',
           drafts,
           ...coachNormalizeBasis(payload),
         };
@@ -543,6 +545,7 @@
             missingCalls: 0,
             invalidatedReason: '',
             ...(Object.hasOwn(msg, 'priceVerification') && { priceVerification: msg.priceVerification }),
+            answerMode: msg.stale !== true && msg.answerMode === 'official_direct' ? 'official_direct' : '',
             drafts: coachNormalizeDrafts(msg.drafts),
             ...coachNormalizeBasis(msg),
             stale: msg.stale === true,
@@ -552,6 +555,17 @@
         }
         return null;
       }).filter(Boolean);
+    }
+
+    function coachIsOfficialDirect(msg) {
+      if (!msg || msg.status !== 'done' || msg.stale === true) return false;
+      if (msg.answerMode !== 'official_direct') return false;
+      const text = String(msg.text || '');
+      if (!text.trim()) return false;
+      if (coachDraftNeedsPriceCheck({ text, priceVerification: msg.priceVerification })) return false;
+      const plain = coachMarkdownToPlainText(text);
+      if (plain !== text && coachDraftNeedsPriceCheck({ text: plain, priceVerification: msg.priceVerification })) return false;
+      return true;
     }
 
     function coachIsEnterSend(event, composing = false) {
