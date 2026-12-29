@@ -11,6 +11,8 @@ export function ensureBrainSchema(db) {
 
 function install(db) {
   const purgePerson = `
+    UPDATE feishu_boss_draft_cards SET card_status=CASE WHEN card_status='pending' THEN 'blocked' ELSE card_status END,
+      patch_status='idle',patch_lease_token=NULL,patch_lease_until=NULL WHERE issuer_person_id=OLD.id;
     UPDATE feishu_boss_dm_tasks SET status=CASE WHEN status='replying' THEN 'unknown'
         WHEN status IN ('pending','running') THEN 'blocked' ELSE status END,
       question_text=NULL,card_json=NULL,lease_token=NULL,lease_until=NULL
@@ -67,6 +69,22 @@ function install(db) {
       WHERE status IN ('running','replying');
     CREATE INDEX IF NOT EXISTS feishu_boss_dm_person ON feishu_boss_dm_tasks(person_id);
 
+    CREATE TABLE IF NOT EXISTS feishu_boss_draft_cards (
+      tenant_key TEXT NOT NULL, app_id TEXT NOT NULL, open_message_id TEXT NOT NULL, directive_id TEXT NOT NULL,
+      chat_id TEXT NOT NULL, issuer_person_id TEXT NOT NULL, issuer_epoch INTEGER NOT NULL, issuer_open_id TEXT NOT NULL,
+      expected_version INTEGER NOT NULL, action_token_hash TEXT NOT NULL, full_dnd INTEGER NOT NULL DEFAULT 0,
+      card_status TEXT NOT NULL DEFAULT 'pending' CHECK(card_status IN ('pending','confirmed','cancelled','expired','blocked')),
+      patch_status TEXT NOT NULL DEFAULT 'idle' CHECK(patch_status IN ('idle','pending','patching','synced','failed')),
+      patch_attempts INTEGER NOT NULL DEFAULT 0, patch_lease_token TEXT, patch_lease_until INTEGER,
+      patch_next_attempt_at INTEGER NOT NULL DEFAULT 0, synced_state TEXT, last_error TEXT,
+      expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+      PRIMARY KEY (tenant_key,app_id,open_message_id,directive_id),
+      UNIQUE (tenant_key,app_id,open_message_id)
+    );
+    CREATE INDEX IF NOT EXISTS feishu_boss_draft_cards_patch ON feishu_boss_draft_cards(patch_status,patch_next_attempt_at);
+    CREATE INDEX IF NOT EXISTS feishu_boss_draft_cards_person ON feishu_boss_draft_cards(issuer_person_id);
+    CREATE INDEX IF NOT EXISTS feishu_boss_draft_cards_directive ON feishu_boss_draft_cards(directive_id);
+
     CREATE TABLE IF NOT EXISTS boss_daily_brief_deliveries (
       tenant_key TEXT NOT NULL, boss_person_id TEXT NOT NULL, business_date TEXT NOT NULL,
       issuer_epoch INTEGER NOT NULL, app_id TEXT NOT NULL, open_id TEXT,
@@ -104,7 +122,8 @@ function install(db) {
   if (idem && !idem.includes('channel_app_id')) db.exec('DROP INDEX brain_requests_idem');
   for (const trigger of ['brain_offboard','brain_person_delete']) {
     const sql = definition(trigger);
-    if (sql && !sql.includes('feishu_boss_dm_tasks')) db.exec(`DROP TRIGGER IF EXISTS ${trigger}`);
+    if (sql && (!sql.includes('feishu_boss_dm_tasks') || !sql.includes('feishu_boss_draft_cards')))
+      db.exec(`DROP TRIGGER IF EXISTS ${trigger}`);
   }
   const departure = db.prepare('PRAGMA table_info(people)').all().some(c => c.name === 'company_departure_source');
   db.exec(`

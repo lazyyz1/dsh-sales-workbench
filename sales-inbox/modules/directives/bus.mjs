@@ -123,6 +123,7 @@ export function createDirectiveBus({ storage, now, notifications, accounts, limi
     }
     return readSnapshot(storage, () => storage.read(db => {
       const actor = principal(db, caller, sales);
+      if (actor.channel === 'feishu_directive') throw invalidState();
       const rows = db.prepare(`SELECT * FROM directives WHERE ${conditions.join(' AND ')} ORDER BY updated_at DESC,id`)
         .all(...keys(actor), ...args);
       const at = now();
@@ -150,10 +151,10 @@ export function createDirectiveBus({ storage, now, notifications, accounts, limi
     }));
   }
 
-  function write(op, caller, id, input, lease) {
+  function write(op, caller, id, input, lease, fromCard = false) {
     const action = actions[op], sales = Boolean(action.sales);
     fields(input, ['idempotencyKey', ...(action.from ? ['expectedVersion'] : []), ...(action.fields ?? [])]);
-    const key = text(input.idempotencyKey,128);
+    const key = text(input.idempotencyKey,fromCard ? 512 : 128);
     if (op === 'draft' && key.startsWith('brain-draft:') && !lease) throw invalid();
     if (key !== input.idempotencyKey || Object.values(input).some(v => v !== null && typeof v === 'object')) throw invalid();
     if (action.from && (!Number.isSafeInteger(input.expectedVersion) || input.expectedVersion < 1)) throw invalid();
@@ -163,13 +164,22 @@ export function createDirectiveBus({ storage, now, notifications, accounts, limi
     return storage.transaction(() => storage.read(db => {
       const actor = principal(db, caller, sales);
       const { tenantKey, personId, salesEpoch } = actor;
+      if ((actor.channel === 'feishu_directive') !== fromCard ||
+          (actor.channel === 'feishu_dm' && (op !== 'draft' || !lease || !actor.directivesDraftAllowed)))
+        throw new RequestError(403, '当前渠道不能执行此操作', { code:'FORBIDDEN_SCOPE' });
       const at = now();
       if (lease && !db.prepare(`SELECT 1 FROM brain_requests WHERE id=? AND lease_token=?
         AND conversation_id=? AND tenant_key=? AND person_id=? AND status='running' AND lease_until>?`)
         .get(lease.requestId, lease.token, input.conversationId, tenantKey, personId, at)) throw invalidState();
       const find = db.prepare(`SELECT * FROM directives WHERE id=? AND ${scope(sales)}`);
       const row = action.from && find.get(id,...keys(actor));
-      if (action.from && !row) throw notFound();
+      if (action.from && !row) throw fromCard ? invalidState() : notFound();
+      // Card clicks are draft-only, even on a replay of an old idempotency key.
+      // The ownerScope lookup pins both the issuing person and their current epoch.
+      if (fromCard) {
+        if (row.status !== 'draft' || row.confirmed_at !== null) throw invalidState();
+        if (row.version !== input.expectedVersion) throw conflict();
+      }
       const name = row ? row.department : input.department ?? 'sales';
       const adapter = department(name);
       const operation = [tenantKey,name,personId,op,key];
@@ -203,6 +213,10 @@ export function createDirectiveBus({ storage, now, notifications, accounts, limi
         const person = sales ? actor : adapter.validateAssignee(db, tenantKey, data.assigneePersonId);
         if (!draft && row.assignee_epoch !== person.salesEpoch) throw assigneeChanged();
         const { label, restrictionSnapshot } = context(adapter, db, tenantKey, data, sales ? caller : undefined);
+        if (fromCard && op === 'confirm' && (restrictionSnapshot?.fullDnd || JSON.parse(row.restriction_snapshot_json)?.fullDnd))
+          throw new RequestError(409, '全面勿扰客户仅支持在网页端二次确认，飞书卡片不可直接下发',
+            { code:'DIRECTIVE_DND_ACK_REQUIRED' });
+        if (fromCard && 'ackContactRestricted' in input) throw invalid();
         if (op === 'confirm' && restrictionSnapshot?.fullDnd && input.ackContactRestricted !== true)
           throw new RequestError(409, '请确认仅作内部核查', { code:'DIRECTIVE_DND_ACK_REQUIRED' });
         if (draft) Object.assign(patch, {
@@ -227,7 +241,8 @@ export function createDirectiveBus({ storage, now, notifications, accounts, limi
       } else {
         patch.card_version = op === 'confirm' ? 1 : row.card_version + Number(row.confirmed_at != null);
         const set = Object.keys(patch).map(k => k + '=?');
-        const result = db.prepare(`UPDATE directives SET ${set},version=version+1 WHERE id=? AND version=? AND ${scope(sales)}`)
+        const guard = fromCard ? " AND status='draft' AND confirmed_at IS NULL" : '';
+        const result = db.prepare(`UPDATE directives SET ${set},version=version+1 WHERE id=? AND version=? AND ${scope(sales)}${guard}`)
           .run(...Object.values(patch),id,input.expectedVersion,...keys(actor));
         if (result.changes !== 1) throw conflict();
       }
@@ -266,6 +281,8 @@ export function createDirectiveBus({ storage, now, notifications, accounts, limi
     createDraft:(actor,input,lease) => write('draft',actor,null,input,lease),
     editDraft:(actor,id,input) => write('edit',actor,id,input),
     confirmDraft:(actor,id,input) => write('confirm',actor,id,input),
+    confirmDraftFromCard:(actor,id,input) => write('confirm',actor,id,input,null,true),
+    cancelDraftFromCard:(actor,id,input) => write('cancel',actor,id,input,null,true),
     cancelByBoss:(actor,id,input) => write('cancel',actor,id,input),
     listForSales:(identity,filters) => list(identity,true,filters),
     acceptBySales:(identity,id,input) => write('accept',identity,id,input),

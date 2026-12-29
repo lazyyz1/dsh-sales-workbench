@@ -35,10 +35,9 @@ function discardDrafts(db, conversationId, ids) {
 function reclaim(db, at) {
   const expired = db.prepare(`UPDATE brain_requests SET status='aborted',lease_token=NULL,lease_until=NULL,updated_at=?
     WHERE status='running' AND (lease_until<=? OR lease_until IS NULL)
-    RETURNING id,tenant_key,person_id,conversation_id,channel`).all(at, at);
+    RETURNING id,tenant_key,person_id,conversation_id`).all(at, at);
   // Recover interrupted processes before a retry reuses the same request keys.
   for (const row of expired) {
-    if (row.channel === 'feishu_dm') continue;
     const prefix = 'brain-draft:' + row.id + ':';
     const ids = db.prepare(`SELECT directive_id FROM directive_idempotency WHERE tenant_key=? AND department='sales'
       AND actor_person_id=? AND op_type='draft' AND request_key IN (?,?)`)

@@ -1,14 +1,14 @@
-import { currentBoss, readOnlyBoardActor, resolveBossBrainActor, resolveFeishuBossDmActor } from './auth.mjs';
+import { currentBoss, readOnlyBoardActor, resolveBossBrainActor, resolveFeishuBossDmActor, resolveFeishuBossDirectiveActor } from './auth.mjs';
 import { parseEmployeeAllowlist } from '../merge/auto-filing-policy.mjs';
 
-export { resolveFeishuBossDmActor };
+export { resolveFeishuBossDmActor, resolveFeishuBossDirectiveActor };
 
 export function resolveBossChannel(channel, input) {
   switch (channel) {
     case 'web_boss': return resolveBossBrainActor({ ...input, requireSwitch:'brain' });
     case 'daily_brief': return resolveDailyBriefBoss(input);
     case 'feishu_dm_readonly': return resolveFeishuBossDmActor(input);
-    case 'feishu_directive':
+    case 'feishu_directive': return resolveFeishuBossDirectiveActor(input);
     default: return null;
   }
 }

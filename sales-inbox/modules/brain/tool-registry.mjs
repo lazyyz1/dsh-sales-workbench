@@ -7,7 +7,7 @@ import { envelope } from '../read-tools/coverage.mjs';
 import { forbidden } from '../read-tools/scope.mjs';
 import { executeReadTool, runBossAllReadSnapshot } from '../read-tools/executor.mjs';
 import { isBrainGrant } from './auth.mjs';
-import { bossDirectivesEnabled } from './policy.mjs';
+import { bossDirectivesEnabled, feishuBossDirectivesEnabled } from './policy.mjs';
 import { directivesStatus } from '../directives/tools/directives-status.mjs';
 import { directivesDraft } from '../directives/tools/directives-draft.mjs';
 import { salesRoster } from './tools/sales-roster.mjs';
@@ -24,7 +24,6 @@ const functionName = /^[A-Za-z0-9_-]{1,64}$/;
 const modelName = id => id.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replaceAll('.', '_').toLowerCase();
 const prohibited = /(?:^|[_.-])(?:confirm|cancel|complete|send|write|dispatch|delete|update)(?:$|[_.-])/i;
 const unsafe = new Set(['teamId', '__proto__', 'constructor', 'prototype']);
-const readOnly = actor => actor?.channel === 'feishu_dm' || actor?.readOnlyChannel === true;
 
 function freeze(value) {
   if (value && typeof value === 'object') {
@@ -79,6 +78,9 @@ function metadata(department, entry) {
 
 export function createBrainToolRegistry(deps) {
   const entries = new Map(), lookup = new Map();
+  const readOnly = actor => actor?.readOnlyChannel === true || !(actor?.channel === 'web' ||
+    (actor?.channel === 'feishu_dm' && actor.directivesDraftAllowed === true &&
+      feishuBossDirectivesEnabled(deps.sourceEnv,actor.personId)));
 
   function register(department, tools, adapt = entry => entry.execute) {
     if (!/^[a-z][a-z0-9_-]*$/.test(department) || !Array.isArray(tools) || !tools.length)
@@ -122,7 +124,7 @@ export function createBrainToolRegistry(deps) {
   const resolveTool = name => lookup.get(name);
   function listTools(actor) {
     if (!isBrainGrant(actor, deps)) throw forbidden();
-    if (readOnly(actor)) actor.reverify({ snapshot:true });
+    if (actor.channel === 'feishu_dm') actor.reverify({ snapshot:true });
     return [...entries.keys()].map(resolveTool).filter(tool =>
       (!readOnly(actor) || (tool.kind === 'read' && tool.id !== directivesDraft.id)) &&
       can(actor.boardActor, tool.permission) && actor.boardActor.scopeOf(tool.permission) === 'ALL' &&
