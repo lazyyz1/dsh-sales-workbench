@@ -1425,8 +1425,6 @@
                   ? '他还没有画像。军师会按知识库回答，并给出可参考的话术。'
                   : '已带上他的画像和沟通记录，直接问就行。'
                 : unlinked ? '支持 Ctrl+V 粘贴图片，每轮最多 4 张。识别后可预览，确认发送再分析。' : '查官方口径、适用条件和原文出处。')),
-            unlinked && h('div', { className: 'cx-temp-actions' }, uploadButton('primary'),
-              visButton('关联已有客户（可选）', onOpenPicker, 'plain', 'user')),
             unlinked && recentSlot,
             suggestionNode),
           ...messages.map(msg => msg.role === 'divider'
@@ -1566,6 +1564,7 @@
                     disabled,
                     onClick: () => { setAttachOpen(false); setPasteOpen(true); },
                   }, visIcon('file-description', 14), h('span', null, '粘贴聊天文本')))),
+              unlinked && typeof onOpenPicker === 'function' && visButton('关联已有客户', onOpenPicker, 'cx-attach-btn', 'user', { disabled }),
               h('div', { className: 'cx-send-area' },
                 qLen > 1500 && h('small', { className: qLen > coachChatLimits.question ? 'red' : 'quiet' }, qLen + '/' + coachChatLimits.question),
                 voiceState && h('span', { className: 'cx-voice-status', role: 'status' }, voiceState.label),

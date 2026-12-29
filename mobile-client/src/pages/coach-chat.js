@@ -574,8 +574,8 @@ export function createCoachChat({
   if (cid) composerRow.append(attachWrap);
   composerRow.append(questionInput, voiceBtn, sendStopBtn);
   const tempUpload = actionButton('上传聊天截图', () => imagePicker.click());
-  const mainUpload = actionButton('上传聊天截图', () => imagePicker.click());
   const tempPaste = actionButton('粘贴聊天文本', openPaste);
+  const tempBind = onOpenPicker ? actionButton('关联已有客户', onOpenPicker) : null;
   const tempPreview = element('div', undefined, 'mc-temp-preview');
   const truncation = element('small', '截图和聊天文本合计超过 6,000 字，仅发送前 6,000 字。', 'mc-truncation');
   const progress = element('div', undefined, 'mc-ocr-progress');
@@ -590,6 +590,10 @@ export function createCoachChat({
     tempUpload.prepend(iconSvg('camera', 15));
     tempPaste.prepend(iconSvg('paper', 15));
     tools.append(tempUpload, tempPaste);
+    if (tempBind) {
+      tempBind.prepend(iconSvg('user', 15));
+      tools.append(tempBind);
+    }
     composerForm.append(tools, progress, tempPreview, truncation);
     signal.addEventListener('abort', clearTempShots, { once: true });
   }
@@ -830,8 +834,9 @@ export function createCoachChat({
     shotMenuItem.disabled = running || uploading || !cid || !canUploadScreenshot || readOnly;
     pasteMenuItem.disabled = running;
     if (tempEnabled) {
-      mainUpload.disabled = tempUpload.disabled = attachBtn.disabled || tempShots.length >= coachMaxTempScreenshots;
+      tempUpload.disabled = attachBtn.disabled || tempShots.length >= coachMaxTempScreenshots;
       tempPaste.disabled = running;
+      if (tempBind) tempBind.disabled = running;
     }
     if (audioMenuItem) audioMenuItem.disabled = running || uploading || !cid || !canUploadRecording || readOnly;
 
@@ -1256,9 +1261,6 @@ export function createCoachChat({
       );
       if (tempEnabled) {
         empty.classList.add('mc-temp-empty');
-        mainUpload.classList.add('mc-main-upload');
-        empty.append(mainUpload);
-        if (onOpenPicker) empty.append(actionButton('关联已有客户（可选）', onOpenPicker));
         if (recentSlot) empty.append(recentSlot);
       }
       streamInner.append(empty);

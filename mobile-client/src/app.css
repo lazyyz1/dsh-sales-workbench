@@ -1616,6 +1616,7 @@ main.coach-shell {
 .mc-temp-empty .mc-empty-icon, .mc-recent-strip:empty { display: none; }
 .mc-temp-empty > .action:not(.mc-main-upload) { color: var(--mc-tone); background: transparent; border: 0; }
 .mc-temp-tools, .mc-ocr-progress, .mc-recent-strip { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.mc-temp-tools { flex-wrap: wrap; }
 .mc-recent-strip { max-width: 100%; overflow-x: auto; white-space: nowrap; color: var(--muted); }
 .mc-recent-strip .action.mc-recent { display: block; flex: none; max-width: 140px; text-overflow: ellipsis; overflow: hidden; border-radius: 20px; }
 .mc-temp-tools .action, .mc-ocr-progress .action, .mc-recent-strip .action { min-height: 36px; font-size: 12px; padding: 4px 9px; }

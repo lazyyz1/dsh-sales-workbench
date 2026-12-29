@@ -241,7 +241,11 @@ test('电脑未绑客户直接选图和粘贴，支持单独发送截图、移�
   const picker = nodes(draw()).find(n => n.tag === 'input' && n.props.type === 'file');
   assert.equal(picker.props.multiple, true);
   assert.equal(picker.props.hidden, true);
-  assert.equal(nodes(draw()).filter(n => n.tag === 'button' && text(n) === '上传聊天截图').length, 2);
+  assert.equal(nodes(draw()).filter(n => n.tag === 'button' && text(n) === '上传聊天截图').length, 1);
+  const composerForm = nodes(draw({ onOpenPicker: () => {} })).find(n => n.tag === 'form');
+  assert.ok(nodes(composerForm).some(n => n.tag === 'button' && text(n) === '上传聊天截图'));
+  assert.ok(nodes(composerForm).some(n => n.tag === 'button' && text(n) === '粘贴聊天文本'));
+  assert.ok(nodes(composerForm).some(n => n.tag === 'button' && text(n) === '关联已有客户'));
   assert.ok(nodes(draw()).some(n => n.props['aria-label'] === '语音输入'));
   assert.match(text(draw()), /直接上传聊天截图，或输入对话帮你出话术/);
   picker.props.onChange({ target: { files: [shot] } });
