@@ -1,29 +1,44 @@
+    const BOSS_ERROR_HINTS = {
+      INVALID_ARGUMENT: '提交参数不合法，请核对后重试。',
+      LOGIN_REQUIRED: '登录已失效，请重新登录工作台。',
+      FORBIDDEN_SCOPE: '当前权限或登录状态已变化，请刷新页面。',
+      NOT_FOUND: '找不到此操作或功能未启用。',
+      METHOD_NOT_ALLOWED: '请求方式不受支持。',
+      BODY_TOO_LARGE: '提交内容超过大小限制。',
+      UNSUPPORTED_MEDIA_TYPE: '提交格式不受支持，请使用 JSON。',
+      UPSTREAM_UNAVAILABLE: '工作台服务暂不可用，请稍后重试。',
+      RATE_LIMITED: '操作过于频繁，请稍后再试。',
+      BOSS_BRAIN_UNAVAILABLE: '老板大脑暂时不可用，请稍后再试。',
+      BOSS_BRAIN_BUSY: '上一条提问还在处理中，请稍后再试。',
+      DIRECTIVE_NOT_FOUND: '找不到这条交办，请刷新列表。',
+      DIRECTIVE_VERSION_CONFLICT: '交办已更新，请刷新后再操作。',
+      DIRECTIVE_INVALID_STATE: '当前交办状态不允许此操作。',
+      DIRECTIVE_DND_BLOCKS_FOLLOWUP: '客户已设勿扰，只能交办内部核查。',
+      DIRECTIVE_DND_ACK_REQUIRED: '请确认仅作内部核查，不对客联系。',
+      DIRECTIVE_CHANNEL_BLOCKED: '此交办违反联系限制，请核对渠道和内容。',
+      DIRECTIVE_RECEIPT_REQUIRED: '请填写 5 至 500 字的办理回执。',
+      DIRECTIVE_ASSIGNEE_INVALID: '执行人的销售资格已变化，请重新选择。',
+      DIRECTIVE_CONTEXT_INVALID: '客户归属、跟进范围或购买事项已变化，请重新核对。',
+      DIRECTIVE_DRAFT_BACKLOG_LIMIT: '待确认交办草稿已达上限，请先确认下发或取消旧草稿。',
+      IDEMPOTENCY_CONFLICT: '该请求标识已用于其他内容，请刷新后重试。',
+      BOSS_BRAIN_RATE_LIMITED: '今日 AI 调用次数已达上限。',
+      BOSS_BRAIN_PAUSED: '老板大脑的模型调用已暂停。',
+      VOICE_INVALID_AUDIO: '录音无效，请重新录制。',
+      VOICE_TOO_LARGE: '录音过长，请缩短至 60 秒以内重试。',
+      VOICE_EMPTY: '未听清语音，请重新录制。',
+      VOICE_UNAVAILABLE: '语音输入暂不可用，请稍后再试。',
+      VOICE_ASR_UNAVAILABLE: '语音识别服务暂不可用，请稍后再试。',
+    };
+
     async function fetchBoardJson(url, signal, options = {}) {
       const timeout = AbortSignal.timeout(options.method === 'POST' ? 42000 : 20000);
       const response = await fetch(url, { ...options, signal:signal ? AbortSignal.any([signal,timeout]) : timeout,
         cache:'no-store', headers: { accept: 'application/json', ...options.headers } });
       const data = await response.json().catch(() => null);
       if (!response.ok || !data || ((url.startsWith(brainPath + '/') || url.startsWith(directiveRoot)) && response.status !== 200)) {
-        const hints = {
-          UNSUPPORTED_MEDIA_TYPE: '提交格式不受支持，请使用 JSON。',
-          UPSTREAM_UNAVAILABLE: '工作台服务暂不可用，请稍后重试。',
-          BOSS_BRAIN_UNAVAILABLE: '老板大脑暂时不可用，请稍后再试。',
-          BOSS_BRAIN_BUSY: '上一条提问还在处理中，请稍后再试。',
-          DIRECTIVE_NOT_FOUND: '找不到这条交办，请刷新列表。',
-          DIRECTIVE_VERSION_CONFLICT: '交办已更新，请刷新后再操作。',
-          DIRECTIVE_INVALID_STATE: '当前交办状态不允许此操作。',
-          DIRECTIVE_DND_BLOCKS_FOLLOWUP: '客户已设勿扰，只能交办内部核查。',
-          DIRECTIVE_DND_ACK_REQUIRED: '请确认仅作内部核查，不对客联系。',
-          DIRECTIVE_CHANNEL_BLOCKED: '此交办违反联系限制，请核对渠道和内容。',
-          DIRECTIVE_RECEIPT_REQUIRED: '请填写 5 至 500 字的办理回执。',
-          DIRECTIVE_ASSIGNEE_INVALID: '执行人的销售资格已变化，请重新选择。',
-          DIRECTIVE_CONTEXT_INVALID: '客户归属、跟进范围或购买事项已变化，请重新核对。',
-          IDEMPOTENCY_CONFLICT: '该请求标识已用于其他内容，请刷新后重试。',
-          BOSS_BRAIN_RATE_LIMITED: '今日 AI 调用次数已达上限。',
-          BOSS_BRAIN_PAUSED: '老板大脑的模型调用已暂停。',
-        };
-        const error = new Error((Object.hasOwn(hints, data?.code) && hints[data.code]) || data?.error || '老板看板暂时无法读取');
+        const error = new Error((Object.hasOwn(BOSS_ERROR_HINTS, data?.code) && BOSS_ERROR_HINTS[data.code]) || data?.error || '老板看板暂时无法读取');
         error.status = response.status;
+        error.code = data?.code || null;
         error.payload = data;
         throw error;
       }

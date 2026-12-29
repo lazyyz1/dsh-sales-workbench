@@ -38,6 +38,33 @@ const bundle = {
       .bb-directive-alert,.bb-directive-receipt { border-radius:6px; padding:6px 9px; font-size:13px; }
       .bb-directive-alert,.bb-directive .bb-directive-alert { color:var(--bb-red); background:var(--bb-red-fill); }
       .bb-directive-receipt { color:var(--bb-green); background:var(--bb-green-fill); }
+      .bb-tpl-bar { display:flex; flex-wrap:wrap; gap:6px; }
+      .bb-tpl-chip { font:inherit; font-size:12px; padding:4px 10px; border-radius:999px; cursor:pointer;
+        border:1px solid var(--bb-line-strong); background:var(--bb-bg); color:var(--bb-heading); transition:all 120ms ease; }
+      .bb-tpl-chip:hover:not(:disabled) { border-color:var(--bb-blue); color:var(--bb-blue); background:var(--bb-blue-fill); }
+      .bb-tpl-chip[data-selected="true"] { border-color:var(--bb-blue); background:var(--bb-blue-fill); color:var(--bb-blue); font-weight:600; }
+      .bb-tpl-chip:disabled { opacity:0.5; cursor:not-allowed; }
+      .bb-batch-rule { font-size:12px; color:var(--bb-muted); background:var(--bb-surface);
+        border:1px solid var(--bb-line); border-radius:8px; padding:8px 10px; line-height:1.5; }
+      .bb-batch-tabs { display:inline-flex; gap:4px; padding:2px; border-radius:8px;
+        background:var(--bb-surface); border:1px solid var(--bb-line); }
+      .bb-batch-tab { font:inherit; font-size:12px; border:0; background:transparent; color:var(--bb-muted);
+        padding:4px 10px; border-radius:6px; cursor:pointer; font-weight:500; }
+      .bb-batch-tab[aria-pressed="true"] { background:var(--bb-bg); color:var(--bb-blue); font-weight:600;
+        box-shadow:var(--bb-pill-active-shadow); }
+      .bb-batch-list { display:grid; gap:6px; max-height:220px; overflow:auto; }
+      .bb-batch-target { display:flex; align-items:flex-start; gap:8px; padding:8px 10px; border-radius:8px;
+        border:1px solid var(--bb-line); background:var(--bb-bg); font-size:12.5px; }
+      .bb-batch-target[data-selected="true"] { border-color:var(--bb-blue-stroke); background:var(--bb-blue-fill); }
+      .bb-batch-target[data-dnd="true"] { border-color:var(--bb-red-stroke); background:var(--bb-red-fill); }
+      .bb-batch-target input[type="checkbox"] { margin-top:2px; flex:none; accent-color:var(--bb-blue); }
+      .bb-batch-main { flex:1; min-width:0; display:grid; gap:3px; }
+      .bb-batch-progress { display:grid; gap:6px; padding:10px; border-radius:8px;
+        border:1px solid var(--bb-line); background:var(--bb-surface); }
+      .bb-batch-item { display:flex; align-items:flex-start; justify-content:space-between; gap:8px;
+        padding-top:6px; border-top:1px solid var(--bb-line-soft); font-size:12px; }
+      .bb-batch-item:first-of-type { padding-top:0; border-top:0; }
+      .bb-batch-idem { font-family:ui-monospace,Consolas,monospace; font-size:11px; color:var(--bb-subtle); }
       @media (max-width:1100px) {
         .bb-brain.bb-with-directives { position:relative; grid-template-columns:190px minmax(0,1fr);
           grid-template-rows:minmax(0,1fr) auto; }
@@ -2687,6 +2714,21 @@ const bundle = {
     const directiveStates = { draft:'草稿待确认', dispatched:'已下发待接收', accepted:'销售处理中',
       completed:'已完成', cancelled:'已取消' };
     const directiveRoot = '/api/boss-board/v1/directives';
+    const DIRECTIVE_BATCH_MAX = 5;
+    const DIRECTIVE_TEMPLATES = [
+      { id:'yesterday-unuploaded', label:'核实昨日未上传', actionType:'internal_check',
+        title:'核实昨日新客实际跟进并补传材料',
+        instruction:'请核对近两日企微实际沟通进展，若已有有效沟通请补传聊天截图或录音；如确属加错或非购买目的请在客户卡标注「本次无需上传」。' },
+      { id:'sa-focus-push', label:'S/A 重点客推进', actionType:'customer_followup',
+        title:'跟进 S/A 重点客当前卡点并反馈下一步',
+        instruction:'该客户近期无新依据，请核实当前顾虑（预算、决策人或时间安排），推进明确下一步并在交办中填写具体回执。' },
+      { id:'schedule-check', label:'核实开班档期与意向', actionType:'customer_followup',
+        title:'核实开班档期与参训人数确认',
+        instruction:'请与客户确认近期开班档期和实际参训人数，严禁私自承诺折扣或赠送名额，核实后回传确认结果。' },
+      { id:'dnd-internal-review', label:'勿扰客户内部复盘', actionType:'internal_check',
+        title:'内部核查历史沟通记录（严禁对外联系）',
+        instruction:'仅在工作台内部复盘历史材料与拒绝原因，确认归档信息完整，绝对禁止主动发微信或打电话联系客户。' },
+    ];
 
     function dueInput(at) {
       if (!at) return '';
@@ -2713,16 +2755,64 @@ const bundle = {
         overdueCount > 0 && h('span', { className:'bb-pill bb-num', 'data-tone':'red' }, '逾期 ' + overdueCount));
     }
 
+    function directiveTemplateBar(selectedId, disabled, onApply) {
+      return h('div', { className:'bb-tpl-bar', role:'group', 'aria-label':'快捷交办模板' },
+        ...DIRECTIVE_TEMPLATES.map(tpl => h('button', {
+          key:tpl.id, type:'button', className:'bb-tpl-chip', disabled,
+          'data-selected':selectedId === tpl.id ? 'true' : undefined,
+          onClick:() => onApply(tpl),
+        }, tpl.label)));
+    }
+
+    function extractBatchCustomers(turns, assignees) {
+      const byName = new Map();
+      for (const person of assignees || []) {
+        const key = (person.name || '').trim();
+        if (!key) continue;
+        byName.set(key, byName.has(key) ? null : person.personId);
+      }
+      const seen = new Map();
+      const list = Array.isArray(turns) ? turns : [];
+      for (let i = list.length - 1; i >= 0; i--) {
+        const cards = list[i]?.payload?.cards;
+        if (!Array.isArray(cards)) continue;
+        for (const card of cards) {
+          if (card?.toolId !== 'sales.customers.search.v1' || !Array.isArray(card.data?.items)) continue;
+          for (const row of card.data.items) {
+            if (!row?.customerId || seen.has(row.customerId)) continue;
+            const matchedAssigneeId = byName.get((row.ownerName || '').trim()) || '';
+            seen.set(row.customerId, {
+              customerId:row.customerId,
+              displayName:row.displayName || '未命名客户',
+              organization:row.organization || '',
+              grade:row.grade || null,
+              ownerName:row.ownerName || '',
+              fullDnd:row.fullDnd === true,
+              contactRestricted:row.contactRestricted === true,
+              matchedAssigneeId,
+            });
+          }
+        }
+      }
+      return [...seen.values()];
+    }
+
     function DirectiveComposer({ assignees, busy, submit }) {
+      const [tplId, setTplId] = useState('');
       const [form, set] = useState({ assigneePersonId:'', actionType:'internal_check', title:'', instruction:'', due:'' });
       const select = key => ({ disabled:busy, value:form[key], onChange:e => set({ ...form, [key]:e.target.value }) });
       const valid = form.assigneePersonId && form.title.trim() && form.instruction.trim();
+      const applyTemplate = tpl => {
+        setTplId(tpl.id);
+        set(old => ({ ...old, actionType:tpl.actionType, title:tpl.title, instruction:tpl.instruction }));
+      };
       return h('form', { className:'bb-directive', onSubmit:e => {
         e.preventDefault();
         if (!valid || busy) return;
         const { due, ...fields } = form;
         submit({ ...fields, dueAt:due ? Date.parse(due) : null });
       } },
+        directiveTemplateBar(tplId, busy, applyTemplate),
         h('label', null, '执行人', h('select', select('assigneePersonId'),
           h('option', { value:'' }, '请选择销售'),
           ...assignees.map(({ personId, name }) => h('option', { key:personId, value:personId },
@@ -2732,6 +2822,178 @@ const bundle = {
           h('option', { value:'customer_followup' }, '客户跟进'))),
         directiveFields(form, set, busy),
         h('button', { type:'submit', disabled:busy || !valid, className:'bb-btn bb-brain-new' }, '生成草稿'));
+    }
+
+    function DirectiveBatchComposer({ assignees, customers, busy, batchEntries, onRunBatch, onRetryEntry, onClearBatch }) {
+      const hasCustomers = customers.length > 0;
+      const [source, setSource] = useState(() => hasCustomers ? 'customers' : 'sales');
+      const [tplId, setTplId] = useState(DIRECTIVE_TEMPLATES[0].id);
+      const [form, set] = useState({
+        actionType:DIRECTIVE_TEMPLATES[0].actionType,
+        title:DIRECTIVE_TEMPLATES[0].title,
+        instruction:DIRECTIVE_TEMPLATES[0].instruction,
+        due:'',
+      });
+      const [selected, setSelected] = useState([]);
+      const [assigneeOverrides, setAssigneeOverrides] = useState({});
+      const effectiveSource = source === 'customers' && !hasCustomers ? 'sales' : source;
+      const assigneeById = new Map((assignees || []).map(a => [a.personId, a.name || '未命名']));
+
+      const targets = effectiveSource === 'customers'
+        ? customers.map(c => ({
+            key:'cust:' + c.customerId,
+            label:c.displayName + (c.organization ? ' · ' + c.organization : ''),
+            assigneePersonId:assigneeOverrides[c.customerId] ?? c.matchedAssigneeId ?? '',
+            ownerName:c.ownerName,
+            grade:c.grade,
+            contextKind:'sales.customer',
+            contextId:c.customerId,
+            fullDnd:c.fullDnd,
+            contactRestricted:c.contactRestricted,
+          }))
+        : (assignees || []).map(p => ({
+            key:'sales:' + p.personId,
+            label:(p.name || '未命名') + ' · ' + p.personId.slice(-6),
+            assigneePersonId:p.personId,
+            ownerName:p.name || '未命名',
+            grade:null,
+            contextKind:null,
+            contextId:null,
+            fullDnd:false,
+            contactRestricted:false,
+          }));
+
+      const targetMap = new Map(targets.map(t => [t.key, t]));
+      const activeSelected = selected.filter(key => targetMap.has(key)).slice(0, DIRECTIVE_BATCH_MAX);
+      const selectedTargets = activeSelected.map(key => targetMap.get(key));
+      const dndBlocked = form.actionType === 'customer_followup' && selectedTargets.some(t => t.fullDnd);
+      const missingAssignee = selectedTargets.some(t => !t.assigneePersonId);
+      const valid = !busy && activeSelected.length > 0 && activeSelected.length <= DIRECTIVE_BATCH_MAX &&
+        form.title.trim() && form.instruction.trim() && !dndBlocked && !missingAssignee;
+
+      function applyTemplate(tpl) {
+        setTplId(tpl.id);
+        set(old => ({ ...old, actionType:tpl.actionType, title:tpl.title, instruction:tpl.instruction }));
+      }
+      function toggleTarget(key, checked) {
+        setSelected(old => {
+          const validOld = old.filter(k => targetMap.has(k));
+          if (checked) return validOld.includes(key) || validOld.length >= DIRECTIVE_BATCH_MAX ? validOld : [...validOld, key];
+          return validOld.filter(k => k !== key);
+        });
+      }
+      function buildPayload(target) {
+        const payload = {
+          assigneePersonId:target.assigneePersonId,
+          actionType:form.actionType,
+          title:form.title.trim(),
+          instruction:form.instruction.trim(),
+          dueAt:form.due ? Date.parse(form.due) : null,
+        };
+        if (target.contextKind && target.contextId) {
+          payload.contextKind = target.contextKind;
+          payload.contextId = target.contextId;
+        }
+        return payload;
+      }
+      function submitBatch(e) {
+        e.preventDefault();
+        if (!valid) return;
+        const plan = selectedTargets.map(target => ({
+          key:target.key,
+          label:target.label,
+          assigneeName:assigneeById.get(target.assigneePersonId) || target.ownerName || '未命名',
+          fullDnd:target.fullDnd,
+          payload:buildPayload(target),
+        }));
+        onRunBatch(plan);
+      }
+
+      const stateLabels = {
+        pending:['待执行', 'indigo'], running:['提交中…', 'blue'], ok:['草稿已生成', 'green'],
+        failed:['已阻断', 'red'], unknown:['结果不明', 'orange'], stopped:['已中止', 'orange'],
+      };
+      const okCount = batchEntries.filter(x => x.state === 'ok').length;
+      const failCount = batchEntries.filter(x => x.state === 'failed' || x.state === 'stopped').length;
+      const unkCount = batchEntries.filter(x => x.state === 'unknown').length;
+
+      return h('form', { className:'bb-directive bb-batch-form', onSubmit:submitBatch },
+        h('div', { className:'bb-batch-rule' },
+          '单批最多选 ', DIRECTIVE_BATCH_MAX, ' 项，逐条独立拟稿并绑定独立幂等键，仅生成待确认草稿；全面勿扰客户仅限内部核查，且必须在下方逐卡单独勾选确认，禁止批量确认。'),
+        h('div', { className:'bb-brain-row' },
+          h('div', { className:'bb-batch-tabs', role:'group', 'aria-label':'批量目标来源' },
+            h('button', { type:'button', className:'bb-batch-tab', 'aria-pressed':effectiveSource === 'sales',
+              disabled:busy, onClick:() => { setSource('sales'); setSelected([]); } }, '按销售（≤5）'),
+            h('button', { type:'button', className:'bb-batch-tab', 'aria-pressed':effectiveSource === 'customers',
+              disabled:busy || !hasCustomers, onClick:() => { setSource('customers'); setSelected([]); } },
+              '按检索客户（' + customers.length + '）')),
+          h('span', { className:'bb-pill bb-num', 'data-tone':'blue' }, '已选 ' + activeSelected.length + ' / ' + DIRECTIVE_BATCH_MAX)),
+        directiveTemplateBar(tplId, busy, applyTemplate),
+        h('label', null, '任务类型', h('select', { disabled:busy, value:form.actionType,
+          onChange:e => set({ ...form, actionType:e.target.value }) },
+          h('option', { value:'internal_check' }, '仅限内部核查'),
+          h('option', { value:'customer_followup' }, '客户跟进'))),
+        directiveFields(form, set, busy),
+        h('div', { className:'bb-batch-list', role:'group', 'aria-label':'勾选批量拟稿目标' },
+          !targets.length && h('small', null, effectiveSource === 'customers'
+            ? '先在左侧向大脑检索客户后可在此勾选批量拟稿。' : '暂无可选销售'),
+          ...targets.map(target => {
+            const checked = activeSelected.includes(target.key);
+            const capDisabled = busy || (!checked && activeSelected.length >= DIRECTIVE_BATCH_MAX);
+            return h('div', { key:target.key, className:'bb-batch-target',
+              'data-selected':checked ? 'true' : undefined, 'data-dnd':target.fullDnd ? 'true' : undefined },
+              h('input', { type:'checkbox', checked, disabled:capDisabled,
+                'aria-label':'选择 ' + target.label,
+                onChange:e => toggleTarget(target.key, e.target.checked) }),
+              h('div', { className:'bb-batch-main' },
+                h('div', { className:'bb-brain-row' },
+                  h('strong', null, target.label),
+                  target.grade && h('span', { className:'bb-pill', 'data-grade':target.grade }, target.grade + ' 级'),
+                  target.fullDnd && h('span', { className:'bb-pill', 'data-tone':'red' }, '全面勿扰'),
+                  !target.fullDnd && target.contactRestricted && h('span', { className:'bb-pill', 'data-tone':'orange' }, '联系受限')),
+                target.contextKind === 'sales.customer' && !target.assigneePersonId &&
+                  h('select', { disabled:busy, 'aria-label':'为 ' + target.label + ' 选择执行人', value:'',
+                    onChange:e => setAssigneeOverrides(old => ({ ...old, [target.contextId]:e.target.value })) },
+                    h('option', { value:'' }, '请核对并选择主责销售'),
+                    ...(assignees || []).map(p => h('option', { key:p.personId, value:p.personId },
+                      (p.name || '未命名') + ' · ' + p.personId.slice(-6)))),
+                target.fullDnd && h('small', { className:'bb-directive-alert' }, '全面勿扰仅限内部核查，确认下发须逐户单勾')));
+          })),
+        dndBlocked && h('div', { role:'alert', className:'bb-directive-alert' },
+          '已选目标含全面勿扰客户，禁止「客户跟进」，请切换为「仅限内部核查」或取消勾选勿扰客户。'),
+        missingAssignee && h('div', { role:'alert', className:'bb-directive-alert' }, '请为所选客户确认负责销售后再拟稿。'),
+        h('div', { className:'bb-brain-row' },
+          h('button', { type:'submit', disabled:!valid, className:'bb-btn bb-brain-new' },
+            '受控生成 ' + activeSelected.length + ' 条草稿'),
+          batchEntries.length > 0 && directiveButton('清空进度', onClearBatch, busy)),
+        batchEntries.length > 0 && h('div', { className:'bb-batch-progress', role:'status' },
+          h('div', { className:'bb-brain-row' },
+            h('strong', null, '批量拟稿进度'),
+            h('span', { className:'bb-pill bb-num', 'data-tone':unkCount || failCount ? 'orange' : 'green' },
+              '成功 ' + okCount + ' · 阻断 ' + failCount + ' · 待核 ' + unkCount)),
+          ...batchEntries.map(entry => {
+            const [label, tone] = stateLabels[entry.state] || ['待处理', 'blue'];
+            const canRetry = !busy && (entry.state === 'unknown' || entry.state === 'failed' || entry.state === 'stopped');
+            const retryPayload = entry.state === 'unknown' ? entry.payload : {
+              ...entry.payload,
+              actionType:form.actionType,
+              title:form.title.trim() || entry.payload.title,
+              instruction:form.instruction.trim() || entry.payload.instruction,
+              dueAt:form.due ? Date.parse(form.due) : entry.payload.dueAt,
+            };
+            return h('div', { key:entry.key, className:'bb-batch-item', 'data-state':entry.state },
+              h('div', null,
+                h('div', { className:'bb-brain-row' },
+                  h('strong', null, entry.label),
+                  h('span', { className:'bb-pill', 'data-tone':tone }, label)),
+                entry.message && h('div', null, entry.message),
+                h('div', { className:'bb-batch-idem' }, '幂等键 ' + entry.idempotencyKey.slice(0, 14))),
+              canRetry && directiveButton(
+                entry.state === 'unknown' ? '原键安全重试' : '单条重试',
+                () => onRetryEntry(entry.key, retryPayload),
+                busy,
+                entry.state === 'unknown'));
+          })));
     }
 
     function DirectiveCard({ item, busy, save, onNavigate }) {
@@ -2780,12 +3042,23 @@ const bundle = {
     function useDirectives(brain, enabled, onNavigate) {
       const [items, setItems] = useState([]);
       const [filter, setFilter] = useState('全部');
-      const [compose, setCompose] = useState(false);
+      const [composeMode, setComposeMode] = useState(''); // '' | 'single' | 'batch'
       const [expanded, setExpanded] = useState(false);
       const [busy, setBusy] = useState(false);
       const [error, setError] = useState('');
+      const [batchEntries, setBatchEntries] = useState([]);
       const scope = useRef(null);
-      const retry = useRef(null);
+      const opKeys = useRef(new Map());
+      const batchRef = useRef([]);
+
+      function setBatch(next) {
+        batchRef.current = next;
+        setBatchEntries(next);
+      }
+      function updateBatchEntry(key, patch) {
+        const next = batchRef.current.map(entry => entry.key === key ? { ...entry, ...patch } : entry);
+        setBatch(next);
+      }
       function syncDrafts(drafts) {
         const active = scope.current;
         if (!active) return;
@@ -2802,6 +3075,13 @@ const bundle = {
         }
         return [...byId.values()];
       }
+      function keyForOperation(opKey, signature) {
+        const existing = opKeys.current.get(opKey);
+        if (existing?.signature === signature) return existing.idempotencyKey;
+        const idempotencyKey = crypto.randomUUID();
+        opKeys.current.set(opKey, { signature, idempotencyKey });
+        return idempotencyKey;
+      }
       async function run(path = '', method = 'GET', fields) {
         const active = scope.current;
         if (!active || active.busy) return;
@@ -2809,12 +3089,12 @@ const bundle = {
         if (!fields) active.duringRead = [];
         setBusy(true);
         setError('');
+        const opKey = method + ':' + path;
         try {
           let body;
           if (fields) {
             const signature = JSON.stringify([method,path,fields]);
-            if (retry.current?.signature !== signature) retry.current = { signature, idempotencyKey:crypto.randomUUID() };
-            body = { ...fields, idempotencyKey:retry.current.idempotencyKey };
+            body = { ...fields, idempotencyKey:keyForOperation(opKey, signature) };
           }
           const data = await brain.requestDirective(path, method, body);
           if (scope.current !== active) return;
@@ -2822,24 +3102,138 @@ const bundle = {
           else {
             const item = data.directive;
             setItems(old => [item, ...old.filter(d => d.id !== item.id)]);
-            retry.current = null;
-            if (path === '/draft') setCompose(false);
+            opKeys.current.delete(opKey);
+            if (path === '/draft') setComposeMode('');
             setFilter('全部');
           }
         } catch (err) {
           if (scope.current !== active) return;
-          if ([401,403,404].includes(err.status)) setItems([]);
+          if ([401,403,404].includes(err.status)) {
+            setItems([]);
+            opKeys.current.clear();
+            setBatch([]);
+          }
           setError(err.status && /[\u4e00-\u9fff]/.test(err.message) ? err.message : '无法确认操作结果，请刷新交办列表。');
         } finally {
           if (scope.current === active) { active.busy = false; active.duringRead = null; setBusy(false); }
         }
       }
+
+      async function executeBatchEntry(active, entry) {
+        updateBatchEntry(entry.key, { state:'running', message:'正在生成待确认草稿…', errorCode:null });
+        try {
+          const data = await brain.requestDirective('/draft', 'POST', {
+            ...entry.payload,
+            idempotencyKey:entry.idempotencyKey,
+          });
+          if (scope.current !== active) return 'aborted';
+          const item = data.directive;
+          setItems(old => [item, ...old.filter(d => d.id !== item.id)]);
+          setFilter('全部');
+          updateBatchEntry(entry.key, { state:'ok', directiveId:item.id, errorCode:null,
+            message:'草稿已生成，请在下方确认卡核对后下发。' });
+          return 'ok';
+        } catch (err) {
+          if (scope.current !== active) return 'aborted';
+          const status = err?.status;
+          const code = err?.code || err?.payload?.code || null;
+          const msg = status && /[\u4e00-\u9fff]/.test(err.message) ? err.message : '';
+          if ([401,403,404].includes(status)) {
+            setItems([]);
+            opKeys.current.clear();
+            const authMsg = msg || '登录或权限已失效，批量拟稿已中止。';
+            setError(authMsg);
+            updateBatchEntry(entry.key, { state:'stopped', errorCode:code, message:authMsg });
+            return 'auth_stop';
+          }
+          if (status === 429) {
+            const limitMsg = msg || '触发服务端拟稿限流或待确认草稿上限，已暂停剩余项。';
+            setError(limitMsg);
+            updateBatchEntry(entry.key, { state:'failed', errorCode:code, message:limitMsg });
+            return 'rate_stop';
+          }
+          if (status >= 400 && status < 500) {
+            updateBatchEntry(entry.key, { state:'failed', errorCode:code,
+              message:msg || '该客户当前业务校验未通过，不影响其余项。' });
+            return 'failed';
+          }
+          // Network or 5xx error: outcome is unknown. Lock the original idempotencyKey & payload.
+          updateBatchEntry(entry.key, { state:'unknown', errorCode:code,
+            message:'网络或服务超时结果不明，已锁定原幂等键，请点击「原键安全重试」避免重复建草稿。' });
+          return 'unknown';
+        }
+      }
+
+      async function runBatch(plan) {
+        const active = scope.current;
+        if (!active || active.busy || !Array.isArray(plan) || !plan.length || plan.length > DIRECTIVE_BATCH_MAX) return;
+        active.busy = true;
+        setBusy(true);
+        setError('');
+        const entries = plan.slice(0, DIRECTIVE_BATCH_MAX).map(item => ({
+          key:item.key,
+          label:item.label,
+          assigneeName:item.assigneeName,
+          fullDnd:item.fullDnd === true,
+          payload:item.payload,
+          signature:JSON.stringify(item.payload),
+          idempotencyKey:crypto.randomUUID(),
+          state:'pending',
+          directiveId:null,
+          errorCode:null,
+          message:'等待逐条生成草稿…',
+        }));
+        setBatch(entries);
+        try {
+          for (let i = 0; i < entries.length; i++) {
+            if (scope.current !== active) break;
+            const outcome = await executeBatchEntry(active, entries[i]);
+            if (outcome === 'aborted') break;
+            if (outcome === 'auth_stop' || outcome === 'rate_stop') {
+              const reason = outcome === 'auth_stop'
+                ? '身份或权限已变化，未执行此项。' : '已触发服务端限流或草稿上限，此项已暂停。';
+              const next = batchRef.current.map(item => item.state === 'pending'
+                ? { ...item, state:'stopped', message:reason } : item);
+              setBatch(next);
+              break;
+            }
+          }
+        } finally {
+          if (scope.current === active) { active.busy = false; setBusy(false); }
+        }
+      }
+
+      async function retryBatchEntry(entryKey, nextPayload) {
+        const active = scope.current;
+        if (!active || active.busy) return;
+        const current = batchRef.current.find(e => e.key === entryKey);
+        if (!current || !['unknown','failed','stopped'].includes(current.state)) return;
+        active.busy = true;
+        setBusy(true);
+        setError('');
+        try {
+          // Unknown outcome MUST reuse the exact original payload & idempotencyKey.
+          let target = current;
+          if (current.state !== 'unknown' && nextPayload) {
+            const nextSig = JSON.stringify(nextPayload);
+            if (nextSig !== current.signature) {
+              target = { ...current, payload:nextPayload, signature:nextSig, idempotencyKey:crypto.randomUUID() };
+              updateBatchEntry(entryKey, { payload:target.payload, signature:target.signature,
+                idempotencyKey:target.idempotencyKey });
+            }
+          }
+          await executeBatchEntry(active, target);
+        } finally {
+          if (scope.current === active) { active.busy = false; setBusy(false); }
+        }
+      }
+
       useEffect(() => {
         if (!enabled) return;
         scope.current = {};
         const detach = brain.attachDraftSync?.(syncDrafts);
         run();
-        return () => { detach?.(); scope.current = null; retry.current = null; };
+        return () => { detach?.(); scope.current = null; opKeys.current.clear(); batchRef.current = []; setBatchEntries([]); setComposeMode(''); };
       }, [enabled, brain.meta.contextId]);
       if (!enabled) return {};
       function save(item, action, fields) {
@@ -2855,6 +3249,7 @@ const bundle = {
       const overdueCount = items.filter(i => i.overdue && ['dispatched','accepted'].includes(i.status)).length;
       const directiveStats = { total:items.length, draftCount, overdueCount };
       const toggleDirectives = () => setExpanded(v => !v);
+      const batchCustomers = extractBatchCustomers(brain.chat?.turns, brain.meta.assignees);
       return {
         directivesOpen:expanded, toggleDirectives,
         directiveStats,
@@ -2873,9 +3268,18 @@ const bundle = {
               h('select', { 'aria-label':'交办状态', value:filter, onChange:e => setFilter(e.target.value) },
                 ...['全部','待确认草稿','进行中','已完成'].map(value => h('option', { key:value }, value))),
               directiveButton('刷新', () => run(), busy),
-              directiveButton(compose ? '收起表单' : '＋ 起草交办', () => setCompose(!compose), busy, true)),
+              directiveButton(composeMode === 'single' ? '收起表单' : '＋ 起草交办',
+                () => setComposeMode(m => m === 'single' ? '' : 'single'), busy, true),
+              directiveButton(composeMode === 'batch' ? '收起批量' : '批量拟稿',
+                () => setComposeMode(m => m === 'batch' ? '' : 'batch'), busy)),
             error && h('div', { role:'alert', className:'bb-directive-alert' }, error),
-            compose && h(DirectiveComposer, { assignees:brain.meta.assignees || [], busy, submit:body => run('/draft','POST',body) }),
+            composeMode === 'single' && h(DirectiveComposer, {
+              assignees:brain.meta.assignees || [], busy, submit:body => run('/draft','POST',body),
+            }),
+            composeMode === 'batch' && h(DirectiveBatchComposer, {
+              assignees:brain.meta.assignees || [], customers:batchCustomers, busy,
+              batchEntries, onRunBatch:runBatch, onRetryEntry:retryBatchEntry, onClearBatch:() => setBatch([]),
+            }),
             !visible.length && h('small', null, busy ? '正在读取…' : '暂无交办'),
             ...visible.map(card)))
       };
@@ -3456,32 +3860,47 @@ const bundle = {
           onConfirm:() => { setRemoval(null); remove(removal.row); } }));
     }
 
+    const BOSS_ERROR_HINTS = {
+      INVALID_ARGUMENT: '提交参数不合法，请核对后重试。',
+      LOGIN_REQUIRED: '登录已失效，请重新登录工作台。',
+      FORBIDDEN_SCOPE: '当前权限或登录状态已变化，请刷新页面。',
+      NOT_FOUND: '找不到此操作或功能未启用。',
+      METHOD_NOT_ALLOWED: '请求方式不受支持。',
+      BODY_TOO_LARGE: '提交内容超过大小限制。',
+      UNSUPPORTED_MEDIA_TYPE: '提交格式不受支持，请使用 JSON。',
+      UPSTREAM_UNAVAILABLE: '工作台服务暂不可用，请稍后重试。',
+      RATE_LIMITED: '操作过于频繁，请稍后再试。',
+      BOSS_BRAIN_UNAVAILABLE: '老板大脑暂时不可用，请稍后再试。',
+      BOSS_BRAIN_BUSY: '上一条提问还在处理中，请稍后再试。',
+      DIRECTIVE_NOT_FOUND: '找不到这条交办，请刷新列表。',
+      DIRECTIVE_VERSION_CONFLICT: '交办已更新，请刷新后再操作。',
+      DIRECTIVE_INVALID_STATE: '当前交办状态不允许此操作。',
+      DIRECTIVE_DND_BLOCKS_FOLLOWUP: '客户已设勿扰，只能交办内部核查。',
+      DIRECTIVE_DND_ACK_REQUIRED: '请确认仅作内部核查，不对客联系。',
+      DIRECTIVE_CHANNEL_BLOCKED: '此交办违反联系限制，请核对渠道和内容。',
+      DIRECTIVE_RECEIPT_REQUIRED: '请填写 5 至 500 字的办理回执。',
+      DIRECTIVE_ASSIGNEE_INVALID: '执行人的销售资格已变化，请重新选择。',
+      DIRECTIVE_CONTEXT_INVALID: '客户归属、跟进范围或购买事项已变化，请重新核对。',
+      DIRECTIVE_DRAFT_BACKLOG_LIMIT: '待确认交办草稿已达上限，请先确认下发或取消旧草稿。',
+      IDEMPOTENCY_CONFLICT: '该请求标识已用于其他内容，请刷新后重试。',
+      BOSS_BRAIN_RATE_LIMITED: '今日 AI 调用次数已达上限。',
+      BOSS_BRAIN_PAUSED: '老板大脑的模型调用已暂停。',
+      VOICE_INVALID_AUDIO: '录音无效，请重新录制。',
+      VOICE_TOO_LARGE: '录音过长，请缩短至 60 秒以内重试。',
+      VOICE_EMPTY: '未听清语音，请重新录制。',
+      VOICE_UNAVAILABLE: '语音输入暂不可用，请稍后再试。',
+      VOICE_ASR_UNAVAILABLE: '语音识别服务暂不可用，请稍后再试。',
+    };
+
     async function fetchBoardJson(url, signal, options = {}) {
       const timeout = AbortSignal.timeout(options.method === 'POST' ? 42000 : 20000);
       const response = await fetch(url, { ...options, signal:signal ? AbortSignal.any([signal,timeout]) : timeout,
         cache:'no-store', headers: { accept: 'application/json', ...options.headers } });
       const data = await response.json().catch(() => null);
       if (!response.ok || !data || ((url.startsWith(brainPath + '/') || url.startsWith(directiveRoot)) && response.status !== 200)) {
-        const hints = {
-          UNSUPPORTED_MEDIA_TYPE: '提交格式不受支持，请使用 JSON。',
-          UPSTREAM_UNAVAILABLE: '工作台服务暂不可用，请稍后重试。',
-          BOSS_BRAIN_UNAVAILABLE: '老板大脑暂时不可用，请稍后再试。',
-          BOSS_BRAIN_BUSY: '上一条提问还在处理中，请稍后再试。',
-          DIRECTIVE_NOT_FOUND: '找不到这条交办，请刷新列表。',
-          DIRECTIVE_VERSION_CONFLICT: '交办已更新，请刷新后再操作。',
-          DIRECTIVE_INVALID_STATE: '当前交办状态不允许此操作。',
-          DIRECTIVE_DND_BLOCKS_FOLLOWUP: '客户已设勿扰，只能交办内部核查。',
-          DIRECTIVE_DND_ACK_REQUIRED: '请确认仅作内部核查，不对客联系。',
-          DIRECTIVE_CHANNEL_BLOCKED: '此交办违反联系限制，请核对渠道和内容。',
-          DIRECTIVE_RECEIPT_REQUIRED: '请填写 5 至 500 字的办理回执。',
-          DIRECTIVE_ASSIGNEE_INVALID: '执行人的销售资格已变化，请重新选择。',
-          DIRECTIVE_CONTEXT_INVALID: '客户归属、跟进范围或购买事项已变化，请重新核对。',
-          IDEMPOTENCY_CONFLICT: '该请求标识已用于其他内容，请刷新后重试。',
-          BOSS_BRAIN_RATE_LIMITED: '今日 AI 调用次数已达上限。',
-          BOSS_BRAIN_PAUSED: '老板大脑的模型调用已暂停。',
-        };
-        const error = new Error((Object.hasOwn(hints, data?.code) && hints[data.code]) || data?.error || '老板看板暂时无法读取');
+        const error = new Error((Object.hasOwn(BOSS_ERROR_HINTS, data?.code) && BOSS_ERROR_HINTS[data.code]) || data?.error || '老板看板暂时无法读取');
         error.status = response.status;
+        error.code = data?.code || null;
         error.payload = data;
         throw error;
       }
