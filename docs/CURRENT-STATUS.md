@@ -1,13 +1,13 @@
 # 线上现状
 
 > 开发、排查或上线前先读这份。线上状态以这里记录的部署为准。每次部署或切换开关后都要更新。
-> 2026-12-29 00:38 复核。主工作台运行 `9a15d54`，独立进线运行 `92f417f`。两套程序独立发布，夜间备份使用单独的服务覆盖配置。
+> 2026-12-29 11:34 复核。主工作台运行 `b05778d`，独立进线运行 `92f417f`。两套程序独立发布，夜间备份使用单独的服务覆盖配置。
 
 ## 一、线上版本与服务
 
 | 服务 | 目录 / 单元 | 线上版本 | 说明 |
 |---|---|---|---|
-| 主工作台（电脑、手机 H5、企微侧栏、老板看板与 AI 公司大脑、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`、`dsh-office-gateway.service` | **`9a15d54`**（2026-12-29 00:37，上线 M1 4C 老板 AI 公司大脑 + 插座 B 与 M2 4D 老板→销售受控指令闭环 + 插座 C + 飞书 Card 2.0 投递；新增独立可逆 `zz-boss-brain-4bcd.conf` 放行 4B/4C/4D 给 4 位显式老板，既有 24 项生产开关逐字节未改动） | 在 `251d5e2` 基础上新增老板看板一级「AI 公司大脑」（DeepSeek 非流式 Function Calling、插座 B 8 项工具、跨会话并发租约与独立预算、服务端反幻觉与优雅降级）及上下级受控指令闭环（插座 C 跨部门总线、老板确认卡、销售电脑端 & 手机 H5「上级交办」、飞书 Card 2.0 定向卡片与版本补偿 `PATCH`、`directive=DIR-...` 直达路由），并预留未来部门标准三件套插座。 |
+| 主工作台（电脑、手机 H5、企微侧栏、老板看板与 AI 公司大脑、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`、`dsh-office-gateway.service` | **`b05778d`**（2026-12-29 11:33，上线豆包极速版双端语音输入、老板大脑重复行修复、老板看板 v2 多级可收缩目录/可收缩交办栏/纯白滑动条/语义分色卡片，及夜间合入的 S1-A 逾期提醒引擎与 S2-A/E2/E3 只读工具；现有 `core.json`、`core.env`、`Caddyfile` 与全部生产开关逐字节未改动） | 在 `9a15d54` 基础上复用线上既有 `DSH_SALES_DOUBAO_ASR_KEY` 默认启用豆包极速版语音输入（老板 AI 公司大脑 + 销售电脑/手机 H5/企微侧栏双专区），修复 React 18 同级 key 碰撞导致的回答首段重复渲染，落地老板看板 v2 前端视觉与多级目录改版；交办逾期自动飞书提醒（`DSH_BOSS_DIRECTIVES_OVERDUE_REMINDER`）保持默认关闭。 |
 | 夜间备份 | `dsh-sales-backup.timer` 和 `dsh-sales-backup.service` | 12 月 23 日起使用[只报告模式](../deploy/linux/backup/README.md) | 独立保留历史归档，观察期暂停自动到期删除。 |
 | 独立企微进线（M1） | `/opt/dsh-sales-intake` · `dsh-sales-intake.service`（`127.0.0.1:8091`） | `92f417f`（2026-12-18 切表） | 负责企微客户联系轮询、接待核验和进线事件供给。发布目标与发布权已切至新客户总表（`XTgub7EhgaV1UNsmOxbcC4qlnFe` / `tblZCYUw01caeJ7P`） |
 | Work Pulse | `plugins/dsh-work-pulse/` · `dsh-work-pulse-core.service` 等 | `da3cca2`（**2026-12-22 12:36 已停用**） | 员工工作脉搏与日报。近期不使用，已停止并取消开机自启，数据和配置保留。恢复前先看下方停用记录 |
@@ -16,7 +16,7 @@
 
 ### 集成版本与分阶段启用范围
 
-本次先部署已验收提交，再同步 GitHub。`main` 对齐主工作台实装提交 `9a15d54`，`integration/sales-rebuild` 另含发布记录更新。运行版本以主机实际程序、开关和部署记录为准。独立 M1 保持 `92f417f`，事件消费开关独立管理。
+本次先部署已验收提交，再同步 GitHub。`main` 对齐主工作台实装提交 `b05778d`，`integration/sales-rebuild` 另含发布记录更新。运行版本以主机实际程序、开关和部署记录为准。独立 M1 保持 `92f417f`，事件消费开关独立管理。
 
 | 范围 | 当前能力 | 下一步核对 |
 |---|---|---|
@@ -26,6 +26,20 @@
 | 登录与媒体 | 保留移动端同页回跳和大录音上传 | 在手机及电脑的已登录会话核对上传、重复提交、外部转写、回放和撤权 |
 
 ## 二、上线记录
+
+### 2026-12-29 11:33 · 主工作台 b05778d，上线豆包极速版双端语音输入、老板大脑重复行修复与老板看板 v2 改版
+
+- **版本与内容**：生产程序由 `9a15d54aa17e11539858a4c7201205ae3f21025e` 切至 `b05778d1a24bbaa08b28d898bbe7a827aba5d7f2`，既有 `core.json`、`core.env`、`Caddyfile` 与全部生产 drop-in 开关逐字节未改动：
+  - **老板看板 & AI 公司大脑 v2 前端改版（`b05778d`）**：升级左侧多级可收缩部门目录（私域销售部默认展开含 3 个业务子页，人事/客户经理/拍剪默认收缩，整栏可缩成 56px 图标栏）；AI 公司大脑右侧「我下发的交办」默认收起并在顶栏显示待确认/逾期角标、支持双向开合；AI 大脑工具卡与 4A 同批升级为语义分色 KPI 卡片、四态比例条与分色状态胶囊；浅色模式全局上下滚动条统一为纯白浅色轨道；问答删除改用页内确认框。
+  - **豆包极速版双端语音输入 + 老板大脑首段重复渲染修复（`988d9a9`、`2b56923`、`852b8de`）**：复用线上 `DSH_SALES_DOUBAO_ASR_KEY` 默认启用 `volc.bigasr.auc_turbo`（极速版），在老板 AI 公司大脑、销售电脑端 / 手机 H5 / 企微侧栏双专区接入麦克风按钮；录音仅内存处理并在转写后清零，识别文字填入输入框供人工编辑绝不自动发送，不写入录音库也不计电话数（可用 `DSH_VOICE_INPUT=0` 关闭）；修复 React 18 同级 key 碰撞导致的回答首段重复渲染。
+  - **默认关闭引擎与离线只读运维工具（`b731107`–`c88c256`）**：合入交办逾期飞书提醒引擎（`DSH_BOSS_DIRECTIVES_OVERDUE_REMINDER` 维持默认关闭）、老板每日经营简报只读预览脚本、AI 用量只读报表脚本、备份隔离恢复验真脚本，以及 V10 单测对齐与契约文档校准。
+- **维护窗口与备份恢复点**：北京时间 11:32:58 确认 `inFlight=0` 后停网关与 Core，执行官方 `dsh-sales-backup.service` 只报告全量快照与校验（恢复点 `/backup/dsh-sales/20261229-113259`，5 库 + 静态归档 `sales-static-1223-v1`，`deleted=0`，227.7 MB），11:33:23 完成原子切服与恢复（总停写窗口 **24.75 秒**；M1 `92f417f` 与 Caddy 未重启；前序程序保留于 `/opt/dsh-sales-workbench-prev-9a15d54-b05778d`，增量发布包留档于 `/backup/sales-release-b05778d/release-b05778d.bundle`）。
+- **预检与上线后实况验收（2026-12-29 11:34 复核）**：
+  - **云端 Linux Node 24.18.0（候选目录、`dsh-sales`）**：3 项前端构建 `--check`、`verify.mjs --checks` 与 18 套回归测试 **293/293 全绿（0 失败，0 跳过）**；
+  - **公网与运行稳态**：4 服务（`dsh-sales-core`、`dsh-office-gateway`、`dsh-sales-intake`、`caddy`）全 `active`；Core 存储 `ready`、调度运行 25 项定时任务、`inFlight=0`、豆包语音 `volc.seedasr.auc`、飞书机器人 `connected`（`failures=0`）、`model.configured=true`；切服后 Core 与网关错误日志均为 **0**；
+  - **公网 HTTPS 探活**：`office.ipcontenthub.com` 与 `sales.ipcontenthub.com` 上 `/api/boss-board/v1/brain/meta` 返回 `401`、语音写接口 `/api/boss-board/v1/brain/voice-transcribe` 与 `/sales/m-api/coach/voice-transcribe` 拦截无 Origin/未登录返回 `403`（均带 `cache-control: private, no-store` 与 `x-content-type-options: nosniff`），`/healthz` 公网 `404`；`/sales/m/` 下发新产物 `app-a43ba928.css` 与 `app-06c2bf75.js`；
+  - **上线观察项**：办公域 `office.ipcontenthub.com` 通用上传上限 11 MiB，桌面端 60 秒语音直接畅通；销售域 `sales.ipcontenthub.com`（手机 H5 / 企微侧栏）Caddy `@sales` 当前通用上限为 `1 MiB`（约 32 秒 PCM16 WAV），如手机端需支持 33–60 秒长语音，后续可单独为 `/sales/m-api/coach/voice-transcribe` 放宽至 `2.5 MiB` 并重载 Caddy。
+- **回退方式**：停 `dsh-office-gateway` 与 `dsh-sales-core`，另取当前库快照（严禁覆盖发布后业务数据），换回 `/opt/dsh-sales-workbench-prev-9a15d54-b05778d` 并重启两项服务；若仅需关闭语音输入入口，在 Core drop-in 添加 `DSH_VOICE_INPUT=0` 重载重启即可。
 
 ### 2026-12-29 00:37 · 主工作台 9a15d54，上线 AI 公司大脑 4C（老板全局问数 + 插座 B）与 4D（老板→销售受控指令闭环 + 插座 C + 飞书 Card 2.0 投递），放行 4B/4C/4D 开关
 
