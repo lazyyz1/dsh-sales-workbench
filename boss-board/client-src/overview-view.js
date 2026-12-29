@@ -39,7 +39,14 @@
         h('div', { className: 'bb-bento-2' },
           ...activeDepts.map(dept => {
             const st = statusMeta[dept.status] || statusMeta.delayed;
-            const topMetrics = (dept.metrics || []).filter(m => !m.metricId.includes('.funnel.') || m.metricId.endsWith('.sales')).slice(0, 4);
+            const topMetrics = dept.department === 'sales' && dept.customerPool
+              ? [
+                { metricId: 'pool.total', label: '累计总客资', value: dept.customerPool.total, unit: '位', definition: '日常池 ' + dept.customerPool.activePool + ' · 历史池 ' + dept.customerPool.historicalHold },
+                { metricId: 'pool.uploaded', label: '已上传材料', value: dept.customerPool.uploadedTotal, unit: '位', definition: '全量总盘已上传材料客户数' },
+                { metricId: 'pool.eff', label: '本期有效沟通', value: dept.v2Funnel?.flow?.find(f => f.key === 'effectiveComm')?.count ?? 0, unit: '位', definition: '本期有效沟通客户数' },
+                { metricId: 'pool.sa', label: 'S/A 重点池', value: dept.v2Summary?.saPipeline ?? 0, unit: '位', definition: '在跟高意向 S/A 客户' },
+              ]
+              : (dept.metrics || []).filter(m => !m.metricId.includes('.funnel.') || m.metricId.endsWith('.sales')).slice(0, 4);
             return h('section', { key: dept.department, className: 'bb-card bb-overview-dept' },
               h('div', { className: 'bb-card-head' },
                 h('div', { className: 'bb-card-title' },

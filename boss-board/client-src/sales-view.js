@@ -176,7 +176,7 @@
       const mediaLink = label => target.drilldown?.webHref
         ? h('button', { type: 'button', className: 'bb-btn-link', onClick: () => onNavigate?.(target.drilldown) }, '在工作台' + label)
         : h('span', { className: 'bb-meta-line' }, '请到客户工作台' + label);
-      const stageMap = { new: '未首联', contacting: '沟通中', proposal: '方案报价', appointed: '已约时间', sleeping: '休眠', lost: '已流失', won: '已成交' };
+      const stageMap = { new: '新客 · 待上传', contacting: '沟通中', proposal: '方案报价', appointed: '已约时间', sleeping: '休眠', lost: '已流失', won: '已成交' };
       const messages = evidence?.messages || [];
       const recordings = evidence?.recordings || [];
       const pFields = portrait?.fields || null;
@@ -344,6 +344,7 @@
       const showTeam = section === 'all' || section === 'team';
       const [alertFilter, setAlertFilter] = useState('all');
       const [focusGrade, setFocusGrade] = useState('all');
+      const [poolScope, setPoolScope] = useState('all');
       const [matrixQuery, setMatrixQuery] = useState('');
       const [onlyIssues, setOnlyIssues] = useState(false);
       const [showDiverge, setShowDiverge] = useState(true);
@@ -407,8 +408,12 @@
       const stageSnapshot = useMemo(() => (
         Array.isArray(dept.v2Funnel?.stages) && dept.v2Funnel.stages.length > 0 ? dept.v2Funnel.stages : []
       ), [dept.v2Funnel]);
-      const stageTotal = stageSnapshot.reduce((sum, s) => sum + (s.count || 0), 0);
-      const closedCounts = dept.v2Funnel?.closed;
+      const pool = dept.customerPool || null;
+      const shownStages = pool && poolScope === 'all' && Array.isArray(pool.stagesAll) && pool.stagesAll.length > 0
+        ? pool.stagesAll : stageSnapshot;
+      const shownClosed = pool && poolScope === 'all' && pool.closedAll ? pool.closedAll : dept.v2Funnel?.closed;
+      const stageTotal = shownStages.reduce((sum, s) => sum + (s.count || 0), 0);
+      const closedCounts = shownClosed;
 
       // Alerts & Radar
       const rawAlerts = dept.alerts || [];
@@ -526,14 +531,15 @@
       const sa = count(v2Summary.saPipeline ?? getMetric('v2_sa_pipeline')?.value);
       const late = count(v2Summary.saOverdue);
       const health = sa > 0 && late != null && late <= sa ? Math.round(100 * (sa - late) / sa) : null;
-      const due = count(v2Summary.todayFollowup?.dueCustomers);
-      const done = count(v2Summary.todayFollowup?.completedCustomers);
-      const progress = due > 0 && done != null && done <= due ? Math.round(100 * done / due) : null;
-      const urgent = count(v2Summary.p0Urgent ?? getMetric('v2_p0_urgent')?.value);
-      const overdue = count(v2Summary.p1Overdue ?? getMetric('v2_p1_overdue')?.value);
       const uploadDone = count(v2Summary.uploadWeekDone ?? getMetric('v2_upload_week_done')?.value);
       const uploadSug = count(v2Summary.uploadSuggested ?? getMetric('v2_upload_suggested')?.value);
       const risk = count(v2Summary.riskyAccounts ?? getMetric('v2_risky_accounts')?.value);
+      const redlineCount = count(v2Summary.redlineOpen ?? getMetric('v2_redline_open')?.value);
+      const explicitLate = count(pool?.explicitOverduePlans);
+      const poolUploadPct = pool && pool.total > 0 ? Math.round((pool.uploadedTotal / pool.total) * 100) : null;
+      const todayDue = count(v2Summary.todayFollowup?.dueCustomers);
+      const todayDone = count(v2Summary.todayFollowup?.completedCustomers);
+      const todayPct = todayDue > 0 && todayDone != null && todayDone <= todayDue ? Math.round((todayDone * 100) / todayDue) : null;
       function metricCell(title, value, unit, hint, pct, tone, activate) {
         return h(activate ? 'button' : 'div', { className: 'bb-kpi-cell', 'data-tone': tone || 'blue',
           ...(activate && { type: 'button', onClick: activate }) },
@@ -547,10 +553,10 @@
         ? [...byWecomAccount, ...bySales].some(r => r.redlineOpen !== null && r.redlineOpen !== undefined)
         : Boolean(getMetric('v2_redline_open'));
 
-      // Matrix filtering & Chart 3 (Symmetric Output vs Backlog Diverging Bars)
+      // Matrix filtering & Upload-Driven Diverging Chart (Effective Comm vs Uploaded Coverage — zero fake overdue)
       const activeMode = hasV2Matrix ? teamViewMode : 'legacy';
       const queryLower = matrixQuery.trim().toLowerCase();
-      const hasRowIssue = row => (row.p0Urgent || 0) > 0 || (row.p1Overdue || 0) > 0 || (row.redlineOpen || 0) > 0 || ['warning', 'danger'].includes(row.health) || (row.uploadSuggested || 0) > 0;
+      const hasRowIssue = row => (row.explicitOverduePlans || 0) > 0 || (row.redlineOpen || 0) > 0 || ['warning', 'danger'].includes(row.health);
       const filteredAccounts = byWecomAccount.filter(row => {
         if (queryLower && ![row.displayName, row.personName].some(v => String(v || '').toLowerCase().includes(queryLower))) return false;
         if (onlyIssues && !hasRowIssue(row)) return false;
@@ -572,57 +578,133 @@
         const raw = rows.slice(0, 8).map(row => ({
           key: activeMode === 'accounts' ? accountKey(row) || row.displayName : row.personId,
           label: activeMode === 'accounts' ? row.displayName || '未关联' : row.personName,
-          output: count(row.effectiveComm), outputTip: '所选期间有效沟通',
-          risk: count(row.p1Overdue), riskTip: '当前逾期', danger: row.p1Overdue > 0,
+          output: count(row.effectiveComm) ?? 0, outputTip: '所选期间有效沟通',
+          uploaded: count(row.uploadedCustomers ?? row.uploadWeekDone) ?? 0, uploadedTip: '已上传沟通材料客户数',
         }));
         const maxOut = Math.max(1, ...raw.map(i => i.output));
-        const maxRisk = Math.max(1, ...raw.map(i => i.risk));
+        const maxUp = Math.max(1, ...raw.map(i => i.uploaded));
         return raw.map(i => ({
           ...i,
           outPct: i.output > 0 ? Math.max(6, Math.round((i.output / maxOut) * 100)) : 0,
-          riskPct: i.risk > 0 ? Math.max(6, Math.round((i.risk / maxRisk) * 100)) : 0,
+          upPct: i.uploaded > 0 ? Math.max(6, Math.round((i.uploaded / maxUp) * 100)) : 0,
         }));
       }, [activeMode, filteredAccounts, filteredSales, filteredLegacyMembers]);
 
+      function renderPoolCountCell(row) {
+        const total = count(row.totalCustomers);
+        const active = count(row.customers) ?? 0;
+        const hist = count(row.historicalHoldCustomers) ?? 0;
+        if (total == null) return h('span', { className: 'bb-num' }, active + ' / +' + (row.newCustomers ?? 0));
+        return h('span', { className: 'bb-num', title: '总客资 ' + total + '（日常池 ' + active + ' / 历史池 ' + hist + '）' },
+          h('strong', null, total),
+          h('small', { style: { color: 'var(--bb-subtle)', marginLeft: '4px' } }, '(' + active + '/' + hist + ')'));
+      }
+      function renderUploadedCell(row) {
+        const up = count(row.uploadedCustomers);
+        const un = count(row.unuploadedCustomers);
+        if (up == null) return h('span', { className: 'bb-num' }, (row.uploadWeekDone ?? '—') + ' 本周');
+        return h('span', { className: 'bb-num', title: '累计已上传 ' + up + ' 位，待上传 ' + (un ?? 0) + ' 位（未上传不代表未联系）' },
+          h('span', { className: 'bb-pill', 'data-tone': up > 0 ? 'green' : '' }, up + ' 已传'),
+          ' / ',
+          h('span', { style: { color: 'var(--bb-muted)' } }, un ?? 0));
+      }
       function renderUploadProgress(done, suggested) {
-        return h('span', { className: 'bb-num', title: '本周已传 / 当前建议补传，时间窗口不同' },
+        return h('span', { className: 'bb-num', title: '本周已传 / 当前建议补传' },
           done ?? '—', ' / ', suggested ?? '—');
       }
 
+      const poolFunnelRows = useMemo(() => {
+        if (!pool) return [];
+        if (poolScope === 'active') {
+          const newCount = stageSnapshot.find(s => s.key === 'new')?.count ?? 0;
+          const activeProg = stageSnapshot.filter(s => ['contacting', 'proposal', 'appointed'].includes(s.key)).reduce((n, s) => n + (s.count || 0), 0);
+          return [
+            { key: 'active', label: '日常跟进池', count: pool.activePool, tone: 'blue' },
+            { key: 'upActive', label: '在池已上传', count: pool.uploadedActivePool, tone: 'teal' },
+            { key: 'newPending', label: '新客 · 待上传', count: newCount, tone: 'orange' },
+            { key: 'progActive', label: '沟通 / 方案预约', count: activeProg, tone: 'indigo' },
+          ];
+        }
+        const allProg = (pool.stagesAll || []).filter(s => ['contacting', 'proposal', 'appointed'].includes(s.key)).reduce((n, s) => n + (s.count || 0), 0);
+        const allWon = (pool.stagesAll || []).find(s => s.key === 'won')?.count ?? 0;
+        return [
+          { key: 'total', label: '全量总客资', count: pool.total, tone: 'indigo' },
+          { key: 'upAll', label: '已上传沟通材料', count: pool.uploadedTotal, tone: 'blue' },
+          { key: 'progAll', label: '推进中 / 方案预约', count: allProg, tone: 'teal' },
+          { key: 'wonAll', label: '累计已成交', count: allWon, tone: 'green' },
+        ];
+      }, [pool, poolScope, stageSnapshot]);
+      const poolFunnelMax = Math.max(1, ...poolFunnelRows.map(r => r.count || 0));
+
       return h(Fragment, null,
-        // ROW 1: Full-Bleed 4-Col Hairline KPI Strip with Embedded Micro-Visuals
+        // ROW 1: Upload-Driven Full-Bleed 4-Col Hairline KPI Strip (Zero Fake Overdue)
         showOverview && h('section', { className: 'bb-kpi-band', 'aria-label': '核心经营指标' },
-          progress != null
-            ? metricCell('今日跟进进度', done, '/ ' + due + ' 位', '剩余 ' + (due - done) + ' 位', progress)
-            : metricCell('当前逾期跟进', overdue, '位', '需立即处理 ' + (urgent ?? '—') + ' 位', null, overdue ? 'orange' : ''),
-          metricCell('S/A 重点客户', sa, '位', sa === 0 ? '暂无重点客户' : health == null ? '重点逾期数待核对' : '老师 ' + count(v2Summary.saTeachers ?? 0) + ' 位 · 逾期 ' + late + ' 位 · 未逾期 ' + health + '%',
-            health, 'green', () => selectAttention('focus')),
-          metricCell('本周传图与企微健康', uploadDone, '位已传', '建议补充 ' + (uploadSug ?? '—') + ' 位 · 风险号 ' + (risk ?? '—') + ' 个',
-            null, risk > 0 ? 'orange' : 'teal'),
-          metricCell('待决雷达', teamAlerts.length, '条', '客户 ' + teamAlerts.filter(a => a.category === 'customer').length + ' 条 · 仅统计待处理提醒',
+          pool
+            ? metricCell('全公司累计总客资', pool.total, '位',
+              '日常池 ' + pool.activePool + ' · 历史池 ' + pool.historicalHold + (pool.unclaimedOrFormer ? ' · 待认领/原归属 ' + pool.unclaimedOrFormer : ''),
+              null, 'indigo')
+            : metricCell('当前在池客资', count(dept.acquisitions?.held) ?? stageTotal, '位', '本期新加好友 ' + (count(v2Summary.newCustomers) ?? 0) + ' 位', null, 'indigo'),
+          pool
+            ? metricCell('已上传材料客资', pool.uploadedTotal, '位',
+              '日常池已传 ' + pool.uploadedActivePool + '/' + pool.activePool + ' · 本周新传 ' + (uploadDone ?? 0) + (pool.waived ? ' · 无需上传 ' + pool.waived : ''),
+              poolUploadPct, 'green')
+            : metricCell('本周已上传材料', uploadDone, '位已传', '风险企微号 ' + (risk ?? 0) + ' 个', null, risk > 0 ? 'orange' : 'teal'),
+          metricCell('S/A 高意向重点池', sa, '位',
+            sa === 0 ? '暂无重点客户 · 须客户本人原话' : (health != null ? '未逾期 ' + health + '% · ' : '') + '含老师 ' + count(v2Summary.saTeachers ?? 0) + ' 位 · 近7天无新材料 ' + (uploadSug ?? 0) + ' 位',
+            health, 'blue', () => selectAttention('focus')),
+          metricCell('真实异常与红线雷达', teamAlerts.length, '条',
+            '红线 ' + (redlineCount ?? 0) + ' · 明确计划逾期 ' + (explicitLate ?? 0) + (risk > 0 ? ' · 风险号 ' + risk : ' · 零假逾期') +
+              (todayPct != null ? ' · 今日跟进进度 ' + todayDone + '/' + todayDue + ' (' + todayPct + '%)' : ''),
             null, teamAlerts.length ? 'red' : 'green', () => selectAttention('radar'))),
 
         showOverview && !dept.boardSummaryOnly && cohortCard(dept.cohort, range, asOf),
         showOverview && h('div', { className: 'bb-grid-row bb-row-analytics' },
-          h('section', { className: 'bb-pane', 'aria-label': '本期业务量' },
-            h('div', { className: 'bb-pane-head' }, h('div', { className: 'bb-pane-title' }, h('h2', null, '本期业务量')),
-              h('span', { className: 'bb-meta-line' }, '各项独立统计，含老客户')),
-            h('div', { className: 'bb-funnel' },
-              ...flowRows.map((stage, i) => h('div', { key: stage.key, className: 'bb-funnel-row', title: stage.definition },
-                h('span', { className: 'bb-funnel-name' }, stage.label),
-                h('div', { className: 'bb-funnel-track' },
-                  h('div', { className: 'bb-funnel-bar', 'data-stage': String(i),
-                    style: { width: (100 * (count(stage.count) ?? 0) / flowMax) + '%' } })),
-                h('span', { className: 'bb-funnel-val bb-num' }, count(stage.count) ?? '—', h('small', null, stage.key === 'won' ? '单' : '位')))))),
-          // Right: Chart 2 — Attio 10px Flat Stage Segmented Bar + 5-Stage Legend
+          pool
+            ? h('section', { className: 'bb-pane', 'aria-label': '全公司客资总盘构成与上传转化' },
+              h('div', { className: 'bb-pane-head' },
+                h('div', { className: 'bb-pane-title' },
+                  h('span', { className: 'bb-dot', 'data-tone': 'indigo' }),
+                  h('h2', null, '全公司客资总盘构成与上传转化')),
+                h('div', { className: 'bb-seg', role: 'group', 'aria-label': '切换全量总盘与日常跟进池' },
+                  h('button', { type: 'button', 'aria-pressed': poolScope === 'all', onClick: () => setPoolScope('all') }, '全量总盘 (' + pool.total + ')'),
+                  h('button', { type: 'button', 'aria-pressed': poolScope === 'active', onClick: () => setPoolScope('active') }, '日常跟进池 (' + pool.activePool + ')'))),
+              pool.total > 0 && h('div', { className: 'bb-prop-bar', 'aria-label': '总客资三层比例条' },
+                pool.activePool > 0 && h('div', { className: 'bb-prop-seg', 'data-tone': 'blue', style: { flex: pool.activePool }, title: '日常跟进池 ' + pool.activePool + ' 位' }),
+                pool.historicalHold > 0 && h('div', { className: 'bb-prop-seg', 'data-tone': 'purple', style: { flex: pool.historicalHold, opacity: 0.72 }, title: '历史归档池 ' + pool.historicalHold + ' 位' }),
+                pool.unclaimedOrFormer > 0 && h('div', { className: 'bb-prop-seg', style: { flex: pool.unclaimedOrFormer, background: 'var(--bb-line-strong)' }, title: '待认领 / 原归属 ' + pool.unclaimedOrFormer + ' 位' })),
+              h('div', { className: 'bb-pool-grid' },
+                h('div', { className: 'bb-pool-stat', 'data-tone': 'blue' },
+                  h('small', null, '日常跟进池（活跃）'), h('strong', { className: 'bb-num' }, pool.activePool + ' 位')),
+                h('div', { className: 'bb-pool-stat', 'data-tone': 'indigo' },
+                  h('small', null, '历史归档池（可唤醒）'), h('strong', { className: 'bb-num' }, pool.historicalHold + ' 位')),
+                h('div', { className: 'bb-pool-stat' },
+                  h('small', null, '待认领 / 原归属'), h('strong', { className: 'bb-num' }, pool.unclaimedOrFormer + ' 位'))),
+              h('div', { className: 'bb-funnel' },
+                ...poolFunnelRows.map((row, i) => h('div', { key: row.key, className: 'bb-funnel-row' },
+                  h('span', { className: 'bb-funnel-name' }, row.label),
+                  h('div', { className: 'bb-funnel-track' },
+                    h('div', { className: 'bb-funnel-bar', 'data-stage': String(i),
+                      style: { width: (100 * (row.count || 0) / poolFunnelMax) + '%' } })),
+                  h('span', { className: 'bb-funnel-val bb-num' }, row.count ?? 0, h('small', null, '位'))))))
+            : h('section', { className: 'bb-pane', 'aria-label': '本期业务量' },
+              h('div', { className: 'bb-pane-head' }, h('div', { className: 'bb-pane-title' }, h('h2', null, '本期业务量')),
+                h('span', { className: 'bb-meta-line' }, '各项独立统计，含老客户')),
+              h('div', { className: 'bb-funnel' },
+                ...flowRows.map((stage, i) => h('div', { key: stage.key, className: 'bb-funnel-row', title: stage.definition },
+                  h('span', { className: 'bb-funnel-name' }, stage.label),
+                  h('div', { className: 'bb-funnel-track' },
+                    h('div', { className: 'bb-funnel-bar', 'data-stage': String(i),
+                      style: { width: (100 * (count(stage.count) ?? 0) / flowMax) + '%' } })),
+                  h('span', { className: 'bb-funnel-val bb-num' }, count(stage.count) ?? '—', h('small', null, stage.key === 'won' ? '单' : '位')))))),
+          // Right: Stage Distribution (Switchable 全量总盘 / 日常跟进池) + Period Business Volume
           h('section', { className: 'bb-pane', 'aria-label': '当前客户阶段分布' },
             h('div', { className: 'bb-pane-head' },
               h('div', { className: 'bb-pane-title' },
-                h('h2', null, '当前客户阶段分布')),
-              h('span', { className: 'bb-pill bb-num' }, stageSnapshot.length ? '共 ' + stageTotal + ' 位' : '暂无快照')),
+                h('h2', null, pool && poolScope === 'all' ? '全量总盘阶段分布' : '日常跟进池阶段分布')),
+              h('span', { className: 'bb-pill bb-num' }, shownStages.length ? '共 ' + stageTotal + ' 位' : '暂无快照')),
             stageTotal > 0
-              ? h('div', { className: 'bb-prop-bar', 'aria-label': '在池阶段比例条' },
-                ...stageSnapshot.filter(s => (s.count || 0) > 0).map(s => {
+              ? h('div', { className: 'bb-prop-bar', 'aria-label': '阶段比例条' },
+                ...shownStages.filter(s => (s.count || 0) > 0).map(s => {
                   const pct = Math.round((s.count / stageTotal) * 100);
                   return h('div', {
                     key: s.key,
@@ -632,9 +714,9 @@
                     title: s.label + ' ' + s.count + ' 位（' + pct + '%）',
                   });
                 }))
-              : h('div', { className: 'bb-meta-line', style: { padding: '6px 0' } }, '当前暂无在池客户阶段快照'),
-            stageSnapshot.length > 0 && h('div', { className: 'bb-stage-legend' },
-              ...stageSnapshot.map(s => {
+              : h('div', { className: 'bb-meta-line', style: { padding: '6px 0' } }, '当前暂无客户阶段快照'),
+            shownStages.length > 0 && h('div', { className: 'bb-stage-legend' },
+              ...shownStages.map(s => {
                 const pct = stageTotal > 0 ? Math.round(((s.count || 0) / stageTotal) * 100) : 0;
                 const dotTone = stageToneMap[s.key] === 'amber' ? 'orange' : stageToneMap[s.key];
                 return h('div', { key: s.key, className: 'bb-stage-cell' },
@@ -645,16 +727,23 @@
                     s.count ?? 0,
                     stageTotal > 0 && h('small', null, pct + '%')));
               })),
+            pool && h('div', { className: 'bb-funnel', style: { paddingTop: '10px', borderTop: '1px solid var(--bb-line-soft)' } },
+              ...flowRows.map((stage, i) => h('div', { key: stage.key, className: 'bb-funnel-row', title: stage.definition },
+                h('span', { className: 'bb-funnel-name' }, '本期' + stage.label),
+                h('div', { className: 'bb-funnel-track' },
+                  h('div', { className: 'bb-funnel-bar', 'data-stage': String(i),
+                    style: { width: (100 * (count(stage.count) ?? 0) / flowMax) + '%' } })),
+                h('span', { className: 'bb-funnel-val bb-num' }, count(stage.count) ?? '—', h('small', null, stage.key === 'won' ? '单' : '位'))))),
             closedCounts && h('div', { className: 'bb-closed-strip bb-num' },
-              h('span', null, '休眠与流失'),
+              h('span', null, '休眠与流失（未上传不代表未联系）'),
               h('span', null, '休眠 ' + (closedCounts.sleeping ?? 0) + ' 位 · 流失 ' + (closedCounts.lost ?? 0) + ' 位')))),
 
-        // ROW 3: 62% Team Execution Matrix + Diverging Chart | 38% Tabbed Attention Rail
+        // ROW 3: 62% Upload-Driven Team Execution Matrix | 38% Tabbed Attention Rail
         showTeam && h('div', { className: 'bb-grid-row bb-row-exec', 'data-section':section },
           h('section', { className: 'bb-pane', 'aria-label': '团队执行矩阵' },
             h('div', { className: 'bb-pane-head' },
               h('div', { className: 'bb-pane-title' },
-                h('h2', null, '团队执行矩阵'),
+                h('h2', null, '团队客资盘子与上传产出矩阵'),
                 hasV2Matrix && h('div', { className: 'bb-seg', role: 'group', 'aria-label': '切换企微号或销售矩阵' },
                   h('button', { type: 'button', 'aria-pressed': activeMode === 'accounts', onClick: () => selectMode('accounts') }, '按企微号 (' + byWecomAccount.length + ')'),
                   h('button', { type: 'button', 'aria-pressed': activeMode === 'sales', onClick: () => selectMode('sales') }, '按销售 (' + bySales.length + ')')),
@@ -666,7 +755,7 @@
                   className: 'bb-chip',
                   'aria-pressed': showDiverge,
                   onClick: () => setShowDiverge(v => !v),
-                }, '执行图'),
+                }, '产出对比图'),
                 h('label', { className: 'bb-search' },
                   h(Icon, { name: 'search', size: 12 }),
                   h('input', {
@@ -683,33 +772,30 @@
                   onClick: () => setOnlyIssues(v => !v),
                 }, '仅看异常'))),
 
-            // Chart 3: Symmetric "Output vs Backlog" Diverging Bar Chart
-            showDiverge && divergeRows.length > 0 && h('div', { className: 'bb-diverge', 'aria-label': '期间有效沟通与当前逾期' },
+            // Chart 3: Upload-Driven Symmetric Comparison (Effective Comm vs Uploaded Coverage — zero fake overdue)
+            showDiverge && divergeRows.length > 0 && h('div', { className: 'bb-diverge', 'aria-label': '本期有效沟通与已上传覆盖' },
               h('div', { className: 'bb-diverge-head' },
                 h('span', null, activeMode === 'accounts' ? '接待企微号' : '销售成员'),
                 h('span', { style: { textAlign: 'right', paddingRight: '4px' } }, '本期有效沟通'),
                 h('span', null),
-                h('span', { style: { paddingLeft: '4px' } }, '当前逾期')),
+                h('span', { style: { paddingLeft: '4px' } }, '已上传材料客户')),
               ...divergeRows.map(item => h('div', { key: item.key, className: 'bb-diverge-row' },
                 h('span', { className: 'bb-diverge-name', title: item.label }, item.label),
                 h('div', { className: 'bb-diverge-left', title: item.outputTip },
-                  h('span', { className: 'bb-dbar-num bb-num' }, item.output ?? '—'),
+                  h('span', { className: 'bb-dbar-num bb-num' }, item.output),
                   item.outPct > 0 && h('span', { className: 'bb-dbar-out', style: { width: Math.round(item.outPct * 0.78) + '%' } })),
                 h('span', { className: 'bb-diverge-axis', 'aria-hidden': true }),
-                h('div', { className: 'bb-diverge-right', title: item.riskTip },
-                  item.riskPct > 0 && h('span', { className: 'bb-dbar-risk', 'data-danger': item.danger ? 'true' : undefined, style: { width: Math.round(item.riskPct * 0.78) + '%' } }),
-                  h('span', {
-                    className: 'bb-dbar-num bb-num',
-                    style: { color: item.danger ? 'var(--bb-red)' : item.risk > 0 ? 'var(--bb-orange)' : undefined },
-                  }, item.risk ?? '—'))))),
+                h('div', { className: 'bb-diverge-right', title: item.uploadedTip },
+                  item.upPct > 0 && h('span', { className: 'bb-dbar-up', style: { width: Math.round(item.upPct * 0.78) + '%' } }),
+                  h('span', { className: 'bb-dbar-num bb-num', style: { color: item.uploaded > 0 ? 'var(--bb-teal)' : undefined } }, item.uploaded))))),
 
             dept.acquisitions && h('section',{className:'bb-acq','aria-label':'获客口径'},
-              ...[['实际加微','actual','次'],['日报新增','daily','位'],['首次新客','first','位'],['当前持有','held','位']].map(([title,key,unit])=>
+              ...[['实际加微','actual','次'],['日报新增','daily','位'],['首次新客','first','位'],['日常在池','held','位']].map(([title,key,unit])=>
                 h('div',{key},h('small',null,title),h('strong',null,dept.acquisitions[key]),h('small',null,unit))),
               h('p',null,'新增待认领 ',dept.acquisitions.unclaimed,' 位 · 存量待认领 ',dept.acquisitions.unclaimedHeld,
                 ' 位 · 归属冲突 ',dept.acquisitions.conflictHeld || 0,
                 ' 位 · 原号待接管 ',dept.acquisitions.takeoverHeld || 0,' 位 · 原销售新增 ',dept.acquisitions.former || 0,' 位 · 归属待核 ',dept.acquisitions.pending,' 条 · 首获历史待核 ',dept.acquisitions.unknownFirst,' 位')),
-            // Matrix Table
+            // Upload-Driven Matrix Table (zero fake overdue columns, crisp spacing so nothing clips)
             activeMode === 'accounts'
               ? (filteredAccounts.length > 0
                 ? h('div', { className: 'bb-table-wrap' },
@@ -717,10 +803,10 @@
                     h('thead', null, h('tr', null,
                       h('th', null, '接待企微号'),
                       h('th', null, '负责人'),
-                      h('th', null, '在池 / 新 / 删'),
-                      h('th', null, '首联 / 有效'),
-                      h('th', null, '急跟 / 逾期 / S·A'),
-                      h('th', null, '已传 / 建议'),
+                      h('th', null, '总客资 (日常/历史)'),
+                      h('th', null, '已上传 / 待上传'),
+                      h('th', null, '本期有效 / 新客'),
+                      h('th', null, 'S·A'),
                       canViewRedline && h('th', null, '红线'))),
                     h('tbody', null, ...filteredAccounts.map(row => {
                       const hm = healthMeta(row.health);
@@ -741,15 +827,10 @@
                             h('span', { className: 'bb-meta-line' }, hm.label))),
                         h('td', null,
                           row.personName ? h('span', null, row.personName) : h('span', { className: 'bb-meta-line' }, '待认领')),
-                        h('td', { className: 'bb-num' }, (row.customers ?? 0) + ' / +' + (row.newCustomers ?? 0) + (row.deletedByCustomer ? ' / -' + row.deletedByCustomer : '')),
-                        h('td', null, renderCommCell(row.firstContacted, row.effectiveComm)),
-                        h('td', { className: 'bb-num' },
-                          h('span', { style: { color: row.p0Urgent > 0 ? 'var(--bb-red)' : undefined, fontWeight: row.p0Urgent > 0 ? 600 : 400 } }, row.p0Urgent ?? 0),
-                          ' / ',
-                          h('span', { style: { color: row.p1Overdue > 0 ? 'var(--bb-orange)' : undefined } }, row.p1Overdue ?? 0),
-                          ' / ',
-                          row.saPipeline ?? 0),
-                        h('td', null, renderUploadProgress(row.uploadWeekDone, row.uploadSuggested)),
+                        h('td', null, renderPoolCountCell(row)),
+                        h('td', null, renderUploadedCell(row)),
+                        h('td', { className: 'bb-num' }, (row.effectiveComm ?? 0) + ' / +' + (row.newCustomers ?? 0)),
+                        h('td', { className: 'bb-num' }, row.saPipeline ?? 0),
                         canViewRedline && h('td', { className: 'bb-num' },
                           row.redlineOpen == null ? '—'
                             : row.redlineOpen > 0 ? h('span', { className: 'bb-pill', 'data-tone': 'red' }, row.redlineOpen) : '0'));
@@ -761,10 +842,10 @@
                     h('table', { className: 'bb-table' },
                       h('thead', null, h('tr', null,
                         h('th', null, '销售成员'),
-                        h('th', null, '在池 / 新 / 删'),
-                        h('th', null, '首联 / 有效'),
-                        h('th', null, '急跟 / 逾期 / S·A'),
-                        h('th', null, '已传 / 建议'),
+                        h('th', null, '总客资 (日常/历史)'),
+                        h('th', null, '已上传 / 待上传'),
+                        h('th', null, '本期有效 / 新客'),
+                        h('th', null, 'S·A'),
                         canViewRedline && h('th', null, '红线'),
                         h('th', null, '日报'))),
                       h('tbody', null, ...filteredSales.map(row => {
@@ -785,15 +866,10 @@
                                 row.health && h('span', { className: 'bb-dot', 'data-tone': hm.tone, title: '企微健康：' + hm.label })),
                               (row.accounts || []).length > 0 && h('span', { className: 'bb-meta-line' },
                                 row.accounts.map(a => a.displayName).join(' · ')))),
-                          h('td', { className: 'bb-num' }, (row.customers ?? 0) + ' / +' + (row.newCustomers ?? 0) + (row.deletedByCustomer ? ' / -' + row.deletedByCustomer : '')),
-                          h('td', null, renderCommCell(row.firstContacted, row.effectiveComm)),
-                          h('td', { className: 'bb-num' },
-                            h('span', { style: { color: row.p0Urgent > 0 ? 'var(--bb-red)' : undefined, fontWeight: row.p0Urgent > 0 ? 600 : 400 } }, row.p0Urgent ?? 0),
-                            ' / ',
-                            h('span', { style: { color: row.p1Overdue > 0 ? 'var(--bb-orange)' : undefined } }, row.p1Overdue ?? 0),
-                            ' / ',
-                            row.saPipeline ?? 0),
-                          h('td', null, renderUploadProgress(row.uploadWeekDone, row.uploadSuggested)),
+                          h('td', null, renderPoolCountCell(row)),
+                          h('td', null, renderUploadedCell(row)),
+                          h('td', { className: 'bb-num' }, (row.effectiveComm ?? 0) + ' / +' + (row.newCustomers ?? 0)),
+                          h('td', { className: 'bb-num' }, row.saPipeline ?? 0),
                           canViewRedline && h('td', { className: 'bb-num' },
                             row.redlineOpen == null ? '—'
                               : row.redlineOpen > 0 ? h('span', { className: 'bb-pill', 'data-tone': 'red' }, row.redlineOpen) : '0'),

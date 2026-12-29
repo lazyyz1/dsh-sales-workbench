@@ -3,94 +3,106 @@
       /* Generated from scripts/office-theme.css */
       /* Shared defaults. The sales client scopes these to .sales-native inside its host. */
       .sales-native {
-        --ui-canvas: #f3f3ef;
+        --ui-canvas: #f8f9fb;
         --ui-bg: #ffffff;
-        --ui-surface: #f8f8f6;
-        --ui-recessed: #f1f1ec;
-        --ui-hover: rgba(20, 22, 26, .048);
-        --ui-rail-bg: rgba(255, 255, 255, .86);
+        --ui-surface: #f8f9fb;
+        --ui-recessed: #f4f5f8;
+        --ui-hover: #f3f5f8;
+        --ui-rail-bg: #ffffff;
         --ui-nav-bg: transparent;
-        --ui-glass: rgba(255, 255, 255, .86);
-        --ui-glass-strong: rgba(255, 255, 255, .95);
-        --ui-ink: #14161a;
-        --ui-heading: #14161a;
-        --ui-muted: #6c727f;
-        --ui-subtle: #9aa0ad;
-        --ui-line: rgba(20, 22, 26, .072);
-        --ui-line-strong: rgba(20, 22, 26, .13);
-        --ui-accent: #e04f26;
-        --ui-accent-deep: #c53e18;
-        --ui-accent-soft: color-mix(in srgb, var(--ui-accent) 8.5%, transparent);
-        --ui-accent-stroke: color-mix(in srgb, var(--ui-accent) 22%, transparent);
-        --ui-accent-glow: color-mix(in srgb, var(--ui-accent) 26%, transparent);
+        --ui-glass: rgba(255, 255, 255, .92);
+        --ui-glass-strong: rgba(255, 255, 255, .98);
+        --ui-ink: #111318;
+        --ui-heading: #1c1f26;
+        --ui-muted: #5c6370;
+        --ui-subtle: #8b93a2;
+        --ui-line: #eaecef;
+        --ui-line-strong: #d9dde5;
+        --ui-accent: #266df0;
+        --ui-accent-deep: #1d58cc;
+        --ui-accent-soft: color-mix(in srgb, var(--ui-accent) 8%, transparent);
+        --ui-accent-stroke: color-mix(in srgb, var(--ui-accent) 24%, transparent);
+        --ui-accent-glow: color-mix(in srgb, var(--ui-accent) 22%, transparent);
         --ui-on-accent: #ffffff;
         --ui-focus: var(--ui-accent);
         --ui-action-bg: var(--ui-accent);
         --ui-action-fg: var(--ui-on-accent);
-        --ui-ai-accent: #5e54e8;
-        --ui-ai-soft: rgba(94, 84, 232, .085);
-        --ui-ai-stroke: rgba(94, 84, 232, .22);
-        --ui-boss-accent: #1f4b99;
-        --ui-boss-soft: rgba(31, 75, 153, .085);
-        --ui-boss-stroke: rgba(31, 75, 153, .22);
-        --ui-success: #15803d;
-        --ui-success-soft: rgba(21, 128, 61, .09);
-        --ui-danger: #d93025;
-        --ui-danger-soft: rgba(217, 48, 37, .09);
-        --ui-warning: #b45309;
-        --ui-warning-text: #a14b08;
+        --ui-ai-accent: #4f46e5;
+        --ui-ai-soft: rgba(79, 70, 229, .08);
+        --ui-ai-stroke: rgba(79, 70, 229, .24);
+        --ui-boss-accent: #266df0;
+        --ui-boss-soft: rgba(38, 109, 240, .08);
+        --ui-boss-stroke: rgba(38, 109, 240, .24);
+        --ui-teal: #0d9488;
+        --ui-teal-soft: rgba(13, 148, 136, .08);
+        --ui-teal-stroke: rgba(13, 148, 136, .24);
+        --ui-success: #18a058;
+        --ui-success-soft: rgba(24, 160, 88, .08);
+        --ui-danger: #e5484d;
+        --ui-danger-soft: rgba(229, 72, 77, .08);
+        --ui-warning: #d97706;
+        --ui-warning-text: #b45309;
         --ui-success-text: #15803d;
-        --ui-danger-text: #c92a22;
-        --ui-scrim: rgba(20, 22, 26, .16);
-        --ui-backdrop: rgba(20, 22, 26, .24);
-        --ui-shadow: 0 1px 1px rgba(20, 22, 26, .025), 0 8px 24px -12px rgba(20, 22, 26, .09);
-        --ui-shadow-pill: 0 2px 6px rgba(20, 22, 26, .06), 0 12px 30px -8px rgba(20, 22, 26, .15), inset 0 1px 0 rgba(255, 255, 255, .92);
-        --ui-shadow-popover: 0 4px 12px rgba(20, 22, 26, .06), 0 28px 60px -16px rgba(20, 22, 26, .2), inset 0 1px 0 rgba(255, 255, 255, .95);
-        --ui-login-shadow: 0 4px 14px rgba(20, 22, 26, .05), 0 24px 56px -18px rgba(20, 22, 26, .16);
+        --ui-danger-text: #d93025;
+        --ui-scroll-track: #ffffff;
+        --ui-scroll-thumb: #e2e8f0;
+        --ui-scroll-thumb-hover: #cbd5e1;
+        --ui-scrim: rgba(17, 19, 24, .18);
+        --ui-backdrop: rgba(17, 19, 24, .26);
+        --ui-shadow: 0 1px 2px rgba(17, 19, 24, .035), 0 6px 20px -12px rgba(17, 19, 24, .08);
+        --ui-shadow-pill: 0 2px 6px rgba(17, 19, 24, .05), 0 10px 26px -10px rgba(17, 19, 24, .12);
+        --ui-shadow-popover: 0 4px 12px rgba(17, 19, 24, .06), 0 24px 52px -16px rgba(17, 19, 24, .16);
+        --ui-login-shadow: 0 4px 14px rgba(17, 19, 24, .05), 0 20px 48px -18px rgba(17, 19, 24, .14);
         --ui-qr-bg: #ffffff;
-        --ui-r-island: 16px;
+        --ui-r-island: 12px;
         --ui-spring: cubic-bezier(.32, 1.18, .45, 1);
         --ui-smooth: cubic-bezier(.22, 1, .36, 1);
       }
       .sales-native[data-theme="dark"] {
-        --ui-canvas: #0b0c0f;
-        --ui-bg: #13151b;
-        --ui-surface: #191c24;
-        --ui-recessed: #1e222c;
-        --ui-hover: rgba(255, 255, 255, .065);
-        --ui-rail-bg: rgba(19, 21, 27, .9);
+        --ui-canvas: #0b0c0e;
+        --ui-bg: #0b0c0e;
+        --ui-surface: #111317;
+        --ui-recessed: #16181d;
+        --ui-hover: #1e2128;
+        --ui-rail-bg: #111317;
         --ui-nav-bg: transparent;
-        --ui-glass: rgba(19, 21, 27, .88);
-        --ui-glass-strong: rgba(25, 28, 36, .95);
-        --ui-ink: #f1f3f7;
-        --ui-heading: #f6f7fa;
+        --ui-glass: rgba(17, 19, 23, .92);
+        --ui-glass-strong: rgba(22, 24, 29, .96);
+        --ui-ink: #f3f4f6;
+        --ui-heading: #e4e6eb;
         --ui-muted: #98a0ad;
         --ui-subtle: #6d7482;
-        --ui-line: rgba(255, 255, 255, .08);
-        --ui-line-strong: rgba(255, 255, 255, .14);
-        --ui-accent: #f26d43;
-        --ui-accent-deep: #d9552c;
-        --ui-accent-soft: color-mix(in srgb, var(--ui-accent) 14%, transparent);
-        --ui-accent-stroke: color-mix(in srgb, var(--ui-accent) 30%, transparent);
-        --ui-accent-glow: color-mix(in srgb, var(--ui-accent) 32%, transparent);
+        --ui-line: #1e2128;
+        --ui-line-strong: #2b303a;
+        --ui-accent: #5c9dff;
+        --ui-accent-deep: #3b82f6;
+        --ui-accent-soft: color-mix(in srgb, var(--ui-accent) 13%, transparent);
+        --ui-accent-stroke: color-mix(in srgb, var(--ui-accent) 28%, transparent);
+        --ui-accent-glow: color-mix(in srgb, var(--ui-accent) 30%, transparent);
         --ui-on-accent: #ffffff;
-        --ui-focus: #ff8a65;
+        --ui-focus: #82b1ff;
         --ui-action-bg: var(--ui-accent);
         --ui-action-fg: #ffffff;
-        --ui-ai-accent: #8c84ff;
-        --ui-ai-soft: rgba(140, 132, 255, .14);
-        --ui-ai-stroke: rgba(140, 132, 255, .3);
-        --ui-boss-accent: #6c9eff;
-        --ui-boss-soft: rgba(108, 158, 255, .14);
-        --ui-boss-stroke: rgba(108, 158, 255, .3);
-        --ui-success: #34d399;
-        --ui-success-soft: rgba(52, 211, 153, .13);
+        --ui-ai-accent: #a5b4fc;
+        --ui-ai-soft: rgba(165, 180, 252, .12);
+        --ui-ai-stroke: rgba(165, 180, 252, .28);
+        --ui-boss-accent: #5c9dff;
+        --ui-boss-soft: rgba(92, 157, 255, .12);
+        --ui-boss-stroke: rgba(92, 157, 255, .28);
+        --ui-teal: #5eead4;
+        --ui-teal-soft: rgba(94, 234, 212, .12);
+        --ui-teal-stroke: rgba(94, 234, 212, .28);
+        --ui-success: #30c472;
+        --ui-success-soft: rgba(48, 196, 114, .12);
         --ui-danger: #f87171;
         --ui-danger-soft: rgba(248, 113, 113, .13);
-        --ui-warning: #fbbf24;
+        --ui-warning: #f59e0b;
         --ui-warning-text: #fcd34d;
         --ui-success-text: #6ee7b7;
         --ui-danger-text: #fca5a5;
+        --ui-scroll-track: #111317;
+        --ui-scroll-thumb: #394150;
+        --ui-scroll-thumb-hover: #536074;
         --ui-backdrop: rgba(0, 0, 0, .56);
         --ui-shadow: 0 0 0 1px rgba(255, 255, 255, .06), 0 12px 32px rgba(0, 0, 0, .38);
         --ui-shadow-pill: 0 2px 8px rgba(0, 0, 0, .35), 0 14px 32px rgba(0, 0, 0, .48), inset 0 1px 0 rgba(255, 255, 255, .08);
@@ -99,14 +111,14 @@
       /* Preserve selected states in older embedded browsers. */
       @supports not (color: color-mix(in srgb, red, transparent)) {
         .sales-native {
-          --ui-accent-soft: rgba(224, 79, 38, .085);
-          --ui-accent-stroke: rgba(224, 79, 38, .22);
-          --ui-accent-glow: rgba(224, 79, 38, .26);
+          --ui-accent-soft: rgba(38, 109, 240, .08);
+          --ui-accent-stroke: rgba(38, 109, 240, .24);
+          --ui-accent-glow: rgba(38, 109, 240, .22);
         }
         .sales-native[data-theme="dark"] {
-          --ui-accent-soft: rgba(242, 109, 67, .14);
-          --ui-accent-stroke: rgba(242, 109, 67, .3);
-          --ui-accent-glow: rgba(242, 109, 67, .32);
+          --ui-accent-soft: rgba(92, 157, 255, .13);
+          --ui-accent-stroke: rgba(92, 157, 255, .28);
+          --ui-accent-glow: rgba(92, 157, 255, .3);
         }
       }
       /* End office theme */
@@ -305,6 +317,23 @@
       }
 
       .sales-native *, .sales-native *::before, .sales-native *::after { box-sizing: border-box; }
+      .sales-native, .sales-native * {
+        scrollbar-width: thin;
+        scrollbar-color: var(--ui-scroll-thumb, #e2e8f0) var(--ui-scroll-track, #ffffff);
+      }
+      .sales-native::-webkit-scrollbar, .sales-native *::-webkit-scrollbar { width: 8px; height: 8px; }
+      .sales-native::-webkit-scrollbar-track, .sales-native *::-webkit-scrollbar-track { background: var(--ui-scroll-track, #ffffff); }
+      .sales-native::-webkit-scrollbar-thumb, .sales-native *::-webkit-scrollbar-thumb {
+        background: var(--ui-scroll-thumb, #e2e8f0);
+        border: 2px solid var(--ui-scroll-track, #ffffff);
+        border-radius: 999px;
+      }
+      .sales-native::-webkit-scrollbar-thumb:hover, .sales-native *::-webkit-scrollbar-thumb:hover {
+        background: var(--ui-scroll-thumb-hover, #cbd5e1);
+      }
+      @supports selector(::-webkit-scrollbar) {
+        .sales-native, .sales-native * { scrollbar-width: auto; scrollbar-color: auto; }
+      }
       .sales-glyph { flex: none; display: inline-block; }
 
       /* Full-bleed architectural canvas — blends natively beside Harness left sidebar */
@@ -313,11 +342,7 @@
         min-height: 100%;
         display: flex;
         flex-direction: column;
-      ${v10Ui ? `
-        background: var(--ui-canvas);
-      ` : `
         background: var(--bg);
-      `}
       }
 
       /* Single-Row 48px Attio Sticky Command Topbar (Exact Boss Board Twin) */
@@ -877,22 +902,60 @@
         border-top: 1px solid var(--line); border-bottom: 0; background: var(--surface); font-weight: 600;
       }
 
-      /* Visual Reports Funnel Strip & Inline Cell Comparison Bars */
+      /* Visual Reports Funnel Strip (Boss Board 3px Top Semantic Accent Twin) & Inline Cell Bars */
       .sales-report-funnel {
         padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--radius);
-        background: var(--bg); display: grid; gap: 10px;
+        background: var(--bg); display: grid; gap: 12px;
       }
       .sales-funnel-steps {
-        display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px;
+        display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+        border: 1px solid var(--line); border-radius: 9px; overflow: hidden; background: var(--bg);
       }
       .sales-funnel-step {
-        padding: 10px 12px; border-radius: 8px; background: var(--surface); border: 1px solid var(--line);
+        padding: 13px 16px; background: var(--bg);
+        border-left: 1px solid var(--line);
+        box-shadow: inset 0 3px var(--step-accent, var(--blue));
         display: grid; gap: 5px;
       }
-      .sales-funnel-step-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11.5px; color: var(--muted); }
-      .sales-funnel-step strong { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; color: var(--ink); }
-      .ds-metric-label { display:inline-flex; align-items:center; color:var(--muted); font-size:13px; gap:6px; }
-      .ds-metric-label svg { width:15px; height:15px; color:var(--blue); }
+      .sales-funnel-step:first-child { border-left: 0; }
+      .sales-funnel-step[data-tone="blue"] { --step-accent: var(--blue); }
+      .sales-funnel-step[data-tone="green"] { --step-accent: var(--green); }
+      .sales-funnel-step[data-tone="teal"] { --step-accent: var(--ui-teal, #0d9488); }
+      .sales-funnel-step[data-tone="indigo"] { --step-accent: var(--ui-ai-accent, #4f46e5); }
+      .sales-funnel-step[data-tone="orange"] { --step-accent: var(--orange); }
+      .sales-funnel-step[data-tone="red"] { --step-accent: var(--red); }
+      .sales-funnel-step-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; color: var(--muted); }
+      .sales-funnel-step strong { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; color: var(--step-accent, var(--ink)); }
+      .ds-metric-label { display:inline-flex; align-items:center; color:var(--muted); font-size:12.5px; gap:6px; font-weight: 500; }
+      .ds-metric-label svg { width:14px; height:14px; color:var(--step-accent, var(--blue)); }
+      .sales-redline-kpi-band {
+        display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+        border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden;
+        background: var(--bg); margin-bottom: 12px;
+      }
+      .sales-redline-kpi-band .sales-funnel-step { padding: 13px 16px; }
+      .sales-team-cohort-grid {
+        display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;
+      }
+      .sales-team-cohort-card {
+        padding: 12px 14px; border: 1px solid var(--line); border-radius: 9px;
+        background: var(--surface); display: grid; gap: 6px;
+      }
+      .sales-team-cohort-nums {
+        display: flex; flex-wrap: wrap; gap: 10px 16px; font-size: 12px; color: var(--muted);
+      }
+      .sales-team-cohort-nums b { font-size: 15px; color: var(--heading); margin-right: 3px; font-variant-numeric: tabular-nums; }
+      @media (max-width: 1020px) {
+        .sales-funnel-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .sales-funnel-step:nth-child(3) { border-left: 0; border-top: 1px solid var(--line); }
+        .sales-funnel-step:nth-child(4) { border-top: 1px solid var(--line); }
+        .sales-team-cohort-grid { grid-template-columns: 1fr; }
+      }
+      @media (max-width: 680px) {
+        .sales-funnel-steps, .sales-redline-kpi-band { grid-template-columns: 1fr; }
+        .sales-funnel-step, .sales-redline-kpi-band .sales-funnel-step { border-left: 0; border-top: 1px solid var(--line); }
+        .sales-funnel-step:first-child, .sales-redline-kpi-band .sales-funnel-step:first-child { border-top: 0; }
+      }
       .ds-setup-hint { display:grid; justify-items:start; gap:8px; padding:18px; background:var(--surface); border-radius:10px; border:1px solid var(--line); }
       .ds-setup-hint strong { font-size:14px; }
       .sales-cell-bar { display: grid; gap: 4px; min-width: 72px; }

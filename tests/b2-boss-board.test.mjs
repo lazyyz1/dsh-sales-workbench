@@ -123,7 +123,7 @@ test('V2 snapshot, four date-scoped flows, communication and deal boundaries', a
   const f = setup(t);
   const board = await f.board();
   assert.deepEqual(values(board.v2Funnel.stages),{ new: 1,contacting: 2,proposal: 1,appointed: 1,won: 1 });
-  assert.deepEqual(board.v2Funnel.stages.map(s => s.label),['未首联','沟通中','方案报价','已约时间','已成交']);
+  assert.deepEqual(board.v2Funnel.stages.map(s => s.label),['新客 · 待上传','沟通中','方案报价','已约时间','已成交']);
   assert.deepEqual(board.v2Funnel.closed,{ sleeping: 1,lost: 1 });
   assert.deepEqual(values(board.v2Funnel.flow),{ added: 3,firstContacted: 7,effectiveComm: 3,won: 2 });
   assert.ok(board.v2Funnel.flow.every(s => s.definition));

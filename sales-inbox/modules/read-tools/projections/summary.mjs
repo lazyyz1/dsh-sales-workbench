@@ -57,7 +57,7 @@ export function project({ period, board, tables, salesByPerson }, context, args)
       range: args.range, from: period.from, to: period.to, datesCount: period.businessWindows.length,
       businessWindows: period.businessWindows.map(({ date, start, end }) => ({ date, start, end })),
     },
-    flow: null, currentStock: null, rollingWindows: null, acquisitions: null, breakdown: [],
+    flow: null, currentStock: null, customerPool: null, rollingWindows: null, acquisitions: null, breakdown: [],
   };
   const caveats = context.scopeLevel === 'TEAM'
     ? ['同一客户同一业务日可能跨组沟通，各组有效沟通数不可直接相加作为全公司总数。'] : [];
@@ -89,6 +89,17 @@ export function project({ period, board, tables, salesByPerson }, context, args)
     },
     closed: { sleeping, lost }, saPipeline: count(summary.saPipeline), saOverdue: count(summary.saOverdue),
   };
+  if (board.customerPool && typeof board.customerPool === 'object') {
+    const p = board.customerPool;
+    data.customerPool = {
+      total: count(p.total), activePool: count(p.activePool), historicalHold: count(p.historicalHold),
+      unclaimedOrFormer: count(p.unclaimedOrFormer), uploadedTotal: count(p.uploadedTotal),
+      unuploadedTotal: count(p.unuploadedTotal), uploadedActivePool: count(p.uploadedActivePool),
+      unuploadedActivePool: count(p.unuploadedActivePool), waived: count(p.waived),
+      explicitOverduePlans: count(p.explicitOverduePlans),
+      uploadRate: Number.isFinite(p.uploadRate) ? p.uploadRate : null,
+    };
+  }
   data.rollingWindows = {
     uploadWeekDone: screenshots ? count(summary.uploadWeekDone) : null,
     screenshotSuggested7d: screenshots ? count(summary.uploadSuggested) : null,

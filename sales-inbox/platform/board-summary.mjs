@@ -103,6 +103,11 @@ export function summaryDepartment(board) {
     }
     result.acquisitions = numeric(board.acquisitions,
       ['actual','daily','first','held','unclaimedHeld','takeoverHeld','conflictHeld','unclaimed','former','pending','unknownFirst']);
+    if (board.customerPool && typeof board.customerPool === 'object') {
+      result.customerPool = numeric(board.customerPool,
+        ['total','activePool','historicalHold','unclaimedOrFormer','uploadedTotal','unuploadedTotal',
+         'uploadedActivePool','unuploadedActivePool','uploadRate','activeUploadRate','waived','explicitOverduePlans']);
+    }
     result.v2Summary = numeric(board.v2Summary,
       ['newCustomers','deletedByCustomer','singleDeleteRate','p0Urgent','p1Overdue','saPipeline','saOverdue',
        'saTeachers','saHealth','uploadSuggested','uploadWeekDone','redlineOpen','riskyAccounts']);

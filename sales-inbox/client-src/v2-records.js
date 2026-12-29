@@ -381,7 +381,23 @@
         } finally { setBusy(false); }
       }
       if (forbidden) return h('section', { className: 'sales-section' }, h('h3', null, '暂无红线处置权限'), caption(forbidden));
+      const p0Count = counts?.P0 ?? (Array.isArray(alerts) ? alerts.filter(item => item.level === 'P0').length : null);
+      const p1Count = counts?.P1 ?? (Array.isArray(alerts) ? alerts.filter(item => item.level === 'P1').length : null);
+      const listCount = Array.isArray(alerts) ? alerts.length : null;
       return h(Fragment, null,
+        h('div', { className: 'sales-redline-kpi-band', 'aria-label': '红线处置摘要' },
+          h('div', { className: 'sales-funnel-step', 'data-tone': 'red' },
+            h('div', { className: 'sales-funnel-step-head' }, h('span', null, 'P0 阻断红线')),
+            h('strong', null, p0Count == null ? '—' : p0Count + ' 条'),
+            h('span', { className: 'sales-label' }, status === 'open' ? '需优先复核处置' : redlineStatuses[status])),
+          h('div', { className: 'sales-funnel-step', 'data-tone': 'orange' },
+            h('div', { className: 'sales-funnel-step-head' }, h('span', null, 'P1 话术提醒')),
+            h('strong', null, p1Count == null ? '—' : p1Count + ' 条'),
+            h('span', { className: 'sales-label' }, '承诺或表述风险')),
+          h('div', { className: 'sales-funnel-step', 'data-tone': 'blue' },
+            h('div', { className: 'sales-funnel-step-head' }, h('span', null, '当前列表记录')),
+            h('strong', null, listCount == null ? '—' : listCount + ' 条'),
+            h('span', { className: 'sales-label' }, '筛选：' + redlineStatuses[status] + (levelFilter ? ' · ' + levelFilter : '')))),
         h('div', { className: 'sales-toolbar' },
           h('div', { className: 'sales-chips', role: 'group', 'aria-label': '处置状态' },
             ...Object.entries(redlineStatuses).map(([key, label]) => h('button', { key, type: 'button', className: 'sales-chip',

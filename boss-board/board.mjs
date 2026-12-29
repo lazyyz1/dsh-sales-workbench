@@ -71,7 +71,7 @@ function jsonReply(status, body) {
 function enrichSalesBoard(board, result, actor, path) {
   // Snapshot timing and scope belong to this request, never to the department provider.
   for (const key of ['label', 'watermark', 'coverage', 'metrics', 'sections', 'alerts', 'members',
-    'focus', 'v2Summary', 'acquisitions', 'v2Funnel', 'byWecomAccount', 'bySales']) {
+    'focus', 'v2Summary', 'acquisitions', 'customerPool', 'v2Funnel', 'byWecomAccount', 'bySales']) {
     if (Object.hasOwn(result, key)) board[key] = result[key];
   }
   if (actor.includeSalesCohort === true && !actor.boardSummaryOnly && board.status === 'ok' &&

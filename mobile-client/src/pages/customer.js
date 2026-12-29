@@ -26,6 +26,12 @@ const eventNames = { import: '客户入池', follow: '跟进记录', grade: '评
 };
 
 const quickNoteTags = ['已核规模', '挖出痛点', '已约时间', '嫌贵', '需商量'];
+const dispositionReasons = Object.freeze({
+  wrong_contact: '加错好友',
+  non_buyer: '非咨询客户',
+  duplicate_intake: '重复进线',
+  no_need_now: '暂无需跟进',
+});
 const portraitFieldSpecs = Object.freeze([
   ['city', '所在城市'],
   ['subject', '经营科目'],
@@ -93,6 +99,9 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
   let profileTicket = 0;
   let portraitBusy = false;
   let profileNotice = null;
+  let dealsState = { status: 'idle', data: null, error: '' };
+  let dealsTicket = 0;
+  let dispositionBusy = false;
   const expandedFields = new Set();
   let expandedChanges = false;
   let expandedMissing = false;
@@ -448,6 +457,160 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
     } catch (error) { failure(error); }
   }
 
+  async function loadDeals(force = false) {
+    if (!force && (dealsState.status === 'loading' || dealsState.status === 'ready')) return;
+    const ticket = ++dealsTicket;
+    dealsState = { status: 'loading', data: dealsState.data, error: '' };
+    if (model.detail) draw();
+    try {
+      const data = await request('/customers/' + encodeURIComponent(id) + '/deals', { signal });
+      if (signal.aborted || ticket !== dealsTicket) return;
+      dealsState = { status: 'ready', data, error: '' };
+    } catch (error) {
+      if (signal.aborted || ticket !== dealsTicket) return;
+      dealsState = { status: 'error', data: null, error: error?.message || '成交记录读取失败' };
+    }
+    if (!signal.aborted && model.detail) draw();
+  }
+
+  function openRevokeDealDialog(deal) {
+    if (busy || !canWriteCustomer()) return;
+    const dialog = element('dialog', undefined, 'customer-editor');
+    dialog.setAttribute('aria-label', '撤销成交');
+    const form = element('form');
+    const reason = element('textarea');
+    reason.rows = 3;
+    reason.maxLength = 200;
+    reason.required = true;
+    reason.placeholder = '请说明撤销原因（如退款、登记错误等）';
+    const fld = element('label', '撤销原因（必填）');
+    fld.append(reason);
+    const alertNode = element('p', '', 'form-error');
+    alertNode.setAttribute('role', 'alert');
+    const cancel = actionButton('取消', () => dialog.close());
+    const confirmBtn = element('button', '确认撤销', 'action primary');
+    confirmBtn.type = 'submit';
+    const ops = element('div', undefined, 'editor-actions');
+    ops.append(cancel, confirmBtn);
+    form.append(element('h2', '撤销成交 · ¥' + Number(deal.amount || 0).toLocaleString('zh-CN')), fld, alertNode, ops);
+    dialog.append(form);
+    const close = () => { if (dialog.open) dialog.close(); };
+    signal.addEventListener('abort', close, { once: true });
+    dialog.addEventListener('close', () => { signal.removeEventListener('abort', close); dialog.remove(); }, { once: true });
+    const requestId = crypto.randomUUID();
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      const text = reason.value.trim();
+      if (!text) { alertNode.textContent = '请填写撤销原因。'; return; }
+      alertNode.textContent = '';
+      confirmBtn.disabled = cancel.disabled = true;
+      try {
+        await request('/customers/' + encodeURIComponent(id) + '/deals/revoke', {
+          method: 'POST',
+          json: { version: dealsState.data?.version ?? model.detail.version, requestId, dealId: deal.id, reason: text },
+          signal,
+        });
+        if (signal.aborted) return;
+        close();
+        toast('成交已撤销');
+        await model.load().catch(() => undefined);
+        await loadDeals(true);
+      } catch (error) {
+        if (!signal.aborted) alertNode.textContent = error?.message || '撤销失败，请刷新重试';
+      } finally {
+        if (dialog.open) confirmBtn.disabled = cancel.disabled = false;
+      }
+    });
+    document.body.append(dialog);
+    if (typeof dialog.showModal === 'function') dialog.showModal();
+    else dialog.setAttribute('open', '');
+    reason.focus();
+  }
+
+  async function resumeDisposition(customer) {
+    if (dispositionBusy || !canWriteCustomer()) return;
+    const expectedVersion = Number.isSafeInteger(customer.dispositionVersion)
+      ? customer.dispositionVersion
+      : customer.disposition?.version;
+    dispositionBusy = true;
+    draw();
+    try {
+      await request('/customers/' + encodeURIComponent(id) + '/disposition', {
+        method: 'POST',
+        json: { action: 'resume', expectedVersion, idempotencyKey: crypto.randomUUID() },
+        signal,
+      });
+      if (signal.aborted) return;
+      toast('已撤销本次无需上传');
+      await model.load().catch(() => undefined);
+    } catch (error) {
+      if (!signal.aborted) toast(error?.message || '操作失败，请刷新核对');
+    } finally {
+      dispositionBusy = false;
+      if (!signal.aborted && model.detail) draw();
+    }
+  }
+
+  function openDispositionDialog(customer) {
+    if (dispositionBusy || !canWriteCustomer() || !Number.isSafeInteger(customer.dispositionVersion)) return;
+    const dialog = element('dialog', undefined, 'customer-editor');
+    dialog.setAttribute('aria-label', '标记本次无需上传');
+    const form = element('form');
+    const reasonSelect = choiceSelect(dispositionReasons, customer.disposition?.reasonCode || 'wrong_contact');
+    const reasonFld = element('label', '原因');
+    reasonFld.append(reasonSelect);
+    const note = element('textarea');
+    note.rows = 3;
+    note.maxLength = 500;
+    note.value = customer.disposition?.note || '';
+    note.placeholder = '补充说明（选填，最多 500 字）';
+    const noteFld = element('label', '备注（选填）');
+    noteFld.append(note);
+    const alertNode = element('p', '', 'form-error');
+    alertNode.setAttribute('role', 'alert');
+    const cancel = actionButton('取消', () => dialog.close());
+    const saveBtn = element('button', '确认标记', 'action primary');
+    saveBtn.type = 'submit';
+    const ops = element('div', undefined, 'editor-actions');
+    ops.append(cancel, saveBtn);
+    form.append(element('h2', '标记本次无需上传'), reasonFld, noteFld, alertNode, ops);
+    dialog.append(form);
+    const close = () => { if (dialog.open) dialog.close(); };
+    signal.addEventListener('abort', close, { once: true });
+    dialog.addEventListener('close', () => { signal.removeEventListener('abort', close); dialog.remove(); }, { once: true });
+    const idempotencyKey = crypto.randomUUID();
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      alertNode.textContent = '';
+      saveBtn.disabled = cancel.disabled = true;
+      try {
+        await request('/customers/' + encodeURIComponent(id) + '/disposition', {
+          method: 'POST',
+          json: {
+            action: 'waive',
+            reasonCode: reasonSelect.value,
+            note: note.value.trim(),
+            expectedVersion: customer.dispositionVersion,
+            idempotencyKey,
+          },
+          signal,
+        });
+        if (signal.aborted) return;
+        close();
+        toast('已标记本次无需上传');
+        await model.load().catch(() => undefined);
+        if (!signal.aborted) draw();
+      } catch (error) {
+        if (!signal.aborted) alertNode.textContent = error?.message || '标记失败，请重试';
+      } finally {
+        if (dialog.open) saveBtn.disabled = cancel.disabled = false;
+      }
+    });
+    document.body.append(dialog);
+    if (typeof dialog.showModal === 'function') dialog.showModal();
+    else dialog.setAttribute('open', '');
+  }
+
   function edit(type, suggestion) {
     if (busy) return;
     let dealSaved = false;
@@ -463,6 +626,7 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
           if (type !== 'deal') return model.write('crm', data);
           const receipt = await model.write('deals', suggestion ? { ...data, suggestionSignature: suggestion.signature } : data);
           dealSaved = true;
+          dealsState = { status: 'idle', data: null, error: '' };
           if (suggestion && !signal.aborted) {
             registered = { signature: suggestion.signature, dealId: receipt.deal.id };
             if (receipt.suggestionResolved === undefined && receipt.customer?.aiPendingSuggestion?.signature === suggestion.signature) {
@@ -1310,6 +1474,26 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
     details.append(element('summary', '客户档案与标签'), statusCard(customer, isReadOnly),
       element('p', [detailFieldText('source', customer.source), '入池 ' + detailFieldText('enteredAt', customer.enteredAt),
         lastUploadHint(customer)?.text].filter(Boolean).join(' · '), 'detail-meta'), tagEditor);
+    if (customer.disposition !== undefined) {
+      const waived = customer.disposition?.status === 'waived';
+      const dispCard = element('div', undefined, 'mc-disposition-card' + (waived ? ' is-waived' : ''));
+      const dispHead = element('div', undefined, 'mc-disposition-head');
+      if (waived) {
+        dispHead.append(element('strong', '本次无需上传 · ' + (dispositionReasons[customer.disposition.reasonCode] || customer.disposition.reasonCode || '已标记')));
+        if (!isReadOnly && Number.isSafeInteger(customer.dispositionVersion)) {
+          const undo = actionButton(dispositionBusy ? '处理中…' : '撤销无需上传', () => void resumeDisposition(customer));
+          undo.disabled = dispositionBusy;
+          dispHead.append(undo);
+        }
+        dispCard.append(dispHead);
+        if (customer.disposition.note) dispCard.append(element('p', customer.disposition.note, 'mc-disposition-note'));
+      } else if (!isReadOnly && Number.isSafeInteger(customer.dispositionVersion)) {
+        dispHead.append(element('span', '如属于加错好友、广告号或重复进线，可标记本次无需上传。'),
+          actionButton('标记无需上传', () => openDispositionDialog(customer)));
+        dispCard.append(dispHead);
+      }
+      if (dispCard.children.length) details.append(dispCard);
+    }
     if (customer.transfer || customer.archive) {
       const block = element('div',undefined,'mc-transfer');
       const title = { review:'接待关系待核对',waiting:'企微接替中',assigned:'工作台已交接',inherited:'企微已接替' }[customer.transfer];
@@ -1323,9 +1507,51 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
       for (const label of [title,status,progress].filter(Boolean)) block.append(element('span',label));
       details.append(block);
     }
+    const dealsDetails = element('details', undefined, 'chat-details mc-deals-details');
+    if (dealsState.status !== 'idle') dealsDetails.open = true;
+    const dealsCount = dealsState.data?.summary?.count;
+    dealsDetails.append(element('summary', '成交记录' + (Number.isFinite(dealsCount) ? '（' + dealsCount + ' 单）' : '')));
+    dealsDetails.addEventListener('toggle', () => {
+      if (dealsDetails.open && dealsState.status === 'idle') void loadDeals(false);
+    });
+    if (dealsState.status === 'loading') {
+      dealsDetails.append(element('p', '正在读取成交记录…', 'list-state'));
+    } else if (dealsState.status === 'error') {
+      dealsDetails.append(element('p', dealsState.error, 'form-error'), actionButton('重试', () => void loadDeals(true)));
+    } else if (dealsState.status === 'ready' && dealsState.data) {
+      const sum = dealsState.data.summary || { count: 0, amount: 0, paid: 0 };
+      const items = Array.isArray(dealsState.data.items) ? dealsState.data.items : [];
+      if (items.length) {
+        const sumBox = element('div', undefined, 'mc-deals-summary');
+        for (const [lbl, val] of [
+          ['确认成交', sum.count + ' 单'],
+          ['成交总额', '¥' + Number(sum.amount || 0).toLocaleString('zh-CN')],
+          ['已收款', '¥' + Number(sum.paid || 0).toLocaleString('zh-CN')],
+        ]) {
+          const cell = element('div');
+          cell.append(element('small', lbl), element('strong', val));
+          sumBox.append(cell);
+        }
+        const ul = element('ul', undefined, 'mc-deals-list');
+        for (const item of items) {
+          const li = element('li', undefined, 'mc-deal-row');
+          const mainCol = element('div', undefined, 'mc-deal-main');
+          mainCol.append(element('strong', item.product || '已登记成交'),
+            element('small', [item.date, item.ownerName, '已收 ¥' + Number(item.paid || 0).toLocaleString('zh-CN')].filter(Boolean).join(' · ')));
+          const sideCol = element('div', undefined, 'mc-deal-side');
+          sideCol.append(element('strong', '¥' + Number(item.amount || 0).toLocaleString('zh-CN')));
+          if (item.canRevoke && !isReadOnly) sideCol.append(actionButton('撤销', () => openRevokeDealDialog(item)));
+          li.append(mainCol, sideCol);
+          ul.append(li);
+        }
+        dealsDetails.append(sumBox, ul);
+      } else {
+        dealsDetails.append(element('p', '暂无已确认的成交记录。', 'list-state'));
+      }
+    }
     const portrait = profileMode === 'legacy' ? portraitCard(isReadOnly || !may('portrait')) : null;
     if (portrait) details.append(portrait);
-    work.replaceChildren(details);
+    work.replaceChildren(details, dealsDetails);
     for (const suggested of [customer.aiPendingSuggestion, customer.gradeSuggestion]) {
       if (suggested) work.prepend(suggestionCard(suggested, isReadOnly));
     }
@@ -1336,6 +1562,11 @@ export function customerPage({ id, noteDrafts, request, signal: pageSignal, show
         notes.append(actionLink('上传截图前请核验接待号', homePath));
       }
       for (const type of ['stage', 'plan', 'grade', 'tags', 'deal']) notes.append(editButton(type, editorTitles[type], false));
+      if (customer.disposition !== undefined && Number.isSafeInteger(customer.dispositionVersion)) {
+        notes.append(customer.disposition?.status === 'waived'
+          ? actionButton('撤销无需上传', () => void resumeDisposition(customer))
+          : actionButton('本次无需上传', () => openDispositionDialog(customer)));
+      }
     }
     if (inWecom) {
       notes.append(actionLink('打开客户详情', homePath + 'c/' + encodeURIComponent(id)));

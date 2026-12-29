@@ -35,7 +35,9 @@ function bossMemberRow(member, navigate, onOpen) {
   if (Number.isFinite(activity.newCustomers)) parts.push('新客 ' + activity.newCustomers);
   if (Number.isFinite(activity.followed)) parts.push('跟进 ' + activity.followed);
   if (Number.isFinite(activity.phoneCalls)) parts.push('电话 ' + activity.phoneCalls);
-  if (member.screenshotUpload && typeof member.screenshotUpload === 'object') {
+  if (Number.isFinite(member.totalCustomers) && Number.isFinite(member.uploadedCustomers)) {
+    parts.push('总客资 ' + member.totalCustomers + ' · 已传 ' + member.uploadedCustomers);
+  } else if (member.screenshotUpload && typeof member.screenshotUpload === 'object') {
     parts.push('建议上传 ' + (member.screenshotUpload.suggested ?? 0) + ' · 本周已传 ' + (member.screenshotUpload.weekDone ?? 0));
   }
   if (typeof member.daily === 'string' && member.daily) parts.push('日报 ' + member.daily);
@@ -184,6 +186,46 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
     return row;
   }
 
+  function buildCustomerPoolCard(board) {
+    const pool = board?.customerPool;
+    if (!pool || !Number.isFinite(pool.total)) return null;
+    const total = Math.max(0, Number(pool.total) || 0);
+    const active = Math.max(0, Number(pool.activePool) || 0);
+    const historical = Math.max(0, Number(pool.historicalHold) || 0);
+    const unclaimed = Math.max(0, Number(pool.unclaimedOrFormer) || 0);
+    const uploaded = Math.max(0, Number(pool.uploadedTotal) || 0);
+    const rate = Number.isFinite(pool.uploadRate) ? Math.round(pool.uploadRate * 100) : (total > 0 ? Math.round((uploaded / total) * 100) : 0);
+
+    const sec = element('section', undefined, 'detail-card boss-section mc-pool-card');
+    sec.setAttribute('aria-label', '全公司累计总客资盘子');
+    const head = element('div', undefined, 'card-heading');
+    head.append(
+      element('h2', '全公司累计总客资 · ' + total + ' 位'),
+      element('span', '已上传 ' + uploaded + ' (' + rate + '%)', 'status-badge ok')
+    );
+    sec.append(head);
+
+    if (total > 0) {
+      const bar = element('div', undefined, 'boss-stage-bar');
+      for (const [count, color] of [[active, '#266df0'], [historical, '#94a3b8'], [unclaimed, '#d97706']]) {
+        if (count <= 0) continue;
+        const seg = element('span', undefined, 'boss-stage-seg');
+        if (seg.style) { seg.style.flex = String(count); seg.style.background = color; }
+        bar.append(seg);
+      }
+      sec.append(bar);
+    }
+
+    const meta = element('div', undefined, 'mc-pool-meta');
+    for (const [label, val] of [['日常跟进池', active + ' 位'], ['历史未激活', historical + ' 位'], ['待认领/原销售', unclaimed + ' 位']]) {
+      const box = element('div', undefined, 'mc-pool-chip');
+      box.append(element('small', label), element('strong', val));
+      meta.append(box);
+    }
+    sec.append(meta);
+    return sec;
+  }
+
   function buildPeriodFunnel(board) {
     const flow = board.v2Funnel?.flow;
     if (!Array.isArray(flow) || !flow.length) return null;
@@ -254,15 +296,20 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
       else if (row.health === 'warning') hDot.dataset.tone = 'amber';
       else if (row.health === 'danger') hDot.dataset.tone = 'danger';
       titleWrap.append(hDot, element('strong', matrixMode === 'accounts' ? (row.displayName || row.userId || '未关联企微号') : (row.personName || row.personId)));
-      if ((row.p0Urgent || 0) + (row.p1Overdue || 0) > 0) {
-        titleWrap.append(element('span', '急跟 ' + ((row.p0Urgent || 0) + (row.p1Overdue || 0)), 'status-badge danger'));
+      if (Number.isFinite(row.uploadedCustomers) && Number.isFinite(row.totalCustomers)) {
+        titleWrap.append(element('span', row.uploadedCustomers > 0 ? '已传 ' + row.uploadedCustomers : '待上传',
+          'status-badge ' + (row.uploadedCustomers > 0 ? 'ok' : 'neutral')));
       }
       top.append(titleWrap, iconSvg('arrowRight', 13));
 
       const subParts = [];
       if (matrixMode === 'accounts' && row.personName) subParts.push(row.personName);
       if (matrixMode === 'sales' && Array.isArray(row.accounts) && row.accounts.length) subParts.push(row.accounts.length + ' 个企微号');
-      if (Number.isFinite(row.customers)) subParts.push('池内 ' + row.customers + ' 户');
+      if (Number.isFinite(row.totalCustomers)) {
+        subParts.push('总客资 ' + row.totalCustomers + (Number.isFinite(row.customers) ? ' (日常 ' + row.customers + ')' : ''));
+      } else if (Number.isFinite(row.customers)) {
+        subParts.push('池内 ' + row.customers + ' 户');
+      }
       if (Number.isFinite(row.saPipeline) && row.saPipeline > 0) subParts.push('S/A ' + row.saPipeline);
       card.append(top);
       if (subParts.length) card.append(element('small', subParts.join(' · '), 'detail-meta'));
@@ -332,10 +379,12 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
       if (!summaryOnly) summary.append(element('p','新增待认领 '+a.unclaimed+' 位 · 存量待认领 '+a.unclaimedHeld+' 位 · 归属冲突 '+(a.conflictHeld || 0)+' 位 · 原号待接管 '+(a.takeoverHeld || 0)+' 位 · 原销售新增 '+(a.former || 0)+' 位 · 归属待核 '+a.pending+' 条 · 首获历史待核 '+a.unknownFirst+' 位'));
       main.append(summary);
     }
+    const poolCard = buildCustomerPoolCard(board);
+    if (poolCard) main.append(poolCard);
     if (accountsFailed) main.append(element('p','企微工作号信息未更新，请刷新核对。','coverage warn'));
     if (note) main.append(element('p', note.text, 'coverage warn'));
 
-    const tiles = [...bossTiles(board)];
+    let tiles = [...bossTiles(board)];
     const seenIds = new Set(tiles.map(tile => tile.id));
     const metricById = new Map((board.metrics || []).map(metric => [metric.metricId, metric]));
     for (const [id, fallbackLabel] of [['v2_upload_suggested', '建议上传截图'], ['v2_upload_week_done', '本周已上传']]) {
@@ -355,11 +404,24 @@ export function bossPage({ bossRequest, request, person, signal, show, navigate,
       });
       seenIds.add(id);
     }
+    if (board.customerPool) {
+      const uploadOrder = ['v2_sa_pipeline', 'v2_upload_week_done', 'v2_redline_open', 'v2_new_customers',
+        'v2_risky_accounts', 'v2_deleted_by_customer', 'v2_single_delete_rate', 'v2_upload_suggested'];
+      tiles = tiles
+        .filter(t => t.id !== 'v2_p0_urgent' && t.id !== 'v2_p1_overdue')
+        .sort((a, b) => {
+          const ia = uploadOrder.indexOf(a.id);
+          const ib = uploadOrder.indexOf(b.id);
+          return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+        });
+    }
 
     const ringRow = buildRingRow(metricById);
     if (ringRow) {
       main.append(ringRow);
-      if (!summaryOnly) main.append(actionLink('查看 S/A 逾期名单', homePath + '?from=boss&focus=saPipeline&bucket=P1_OVERDUE'));
+      if (!summaryOnly && (!board.customerPool || (board.v2Summary?.saOverdue || 0) > 0)) {
+        main.append(actionLink('查看 S/A 逾期名单', homePath + '?from=boss&focus=saPipeline&bucket=P1_OVERDUE'));
+      }
     }
 
     if (tiles.length) {

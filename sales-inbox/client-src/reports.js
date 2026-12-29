@@ -316,10 +316,10 @@
       const count = (key,unit) => metric(key) === null ? '—' : metric(key).toLocaleString('zh-CN') + ' ' + unit;
       const amount = (key,alternate) => metric(key,alternate) === null ? '—' : '¥' + metric(key,alternate).toLocaleString('zh-CN');
       return [
-        ['新加好友',count('wechatAdded','位'),'本期新增客户','users'],
-        ['有效沟通',count('communicationConfirmed','位'),'按客户去重','message-circle'],
-        ['打电话',count('phoneCalls','通'),'本期已计入','phone-call'],
-        ['确认成交',amount('saleAmount','salesAmount'),count('sales','单') + ' · 收款 ' + amount('paymentAmount','paidAmount'),'circle-check'],
+        ['新加好友',count('wechatAdded','位'),'本期新增客户','users','blue'],
+        ['有效沟通',count('communicationConfirmed','位'),'按客户去重','message-circle','green'],
+        ['打电话',count('phoneCalls','通'),'本期已计入','phone-call','teal'],
+        ['确认成交',amount('saleAmount','salesAmount'),count('sales','单') + ' · 收款 ' + amount('paymentAmount','paidAmount'),'circle-check','indigo'],
       ];
     }
     function ReportMetrics({ totals, title = '当日数据', uploaded, total }) {
@@ -328,10 +328,81 @@
           h('strong',{style:{fontSize:'14px',color:'var(--heading)'}},title),
           total === 0 ? caption('暂无应传日报') : h(ReadCount,{title:'已传日报',value:uploaded,total})),
         h('div',{className:'sales-funnel-steps'},
-          ...reportMetrics(totals).map(([name,value,desc,icon]) =>
-            h('div',{key:name,className:'sales-funnel-step'},
+          ...reportMetrics(totals).map(([name,value,desc,icon,tone]) =>
+            h('div',{key:name,className:'sales-funnel-step','data-tone':tone || 'blue'},
               h('div',{className:'sales-funnel-step-head'},h('span',{className:'ds-metric-label'},visIcon(icon),name)),
               h('strong',null,value),h('span',{className:'sales-label'},desc)))));
+    }
+
+    // 团队历史批次核验（对接 GET /sales/m-api/team-cohort/history；未开灰度开关或无权时自动静默隐藏）
+    function TeamCohortHistorySection({ defaultDate, maxDate }) {
+      const [queryDate, setQueryDate] = useState(defaultDate || '');
+      const [state, setState] = useState({ status: 'idle', data: null, error: '' });
+      useEffect(() => {
+        if (defaultDate && !queryDate) setQueryDate(defaultDate);
+      }, [defaultDate, queryDate]);
+      useEffect(() => {
+        const controller = new AbortController();
+        setState(prev => ({ ...prev, status: prev.data ? 'refreshing' : 'loading', error: '' }));
+        const qs = queryDate ? '?date=' + encodeURIComponent(queryDate) : '';
+        v2Request('/team-cohort/history' + qs, { signal: controller.signal }).then(result => {
+          if (controller.signal.aborted) return;
+          if (!result || !Array.isArray(result.batches)) {
+            setState({ status: 'hidden', data: null, error: '' });
+            return;
+          }
+          setState({ status: 'ready', data: result, error: '' });
+        }).catch(failure => {
+          if (controller.signal.aborted) return;
+          if (failure?.status === 404 || failure?.status === 403) {
+            setState({ status: 'hidden', data: null, error: '' });
+          } else {
+            setState({ status: 'error', data: null, error: failure?.message || '历史批次暂不可用' });
+          }
+        });
+        return () => controller.abort();
+      }, [queryDate]);
+      if (state.status === 'idle' || state.status === 'hidden') return null;
+      const batch = state.data?.batches?.[0] || null;
+      const statusText = batch?.status === 'ok' ? '证据连续' : batch?.status === 'partial' ? '部分待补核' : '暂不可用';
+      const statusTone = batch?.status === 'ok' ? 'green' : batch?.status === 'partial' ? 'orange' : '';
+      const renderSide = (title, stats, extra) => h('div', { className: 'sales-team-cohort-card' },
+        h('strong', { style: { fontSize: '12.5px', color: 'var(--heading)' } }, title),
+        stats ? h('div', { className: 'sales-team-cohort-nums' },
+          h('span', null, h('b', null, stats.total ?? 0), '进线'),
+          h('span', null, h('b', null, stats.followed ?? 0), '有跟进依据'),
+          h('span', null, h('b', null, stats.attemptOnly ?? 0), '仅尝试'),
+          h('span', null, h('b', null, stats.noEvidence ?? 0), '暂无依据'),
+          h('span', null, h('b', null, stats.actionable ?? 0), '可复核'),
+          extra) : caption('该日期暂无可核验记录'));
+      return h('details', { className: 'sales-disclosure' },
+        h('summary', null, '团队历史批次归因核验' + (batch?.businessDate ? '（' + batch.businessDate + ' · ' + statusText + '）' : '')),
+        h('div', { className: 'sales-toolbar' },
+          h('label', { className: 'sales-label' }, '已截日批次 ',
+            h('input', {
+              type: 'date', value: queryDate || batch?.businessDate || '', max: maxDate || undefined,
+              onChange: event => { if (event.target.value) setQueryDate(event.target.value); },
+            })),
+          batch && h('span', { className: 'sales-pill', 'data-tone': statusTone || undefined }, statusText)),
+        state.status === 'loading' && h(ReadStatus, { text: '正在读取团队历史批次…', compact: true }),
+        state.status === 'error' && caption(state.error, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
+        batch && h(Fragment, null,
+          h('div', { className: 'sales-team-cohort-grid' },
+            renderSide('按获客归因（进线当日归属）', batch.acquisitionAttribution,
+              batch.acquisitionAttribution?.transferredOut > 0 && h('span', null, h('b', null, batch.acquisitionAttribution.transferredOut), '后续转出')),
+            renderSide('按处理归因（当前接手负责）', batch.handlingAttribution,
+              batch.handlingAttribution?.transferredIn > 0 && h('span', null, h('b', null, batch.handlingAttribution.transferredIn), '转入承接'))),
+          Array.isArray(batch.byTeam) && batch.byTeam.length > 0 && h('div', { className: 'sales-daily-table' },
+            h('table', { 'aria-label': '按团队归因拆解' },
+              h('thead', null, h('tr', null, ...['团队', '获客进线', '获客有依据', '处理承接', '处理有依据', '可复核'].map(label =>
+                h('th', { key: label, scope: 'col' }, label)))),
+              h('tbody', null, ...batch.byTeam.map(row => h('tr', { key: row.teamId },
+                h('th', { scope: 'row' }, row.teamId),
+                h('td', null, row.acquisitionAttribution?.total ?? 0),
+                h('td', null, row.acquisitionAttribution?.followed ?? 0),
+                h('td', null, row.handlingAttribution?.total ?? 0),
+                h('td', null, row.handlingAttribution?.followed ?? 0),
+                h('td', null, row.handlingAttribution?.actionable ?? 0))))))));
     }
 
     function reportBarCell(val, maxVal, tone = '', isMoney = false) {
@@ -597,6 +668,10 @@
                 h('td', null, row.from?.name || '?'), h('td', null, row.to?.name || '?'),
                 h('td', null, row.via + (row.by ? ' · ' + row.by : '')))))))
             : caption('暂无客户移交记录。离职自动交接与工作台转交均会记录在此。')),
+        role === 'manager' && teamMode && h(TeamCohortHistorySection, {
+          defaultDate: date < report.today ? date : yesterday,
+          maxDate: yesterday,
+        }),
         allowBackfill && showBackfill && h(DailyBackfillCard, { onDone: () => setRevision(value => value + 1) }),
         caption('有效沟通按上传或保存日统计，新增聊天截图、跟进记录、录音或核实的通话转录，同一客户每天计一次。打电话只按录音和核实的通话转录去重计次。成交按确认时间计。'));
     }

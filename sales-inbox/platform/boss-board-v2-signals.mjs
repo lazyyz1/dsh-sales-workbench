@@ -11,9 +11,15 @@ import { actionBucket, isPipelineProspect, screenshotUploadStatus } from '../mod
 import { boardWecomDirectory } from '../modules/mobile-api/wecom-accounts-routes.mjs';
 import { CRM_STAGES } from '../modules/shared/contracts.mjs';
 import { acquisitionSource, customerAcquisitions, countAcquisitions, emptyAcquisitions, ownershipConflicts } from '../daily-acquisitions.mjs';
+import { uploadedCustomerIds } from '../modules/mobile-api/followup-plan-board.mjs';
+import { planInputs } from '../modules/mobile-api/followup-plan-store.mjs';
+import { projectPlans } from '../modules/mobile-api/followup-plan-logic.mjs';
+import { waivedDispositions } from '../modules/disposition/index.mjs';
 
-const stageLabels = { new: '未首联', contacting: '沟通中', proposal: '方案报价', appointed: '已约时间', won: '已成交' };
-const counters = () => ({ customers: 0, newCustomers: 0, deletedByCustomer: 0, firstContacted: 0,
+const stageLabels = { new: '新客 · 待上传', contacting: '沟通中', proposal: '方案报价', appointed: '已约时间', won: '已成交' };
+const counters = () => ({ customers: 0, totalCustomers: 0, historicalHoldCustomers: 0,
+  uploadedCustomers: 0, unuploadedCustomers: 0, uploadedActiveCustomers: 0, unuploadedActiveCustomers: 0,
+  explicitOverduePlans: 0, newCustomers: 0, deletedByCustomer: 0, firstContacted: 0,
   effectiveComm: 0, p0Urgent: 0, p1Overdue: 0, saPipeline: 0, saTeachers: 0, saOverdue: 0, uploadWeekDone: 0, uploadSuggested: 0, redlineOpen: 0 });
 const accountKey = (corp, user) => corp && user ? JSON.stringify([corp,user]) : null;
 const byName = (a,b) => a.localeCompare(b, 'zh-CN');
@@ -82,7 +88,7 @@ function deletionCounts(db, tenant, dates, ids, verified) {
 
 export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allowedPersonIds, scoped,
   accounts, reviewAllowed, canReviewOwner, customerFactsCompact, profile, fullDirectory = allowedPersonIds == null,
-  configuredCorps = [], mobileAccess, companyRollup = false, includeReplay = false, onCohortWinner, onCohortPending }) {
+  configuredCorps = [], mobileAccess, companyRollup = false, includeReplay = false, followupHoldScope, onCohortWinner, onCohortPending }) {
   // The cohort observer only needs the original acquisition selection and its scope.
   const cohortOnly = typeof onCohortWinner === 'function';
   if (!tenantKey || storage.readOnly && !storage.sqlite) return;
@@ -101,6 +107,7 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
     const saPipelineIds = mobileAccess ? new Set() : null;
     const accountCounts = new Map([[null,counters()]]);
     const stageCounts = new Map(CRM_STAGES.map(key => [key,0]));
+    const stageAllCounts = new Map(CRM_STAGES.map(key => [key,0]));
     const selectedDates = new Set(dates);
     const acquisitions = emptyAcquisitions();
     const customerAccounts = new Map();
@@ -132,16 +139,26 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
       b => b.customerId) : new Map();
     let legacyMetricsEnabled = ['intake_event_facts','account_health','redline_alerts'].some(t => tables.has(t));
     const cards = tables.has('customers') && sales.size ? storage.listCustomers({ ownerIds: authorizedIds }) : [];
-    const inPool = followupPool(storage);
+    const inPool = followupHoldScope ? followupPool(storage, followupHoldScope) : followupPool(storage);
+    const activeScopedLeads = [];
+    const scopedPoolLeads = [];
     for (const { body: lead } of cards) {
-      if (!inPool(lead) || (cohortOnly && isManualCustomer(lead))) continue;
+      if (cohortOnly && isManualCustomer(lead)) continue;
       const owner = lead.owner?.id;
       if (!sales.has(owner) || !isMasterCustomer(lead) || (lead.tenantKey && lead.tenantKey !== tenantKey)) continue;
       const wecom = lead.wecom;
       const key = accountKey(wecom?.corpId,wecom?.memberId);
+      const isInPool = inPool(lead);
+      if (!cohortOnly) {
+        scopedPoolLeads.push({ lead, owner, key, isInPool });
+        add(key,owner,'totalCustomers');
+        if (!isInPool) add(key,owner,'historicalHoldCustomers');
+      }
+      if (!isInPool) continue;
       customerAccounts.set(lead.id, { key, corpId: wecom?.corpId });
       add(key,owner,'customers');
       if (cohortOnly) continue;
+      activeScopedLeads.push({ lead, owner, key });
       const groups = batches.get(lead.id) ?? [];
       const batch = groups.find(b => b.corpId === wecom?.corpId);
       if (batch?.doneThisWeek) add(key,owner,'uploadWeekDone');
@@ -164,12 +181,38 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
       }
       if (screenshotUploadStatus(lead,batch?.lastAt,at).suggested) add(key,owner,'uploadSuggested');
     }
+    // Count only explicit user-created overdue plans (origin !== 'legacy') so unuploaded screenshots never create fake overdue noise.
+    if (!cohortOnly && tables.has('documents') && activeScopedLeads.length) {
+      const planLeadMap = new Map(activeScopedLeads.map(item => [item.lead.id, item]));
+      const leadsWithPlans = [];
+      for (const { lead } of activeScopedLeads) {
+        if (lead.crmV2 && lead.wecom?.corpId) leadsWithPlans.push(lead);
+      }
+      if (leadsWithPlans.length) {
+        for (const input of planInputs(db, tenantKey, leadsWithPlans, null, null).values()) {
+          if (!input.saved.length) continue;
+          const saved = new Set(input.saved.map(item => item.id));
+          const hasExplicitLate = projectPlans(input, at, today).items.some(item =>
+            saved.has(item.id) && item.origin !== 'legacy' &&
+            (item.state === 'open' || item.state === 'retry') && item.bucket === 'late');
+          if (hasExplicitLate) {
+            const meta = planLeadMap.get(input.lead.id);
+            if (meta) add(meta.key, meta.owner, 'explicitOverduePlans');
+          }
+        }
+      }
+    }
 
     const customerPairs = [...accountCounts].filter(([key]) => key).map(([key,c]) => [...JSON.parse(key),c.customers]);
     const directory = tables.has('wecom_account_profiles') ? boardWecomDirectory(db,tenantKey,customerPairs,configuredCorps)
       : [...bindings, ...customerPairs.map(([corpId,userId,customerCount]) => ({ corpId,userId,customerCount,displayName: userId }))];
     const visible = visibleAccounts(directory, sales, includeUnclaimed);
     let companyTotals;
+    let customerPool = null;
+    const poolLeadsById = new Map();
+    if (!cohortOnly) {
+      for (const { lead } of scopedPoolLeads) poolLeadsById.set(lead.id, lead);
+    }
     const hasFacts = tables.has('intake_event_facts');
     if (!cohortOnly && sales.size && hasFacts) {
       for (const r of deletionCounts(db,tenantKey,dates,ids,verified))
@@ -213,6 +256,17 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
           const lead = JSON.parse(body);
           queued.add(lead.id);
           candidates.set(lead.id,lead);
+        }
+      }
+      // Include all non-active company master customers in the company total pool rollup
+      // without leaking individual cards or assigning them to active sales reps.
+      if (!cohortOnly && includeUnclaimed) {
+        for (const lead of candidates.values()) {
+          if (poolLeadsById.has(lead.id) || !isMasterCustomer(lead)) continue;
+          if (lead.tenantKey && lead.tenantKey !== tenantKey) continue;
+          if (lead.tenantKey === tenantKey || historical.has(lead.id) || waiting.has(lead.id) || queued.has(lead.id)) {
+            poolLeadsById.set(lead.id, lead);
+          }
         }
       }
       // Older installations can have a receipt but no local card yet. Keep the
@@ -304,6 +358,61 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
       }
     }
     if (cohortOnly) return { acquisitions, allowedPersonIds:authorizedIds };
+    // Compute upload-driven full-pool rollup and per-row uploaded/unuploaded counts (same criteria as customer list).
+    if (tables.has('customers')) {
+      const allPoolLeads = [...poolLeadsById.values()];
+      const uploadedSet = allPoolLeads.length ? uploadedCustomerIds(storage, tenantKey, allPoolLeads) : new Set();
+      for (const { lead, owner, key, isInPool } of scopedPoolLeads) {
+        const isUp = uploadedSet.has(lead.id);
+        add(key, owner, isUp ? 'uploadedCustomers' : 'unuploadedCustomers');
+        if (isInPool) add(key, owner, isUp ? 'uploadedActiveCustomers' : 'unuploadedActiveCustomers');
+      }
+      let activePool = 0, historicalHold = 0, unclaimedOrFormer = 0;
+      let uploadedTotal = 0, uploadedActivePool = 0;
+      const activePoolLeads = [];
+      for (const lead of allPoolLeads) {
+        const isInPool = inPool(lead);
+        const ownedByActive = sales.has(lead.owner?.id);
+        const isUp = uploadedSet.has(lead.id);
+        if (isUp) uploadedTotal++;
+        if (ownedByActive && isInPool) {
+          activePool++;
+          activePoolLeads.push(lead);
+          if (isUp) uploadedActivePool++;
+        } else if (!isInPool) {
+          historicalHold++;
+        } else {
+          unclaimedOrFormer++;
+        }
+        const stage = lead.crmV2?.stage || 'new';
+        const deleted = lead.wecom?.removed && (!lead.wecom.removedBy || lead.wecom.removedBy === 'customer');
+        if (!deleted && stageAllCounts.has(stage)) stageAllCounts.set(stage, stageAllCounts.get(stage) + 1);
+      }
+      const waivedMap = tables.has('sales_customer_dispositions') && activePoolLeads.length
+        ? waivedDispositions(db, tenantKey, activePoolLeads) : new Map();
+      let waived = 0;
+      for (const lead of activePoolLeads) {
+        if (!uploadedSet.has(lead.id) && waivedMap.has(lead.id)) waived++;
+      }
+      const total = allPoolLeads.length;
+      customerPool = {
+        total,
+        activePool,
+        historicalHold,
+        unclaimedOrFormer,
+        uploadedTotal,
+        unuploadedTotal: total - uploadedTotal,
+        uploadedActivePool,
+        unuploadedActivePool: activePool - uploadedActivePool,
+        uploadRate: total > 0 ? Math.round((uploadedTotal / total) * 1000) / 1000 : null,
+        activeUploadRate: activePool > 0 ? Math.round((uploadedActivePool / activePool) * 1000) / 1000 : null,
+        waived,
+        explicitOverduePlans: totals.explicitOverduePlans,
+        stagesAll: CRM_STAGES.filter(k => !['sleeping','lost'].includes(k)).map(key => ({
+          key, label: stageLabels[key] ?? key, count: stageAllCounts.get(key) })),
+        closedAll: { sleeping: stageAllCounts.get('sleeping'), lost: stageAllCounts.get('lost') },
+      };
+    }
     const redlineAlerts = [];
     if (reviewAllowed && tables.has('redline_alerts') && sales.size) {
       const reviewIds = JSON.stringify([...authorizedIds].filter(id => canReviewOwner(id)));
@@ -363,7 +472,7 @@ export function collectSalesBoardV2Signals({ storage, tenantKey, at, dates, allo
       legacyMetricsEnabled = Boolean(db.prepare(`SELECT 1 FROM customers WHERE json_type(body,'$.crmV2')='object'
         AND (body->>'$.tenantKey' IS NULL OR body->>'$.tenantKey'=?) LIMIT 1`).get(tenantKey));
     }
-    return { ...totals, acquisitions, companyTotals, saPipelineIds, legacyMetricsEnabled, scopedToActor: true, allowedPersonIds: authorizedIds,
+    return { ...totals, acquisitions, companyTotals, ...(customerPool && { customerPool }), saPipelineIds, legacyMetricsEnabled, scopedToActor: true, allowedPersonIds: authorizedIds,
       departmentRoster: accounts.governed?.(tenantKey) === true,
       allowedAccounts: [...visible.values()].map(a => ({ corpId: a.corpId, userid: a.userId })),
       accountHealthEnabled, riskyAccounts, redlineAlerts, byWecomAccount, bySales,

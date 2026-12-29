@@ -149,12 +149,16 @@ const sources = {
   workItems:['materials','callSlots','gradeBlockingLongAudio','plans','cohort','ownership','compliance','accountHealth'],
 };
 
+const customerPoolFields = ['total','activePool','historicalHold','unclaimedOrFormer',
+  'uploadedTotal','unuploadedTotal','uploadedActivePool','unuploadedActivePool','waived','explicitOverduePlans'];
 function safeSummary(s, { at, profile }) {
   const { from, to } = boardWindow(at, 'today', profile.timezone);
   const { start, end } = dailyWindow(from, profile);
   const rate = s.flow?.singleDeleteRate;
   const stock = s.currentStock;
-  return exact(s, ['period','flow','currentStock','rollingWindows','acquisitions','breakdown']) &&
+  const pool = s.customerPool;
+  const poolKeys = pool !== undefined ? ['customerPool'] : [];
+  return exact(s, ['period','flow','currentStock',...poolKeys,'rollingWindows','acquisitions','breakdown']) &&
     equal(s.period, { range:'today', from, to, datesCount:1, businessWindows:[{ date:from, start, end }] }) &&
     equal(s.breakdown, []) && (s.flow === null || ((rate === null || Number.isFinite(rate)) &&
       counters(s.flow, ['newCustomers','effectiveComm','phoneCalls','dealsConfirmed','paymentCount','deletedByCustomer'],
@@ -162,6 +166,8 @@ function safeSummary(s, { at, profile }) {
     (stock === null || (counters(stock, ['held','saPipeline','saOverdue'],
       { stageDistribution:stock.stageDistribution, closed:stock.closed }) &&
       counters(stock.stageDistribution, [...stages,'sleeping','lost']) && counters(stock.closed, ['sleeping','lost']))) &&
+    (pool === undefined || pool === null || ((pool.uploadRate === null || Number.isFinite(pool.uploadRate)) &&
+      counters(pool, customerPoolFields, { uploadRate:pool.uploadRate }))) &&
     (s.rollingWindows === null || counters(s.rollingWindows, ['uploadWeekDone','screenshotSuggested7d'])) &&
     (s.acquisitions === null || counters(s.acquisitions, acquisitionFields));
 }

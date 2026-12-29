@@ -149,10 +149,12 @@ export function salesBoardProjection({ daily, radar, handledRadar, quality, prof
   const members = current.map(person => {
     const window = reports.flatMap(row => row.activity.filter(item => item.id === person.id));
     const today = latest?.activity.find(row => row.id === person.id);
-    const late = today?.overdue || 0;
+    const late = v2Signals
+      ? (v2Signals.bySales?.find(r => r.personId === person.id)?.explicitOverduePlans || 0)
+      : (today?.overdue || 0);
     if (late) alerts.push({ id: 'radar:late:' + person.id + ':' + todayKey + ':' + late,
       category: 'people', severity: 'warning', personId: person.id, count: late,
-      label: clip(person.name + ' 有 ' + late + ' 位客户过了约定的日子还没跟'), drilldown: { target: 'sales.team' } });
+      label: clip(person.name + ' 有 ' + late + ' 项明确跟进计划已逾期'), drilldown: { target: 'sales.team' } });
     const uploadStats = v2Signals?.uploadByPerson ? (v2Signals.uploadByPerson[person.id] ?? { suggested: 0, weekDone: 0 }) : null;
     return { personId: person.id, name: person.name, attendance: 'unknown', deviceOnline: null, lastSyncAt: null,
       circuitOpen: false, freshness: null,
@@ -216,7 +218,8 @@ export function salesBoardProjection({ daily, radar, handledRadar, quality, prof
     const rows = list => reviewAllowed ? list : list.map(row => ({ ...row, redlineOpen: null }));
     const byWecomAccount = rows(v2Signals.byWecomAccount).filter(a => a.corpId != null ||
       Object.values(a).some(v => typeof v === 'number' && v > 0));
-    matrix = { acquisitions: v2Signals.acquisitions, v2Funnel: { stages: v2Signals.stages, closed: v2Signals.closed, flow },
+    matrix = { acquisitions: v2Signals.acquisitions, ...(v2Signals.customerPool && { customerPool: v2Signals.customerPool }),
+      v2Funnel: { stages: v2Signals.stages, closed: v2Signals.closed, flow },
       byWecomAccount, bySales: rows(v2Signals.bySales) };
   }
   if (v2Signals) {
@@ -282,7 +285,11 @@ export function salesBoardProjection({ daily, radar, handledRadar, quality, prof
           healthAlerts.filter(row => row.status === severity).length, '企微账号健康度告警');
       }
     }
-    signalAlert('overdue', 'people', 'warning', v2Summary.p1Overdue, '客户跟进已逾期');
+    if (v2Signals.customerPool) {
+      signalAlert('plan-overdue', 'people', 'warning', v2Signals.customerPool.explicitOverduePlans, '明确跟进计划已逾期');
+    } else {
+      signalAlert('overdue', 'people', 'warning', v2Summary.p1Overdue, '客户跟进已逾期');
+    }
   }
   const decoratedAlerts = alerts.map(row => {
     const entry = row.id && handledMap[row.id];

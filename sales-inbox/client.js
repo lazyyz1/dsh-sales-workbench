@@ -2637,94 +2637,106 @@ function screenshotDraftImages(item, localFiles) {
       /* Generated from scripts/office-theme.css */
       /* Shared defaults. The sales client scopes these to .sales-native inside its host. */
       .sales-native {
-        --ui-canvas: #f3f3ef;
+        --ui-canvas: #f8f9fb;
         --ui-bg: #ffffff;
-        --ui-surface: #f8f8f6;
-        --ui-recessed: #f1f1ec;
-        --ui-hover: rgba(20, 22, 26, .048);
-        --ui-rail-bg: rgba(255, 255, 255, .86);
+        --ui-surface: #f8f9fb;
+        --ui-recessed: #f4f5f8;
+        --ui-hover: #f3f5f8;
+        --ui-rail-bg: #ffffff;
         --ui-nav-bg: transparent;
-        --ui-glass: rgba(255, 255, 255, .86);
-        --ui-glass-strong: rgba(255, 255, 255, .95);
-        --ui-ink: #14161a;
-        --ui-heading: #14161a;
-        --ui-muted: #6c727f;
-        --ui-subtle: #9aa0ad;
-        --ui-line: rgba(20, 22, 26, .072);
-        --ui-line-strong: rgba(20, 22, 26, .13);
-        --ui-accent: #e04f26;
-        --ui-accent-deep: #c53e18;
-        --ui-accent-soft: color-mix(in srgb, var(--ui-accent) 8.5%, transparent);
-        --ui-accent-stroke: color-mix(in srgb, var(--ui-accent) 22%, transparent);
-        --ui-accent-glow: color-mix(in srgb, var(--ui-accent) 26%, transparent);
+        --ui-glass: rgba(255, 255, 255, .92);
+        --ui-glass-strong: rgba(255, 255, 255, .98);
+        --ui-ink: #111318;
+        --ui-heading: #1c1f26;
+        --ui-muted: #5c6370;
+        --ui-subtle: #8b93a2;
+        --ui-line: #eaecef;
+        --ui-line-strong: #d9dde5;
+        --ui-accent: #266df0;
+        --ui-accent-deep: #1d58cc;
+        --ui-accent-soft: color-mix(in srgb, var(--ui-accent) 8%, transparent);
+        --ui-accent-stroke: color-mix(in srgb, var(--ui-accent) 24%, transparent);
+        --ui-accent-glow: color-mix(in srgb, var(--ui-accent) 22%, transparent);
         --ui-on-accent: #ffffff;
         --ui-focus: var(--ui-accent);
         --ui-action-bg: var(--ui-accent);
         --ui-action-fg: var(--ui-on-accent);
-        --ui-ai-accent: #5e54e8;
-        --ui-ai-soft: rgba(94, 84, 232, .085);
-        --ui-ai-stroke: rgba(94, 84, 232, .22);
-        --ui-boss-accent: #1f4b99;
-        --ui-boss-soft: rgba(31, 75, 153, .085);
-        --ui-boss-stroke: rgba(31, 75, 153, .22);
-        --ui-success: #15803d;
-        --ui-success-soft: rgba(21, 128, 61, .09);
-        --ui-danger: #d93025;
-        --ui-danger-soft: rgba(217, 48, 37, .09);
-        --ui-warning: #b45309;
-        --ui-warning-text: #a14b08;
+        --ui-ai-accent: #4f46e5;
+        --ui-ai-soft: rgba(79, 70, 229, .08);
+        --ui-ai-stroke: rgba(79, 70, 229, .24);
+        --ui-boss-accent: #266df0;
+        --ui-boss-soft: rgba(38, 109, 240, .08);
+        --ui-boss-stroke: rgba(38, 109, 240, .24);
+        --ui-teal: #0d9488;
+        --ui-teal-soft: rgba(13, 148, 136, .08);
+        --ui-teal-stroke: rgba(13, 148, 136, .24);
+        --ui-success: #18a058;
+        --ui-success-soft: rgba(24, 160, 88, .08);
+        --ui-danger: #e5484d;
+        --ui-danger-soft: rgba(229, 72, 77, .08);
+        --ui-warning: #d97706;
+        --ui-warning-text: #b45309;
         --ui-success-text: #15803d;
-        --ui-danger-text: #c92a22;
-        --ui-scrim: rgba(20, 22, 26, .16);
-        --ui-backdrop: rgba(20, 22, 26, .24);
-        --ui-shadow: 0 1px 1px rgba(20, 22, 26, .025), 0 8px 24px -12px rgba(20, 22, 26, .09);
-        --ui-shadow-pill: 0 2px 6px rgba(20, 22, 26, .06), 0 12px 30px -8px rgba(20, 22, 26, .15), inset 0 1px 0 rgba(255, 255, 255, .92);
-        --ui-shadow-popover: 0 4px 12px rgba(20, 22, 26, .06), 0 28px 60px -16px rgba(20, 22, 26, .2), inset 0 1px 0 rgba(255, 255, 255, .95);
-        --ui-login-shadow: 0 4px 14px rgba(20, 22, 26, .05), 0 24px 56px -18px rgba(20, 22, 26, .16);
+        --ui-danger-text: #d93025;
+        --ui-scroll-track: #ffffff;
+        --ui-scroll-thumb: #e2e8f0;
+        --ui-scroll-thumb-hover: #cbd5e1;
+        --ui-scrim: rgba(17, 19, 24, .18);
+        --ui-backdrop: rgba(17, 19, 24, .26);
+        --ui-shadow: 0 1px 2px rgba(17, 19, 24, .035), 0 6px 20px -12px rgba(17, 19, 24, .08);
+        --ui-shadow-pill: 0 2px 6px rgba(17, 19, 24, .05), 0 10px 26px -10px rgba(17, 19, 24, .12);
+        --ui-shadow-popover: 0 4px 12px rgba(17, 19, 24, .06), 0 24px 52px -16px rgba(17, 19, 24, .16);
+        --ui-login-shadow: 0 4px 14px rgba(17, 19, 24, .05), 0 20px 48px -18px rgba(17, 19, 24, .14);
         --ui-qr-bg: #ffffff;
-        --ui-r-island: 16px;
+        --ui-r-island: 12px;
         --ui-spring: cubic-bezier(.32, 1.18, .45, 1);
         --ui-smooth: cubic-bezier(.22, 1, .36, 1);
       }
       .sales-native[data-theme="dark"] {
-        --ui-canvas: #0b0c0f;
-        --ui-bg: #13151b;
-        --ui-surface: #191c24;
-        --ui-recessed: #1e222c;
-        --ui-hover: rgba(255, 255, 255, .065);
-        --ui-rail-bg: rgba(19, 21, 27, .9);
+        --ui-canvas: #0b0c0e;
+        --ui-bg: #0b0c0e;
+        --ui-surface: #111317;
+        --ui-recessed: #16181d;
+        --ui-hover: #1e2128;
+        --ui-rail-bg: #111317;
         --ui-nav-bg: transparent;
-        --ui-glass: rgba(19, 21, 27, .88);
-        --ui-glass-strong: rgba(25, 28, 36, .95);
-        --ui-ink: #f1f3f7;
-        --ui-heading: #f6f7fa;
+        --ui-glass: rgba(17, 19, 23, .92);
+        --ui-glass-strong: rgba(22, 24, 29, .96);
+        --ui-ink: #f3f4f6;
+        --ui-heading: #e4e6eb;
         --ui-muted: #98a0ad;
         --ui-subtle: #6d7482;
-        --ui-line: rgba(255, 255, 255, .08);
-        --ui-line-strong: rgba(255, 255, 255, .14);
-        --ui-accent: #f26d43;
-        --ui-accent-deep: #d9552c;
-        --ui-accent-soft: color-mix(in srgb, var(--ui-accent) 14%, transparent);
-        --ui-accent-stroke: color-mix(in srgb, var(--ui-accent) 30%, transparent);
-        --ui-accent-glow: color-mix(in srgb, var(--ui-accent) 32%, transparent);
+        --ui-line: #1e2128;
+        --ui-line-strong: #2b303a;
+        --ui-accent: #5c9dff;
+        --ui-accent-deep: #3b82f6;
+        --ui-accent-soft: color-mix(in srgb, var(--ui-accent) 13%, transparent);
+        --ui-accent-stroke: color-mix(in srgb, var(--ui-accent) 28%, transparent);
+        --ui-accent-glow: color-mix(in srgb, var(--ui-accent) 30%, transparent);
         --ui-on-accent: #ffffff;
-        --ui-focus: #ff8a65;
+        --ui-focus: #82b1ff;
         --ui-action-bg: var(--ui-accent);
         --ui-action-fg: #ffffff;
-        --ui-ai-accent: #8c84ff;
-        --ui-ai-soft: rgba(140, 132, 255, .14);
-        --ui-ai-stroke: rgba(140, 132, 255, .3);
-        --ui-boss-accent: #6c9eff;
-        --ui-boss-soft: rgba(108, 158, 255, .14);
-        --ui-boss-stroke: rgba(108, 158, 255, .3);
-        --ui-success: #34d399;
-        --ui-success-soft: rgba(52, 211, 153, .13);
+        --ui-ai-accent: #a5b4fc;
+        --ui-ai-soft: rgba(165, 180, 252, .12);
+        --ui-ai-stroke: rgba(165, 180, 252, .28);
+        --ui-boss-accent: #5c9dff;
+        --ui-boss-soft: rgba(92, 157, 255, .12);
+        --ui-boss-stroke: rgba(92, 157, 255, .28);
+        --ui-teal: #5eead4;
+        --ui-teal-soft: rgba(94, 234, 212, .12);
+        --ui-teal-stroke: rgba(94, 234, 212, .28);
+        --ui-success: #30c472;
+        --ui-success-soft: rgba(48, 196, 114, .12);
         --ui-danger: #f87171;
         --ui-danger-soft: rgba(248, 113, 113, .13);
-        --ui-warning: #fbbf24;
+        --ui-warning: #f59e0b;
         --ui-warning-text: #fcd34d;
         --ui-success-text: #6ee7b7;
         --ui-danger-text: #fca5a5;
+        --ui-scroll-track: #111317;
+        --ui-scroll-thumb: #394150;
+        --ui-scroll-thumb-hover: #536074;
         --ui-backdrop: rgba(0, 0, 0, .56);
         --ui-shadow: 0 0 0 1px rgba(255, 255, 255, .06), 0 12px 32px rgba(0, 0, 0, .38);
         --ui-shadow-pill: 0 2px 8px rgba(0, 0, 0, .35), 0 14px 32px rgba(0, 0, 0, .48), inset 0 1px 0 rgba(255, 255, 255, .08);
@@ -2733,14 +2745,14 @@ function screenshotDraftImages(item, localFiles) {
       /* Preserve selected states in older embedded browsers. */
       @supports not (color: color-mix(in srgb, red, transparent)) {
         .sales-native {
-          --ui-accent-soft: rgba(224, 79, 38, .085);
-          --ui-accent-stroke: rgba(224, 79, 38, .22);
-          --ui-accent-glow: rgba(224, 79, 38, .26);
+          --ui-accent-soft: rgba(38, 109, 240, .08);
+          --ui-accent-stroke: rgba(38, 109, 240, .24);
+          --ui-accent-glow: rgba(38, 109, 240, .22);
         }
         .sales-native[data-theme="dark"] {
-          --ui-accent-soft: rgba(242, 109, 67, .14);
-          --ui-accent-stroke: rgba(242, 109, 67, .3);
-          --ui-accent-glow: rgba(242, 109, 67, .32);
+          --ui-accent-soft: rgba(92, 157, 255, .13);
+          --ui-accent-stroke: rgba(92, 157, 255, .28);
+          --ui-accent-glow: rgba(92, 157, 255, .3);
         }
       }
       /* End office theme */
@@ -2939,6 +2951,23 @@ function screenshotDraftImages(item, localFiles) {
       }
 
       .sales-native *, .sales-native *::before, .sales-native *::after { box-sizing: border-box; }
+      .sales-native, .sales-native * {
+        scrollbar-width: thin;
+        scrollbar-color: var(--ui-scroll-thumb, #e2e8f0) var(--ui-scroll-track, #ffffff);
+      }
+      .sales-native::-webkit-scrollbar, .sales-native *::-webkit-scrollbar { width: 8px; height: 8px; }
+      .sales-native::-webkit-scrollbar-track, .sales-native *::-webkit-scrollbar-track { background: var(--ui-scroll-track, #ffffff); }
+      .sales-native::-webkit-scrollbar-thumb, .sales-native *::-webkit-scrollbar-thumb {
+        background: var(--ui-scroll-thumb, #e2e8f0);
+        border: 2px solid var(--ui-scroll-track, #ffffff);
+        border-radius: 999px;
+      }
+      .sales-native::-webkit-scrollbar-thumb:hover, .sales-native *::-webkit-scrollbar-thumb:hover {
+        background: var(--ui-scroll-thumb-hover, #cbd5e1);
+      }
+      @supports selector(::-webkit-scrollbar) {
+        .sales-native, .sales-native * { scrollbar-width: auto; scrollbar-color: auto; }
+      }
       .sales-glyph { flex: none; display: inline-block; }
 
       /* Full-bleed architectural canvas — blends natively beside Harness left sidebar */
@@ -2947,11 +2976,7 @@ function screenshotDraftImages(item, localFiles) {
         min-height: 100%;
         display: flex;
         flex-direction: column;
-      ${v10Ui ? `
-        background: var(--ui-canvas);
-      ` : `
         background: var(--bg);
-      `}
       }
 
       /* Single-Row 48px Attio Sticky Command Topbar (Exact Boss Board Twin) */
@@ -3511,22 +3536,60 @@ function screenshotDraftImages(item, localFiles) {
         border-top: 1px solid var(--line); border-bottom: 0; background: var(--surface); font-weight: 600;
       }
 
-      /* Visual Reports Funnel Strip & Inline Cell Comparison Bars */
+      /* Visual Reports Funnel Strip (Boss Board 3px Top Semantic Accent Twin) & Inline Cell Bars */
       .sales-report-funnel {
         padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--radius);
-        background: var(--bg); display: grid; gap: 10px;
+        background: var(--bg); display: grid; gap: 12px;
       }
       .sales-funnel-steps {
-        display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px;
+        display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+        border: 1px solid var(--line); border-radius: 9px; overflow: hidden; background: var(--bg);
       }
       .sales-funnel-step {
-        padding: 10px 12px; border-radius: 8px; background: var(--surface); border: 1px solid var(--line);
+        padding: 13px 16px; background: var(--bg);
+        border-left: 1px solid var(--line);
+        box-shadow: inset 0 3px var(--step-accent, var(--blue));
         display: grid; gap: 5px;
       }
-      .sales-funnel-step-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11.5px; color: var(--muted); }
-      .sales-funnel-step strong { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; color: var(--ink); }
-      .ds-metric-label { display:inline-flex; align-items:center; color:var(--muted); font-size:13px; gap:6px; }
-      .ds-metric-label svg { width:15px; height:15px; color:var(--blue); }
+      .sales-funnel-step:first-child { border-left: 0; }
+      .sales-funnel-step[data-tone="blue"] { --step-accent: var(--blue); }
+      .sales-funnel-step[data-tone="green"] { --step-accent: var(--green); }
+      .sales-funnel-step[data-tone="teal"] { --step-accent: var(--ui-teal, #0d9488); }
+      .sales-funnel-step[data-tone="indigo"] { --step-accent: var(--ui-ai-accent, #4f46e5); }
+      .sales-funnel-step[data-tone="orange"] { --step-accent: var(--orange); }
+      .sales-funnel-step[data-tone="red"] { --step-accent: var(--red); }
+      .sales-funnel-step-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; color: var(--muted); }
+      .sales-funnel-step strong { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; color: var(--step-accent, var(--ink)); }
+      .ds-metric-label { display:inline-flex; align-items:center; color:var(--muted); font-size:12.5px; gap:6px; font-weight: 500; }
+      .ds-metric-label svg { width:14px; height:14px; color:var(--step-accent, var(--blue)); }
+      .sales-redline-kpi-band {
+        display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+        border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden;
+        background: var(--bg); margin-bottom: 12px;
+      }
+      .sales-redline-kpi-band .sales-funnel-step { padding: 13px 16px; }
+      .sales-team-cohort-grid {
+        display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;
+      }
+      .sales-team-cohort-card {
+        padding: 12px 14px; border: 1px solid var(--line); border-radius: 9px;
+        background: var(--surface); display: grid; gap: 6px;
+      }
+      .sales-team-cohort-nums {
+        display: flex; flex-wrap: wrap; gap: 10px 16px; font-size: 12px; color: var(--muted);
+      }
+      .sales-team-cohort-nums b { font-size: 15px; color: var(--heading); margin-right: 3px; font-variant-numeric: tabular-nums; }
+      @media (max-width: 1020px) {
+        .sales-funnel-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .sales-funnel-step:nth-child(3) { border-left: 0; border-top: 1px solid var(--line); }
+        .sales-funnel-step:nth-child(4) { border-top: 1px solid var(--line); }
+        .sales-team-cohort-grid { grid-template-columns: 1fr; }
+      }
+      @media (max-width: 680px) {
+        .sales-funnel-steps, .sales-redline-kpi-band { grid-template-columns: 1fr; }
+        .sales-funnel-step, .sales-redline-kpi-band .sales-funnel-step { border-left: 0; border-top: 1px solid var(--line); }
+        .sales-funnel-step:first-child, .sales-redline-kpi-band .sales-funnel-step:first-child { border-top: 0; }
+      }
       .ds-setup-hint { display:grid; justify-items:start; gap:8px; padding:18px; background:var(--surface); border-radius:10px; border:1px solid var(--line); }
       .ds-setup-hint strong { font-size:14px; }
       .sales-cell-bar { display: grid; gap: 4px; min-width: 72px; }
@@ -4117,7 +4180,9 @@ function screenshotDraftImages(item, localFiles) {
         flex: none;
         display: flex;
         justify-content: center;
-        padding: 8px 12px 0;
+        padding: 7px 14px;
+        border-bottom: 1px solid var(--line);
+        background: var(--surface);
         position: relative;
         z-index: 40;
       }
@@ -4125,13 +4190,13 @@ function screenshotDraftImages(item, localFiles) {
         position: relative;
         overflow: visible;
         max-width: 100%;
-        border: 1px solid var(--ui-hairline-strong, var(--blue-stroke));
-        border-radius: var(--ui-r-pill, 999px);
+        border: 1px solid var(--line-strong);
+        border-radius: 999px;
         background: var(--bg);
-        box-shadow: var(--ui-shadow-pill, 0 8px 24px -10px rgba(20, 22, 26, .16));
+        box-shadow: 0 1px 3px rgba(17, 19, 24, .05);
         color: var(--heading);
         font-size: 12.5px;
-        transition: box-shadow .22s var(--ui-spring, ease), border-color .18s ease;
+        transition: box-shadow .18s ease, border-color .16s ease;
       }
       .sales-visual .cohort-review:hover {
         border-color: color-mix(in srgb, var(--ui-accent, var(--blue)) 32%, var(--line-strong));
@@ -4290,7 +4355,7 @@ function screenshotDraftImages(item, localFiles) {
       @media(pointer:coarse){.sales-visual .call-gap { opacity:1; min-height:32px; margin-block:-4px; }}
 
       .sales-visual {
-        font-size: 13px; line-height: 1.54; background: var(--ui-canvas, var(--bg)); color: var(--ink);
+        font-size: 13px; line-height: 1.54; background: var(--bg); color: var(--ink);
         font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased;
         display: flex; flex-direction: column; flex: 1; min-height: 0; position: relative;
       }
@@ -4350,7 +4415,7 @@ function screenshotDraftImages(item, localFiles) {
         .sales-visual .v-archive-label,.sales-visual .v-archive-link svg:last-child:not(:only-child) { display:none; }
       }
       .sales-visual .v-people { overflow-anchor: none; }
-      .sales-visual .v-outside { padding: 6px 12px; color: var(--muted); background: var(--surface); }
+      .sales-visual .v-outside { padding: 8px 12px; color: var(--muted); background: var(--surface); display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
       .sales-visual .v-only-filter { margin-left: 0; }
       .sales-visual .v-people .rowTime { flex-shrink: 0; }
       @media(max-width:745px) {
@@ -4440,17 +4505,18 @@ function screenshotDraftImages(item, localFiles) {
       .sales-visual .tabs button:not(.on):hover { color: var(--ink); }
       .sales-visual .container {
         display: grid; min-height: 0; flex: 1;
-        padding: 8px 10px 10px;
-        gap: 10px;
-        grid-template-columns: var(--left, 260px) minmax(0, 1fr) 316px;
+        padding: 0;
+        gap: 0;
+        grid-template-columns: var(--left, 282px) minmax(0, 1fr) 316px;
         position: relative;
+        background: var(--bg);
       }
-      .sales-visual .container.hideR { grid-template-columns: var(--left, 260px) minmax(0, 1fr); }
+      .sales-visual .container.hideR { grid-template-columns: var(--left, 282px) minmax(0, 1fr); }
       .sales-visual .hideR aside.dossier-island { display: none; }
-      /* 第三浮岛：核心情报归纳 */
+      /* 第三栏：核心情报归纳（纯白细线分栏） */
       .sales-visual .dossier-island {
-        border-left: 0;
-        background: var(--ui-surface, var(--bg));
+        border-left: 1px solid var(--line);
+        background: var(--bg);
       }
       .sales-visual .dos-head {
         flex: none;
@@ -4589,15 +4655,15 @@ function screenshotDraftImages(item, localFiles) {
       .sales-visual .v-transfer-card { padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); display: flex; flex-direction: column; gap: 6px; }
       .sales-visual .col {
         display: flex; flex-direction: column; min-height: 0; min-width: 0;
-        background: var(--ui-surface, var(--bg));
-        border: 1px solid var(--ui-hairline, var(--line));
-        border-radius: var(--ui-r-island, 16px);
-        box-shadow: var(--ui-shadow, none);
+        background: var(--bg);
+        border: 0;
+        border-radius: 0;
+        box-shadow: none;
         overflow: hidden;
         position: relative;
       }
-      .sales-visual .scroll { overflow-y: auto; min-height: 0; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; flex: 1; }
-      .sales-visual .customers { border-right: 0; }
+      .sales-visual .scroll { overflow-y: auto; min-height: 0; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--ui-scroll-thumb, var(--line-strong)) var(--ui-scroll-track, transparent); flex: 1; }
+      .sales-visual .customers { border-right: 1px solid var(--line); }
       .sales-visual .leftTop { padding: 13px 13px 0; border-bottom: 1px solid var(--line); }
       .sales-visual .seg { display: flex; padding: 3px; background: var(--well); border: 1px solid var(--line); border-radius: 10px; gap: 2px; margin-bottom: 10px; }
       .sales-visual .seg button { border: 0; flex: 1; background: none; color: var(--muted); line-height: 18px; min-height: 26px; padding: 2px 6px; border-radius: 7px; }
@@ -4628,7 +4694,8 @@ function screenshotDraftImages(item, localFiles) {
       .sales-visual .person small { font-size: 11.5px; font-weight: 400; }
       .sales-visual .avatar { height: 31px; width: 31px; border-radius: 10px; background: var(--well); color: var(--muted); justify-content: center; flex: none; font-size: 13px; font-weight: 600; }
       .sales-visual .on .avatar { background: var(--bg); color: var(--focus); border: 1px solid var(--blue-stroke); }
-      .sales-visual .afoot { border-top: 1px solid var(--line); padding: 7px 13px; font-size: 12px; color: var(--muted); background: var(--surface); }
+      .sales-visual .afoot { border-top: 1px solid var(--line); padding: 7px 10px; font-size: 12px; color: var(--muted); background: var(--surface); gap: 4px; }
+      .sales-visual .afoot > span, .sales-visual .afoot [role="status"] { white-space: nowrap; flex: none; }
       .sales-visual .sash { position: absolute; top: 0; bottom: 0; width: 7px; cursor: col-resize; touch-action: none; z-index: 2; }
       .sales-visual .sash:hover { background: var(--blue-soft); }
       .sales-visual .customers .sash { right: -4px; }
@@ -4732,7 +4799,7 @@ function screenshotDraftImages(item, localFiles) {
       .sales-visual .mob, .sales-visual .narrow { display: none; }
       .sales-visual .scrim { display: none; }
       @media(max-width:1200px) {
-        .sales-visual .container { grid-template-columns: var(--left, 246px) minmax(0, 1fr) 292px; gap: 8px; padding: 8px; }
+        .sales-visual .container { grid-template-columns: var(--left, 246px) minmax(0, 1fr) 292px; gap: 0; padding: 0; }
         .sales-visual .container.hideR { grid-template-columns: var(--left, 246px) minmax(0, 1fr); }
         .sales-visual .top { padding: 0 11px; gap: 8px; }
         .sales-visual .top .tabs { gap: 11px; }
@@ -4772,8 +4839,8 @@ function screenshotDraftImages(item, localFiles) {
         .sales-visual .controls { gap: 2px; }
       }
       @media(max-width:745px) {
-        .sales-visual .container, .sales-visual .container.hideR { grid-template-columns: minmax(0,1fr); padding: 4px; gap: 0; }
-        .sales-visual .col { border-radius: 12px; }
+        .sales-visual .container, .sales-visual .container.hideR { grid-template-columns: minmax(0,1fr); padding: 0; gap: 0; }
+        .sales-visual .col { border-radius: 0; }
         .sales-visual .customers { display: none; }
         .sales-visual .container.showL .customers { display: flex; position: absolute; inset: 4px auto 4px 4px; z-index: 8; width: min(340px,92%); box-shadow: var(--ui-shadow-popover, 0 22px 54px -18px rgba(20, 22, 26, .24)); }
         .sales-visual .container.showL .scrim { display: block; position: absolute; inset: 0; z-index: 5; background: var(--ui-scrim); }
@@ -4938,7 +5005,7 @@ function screenshotDraftImages(item, localFiles) {
         .sales-visual .v-archive-label,.sales-visual .v-archive-link svg:last-child:not(:only-child) { display:none; }
       }
       .sales-visual .v-people { overflow-anchor: none; }
-      .sales-visual .v-outside { padding: 6px 12px; color: var(--muted); background: var(--surface); }
+      .sales-visual .v-outside { padding: 8px 12px; color: var(--muted); background: var(--surface); display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
       .sales-visual .v-only-filter { margin-left: 0; }
       .sales-visual .v-people .rowTime { flex-shrink: 0; }
       @media(max-width:745px) {
@@ -6494,10 +6561,10 @@ function screenshotDraftImages(item, localFiles) {
       const count = (key,unit) => metric(key) === null ? '—' : metric(key).toLocaleString('zh-CN') + ' ' + unit;
       const amount = (key,alternate) => metric(key,alternate) === null ? '—' : '¥' + metric(key,alternate).toLocaleString('zh-CN');
       return [
-        ['新加好友',count('wechatAdded','位'),'本期新增客户','users'],
-        ['有效沟通',count('communicationConfirmed','位'),'按客户去重','message-circle'],
-        ['打电话',count('phoneCalls','通'),'本期已计入','phone-call'],
-        ['确认成交',amount('saleAmount','salesAmount'),count('sales','单') + ' · 收款 ' + amount('paymentAmount','paidAmount'),'circle-check'],
+        ['新加好友',count('wechatAdded','位'),'本期新增客户','users','blue'],
+        ['有效沟通',count('communicationConfirmed','位'),'按客户去重','message-circle','green'],
+        ['打电话',count('phoneCalls','通'),'本期已计入','phone-call','teal'],
+        ['确认成交',amount('saleAmount','salesAmount'),count('sales','单') + ' · 收款 ' + amount('paymentAmount','paidAmount'),'circle-check','indigo'],
       ];
     }
     function ReportMetrics({ totals, title = '当日数据', uploaded, total }) {
@@ -6506,10 +6573,81 @@ function screenshotDraftImages(item, localFiles) {
           h('strong',{style:{fontSize:'14px',color:'var(--heading)'}},title),
           total === 0 ? caption('暂无应传日报') : h(ReadCount,{title:'已传日报',value:uploaded,total})),
         h('div',{className:'sales-funnel-steps'},
-          ...reportMetrics(totals).map(([name,value,desc,icon]) =>
-            h('div',{key:name,className:'sales-funnel-step'},
+          ...reportMetrics(totals).map(([name,value,desc,icon,tone]) =>
+            h('div',{key:name,className:'sales-funnel-step','data-tone':tone || 'blue'},
               h('div',{className:'sales-funnel-step-head'},h('span',{className:'ds-metric-label'},visIcon(icon),name)),
               h('strong',null,value),h('span',{className:'sales-label'},desc)))));
+    }
+
+    // 团队历史批次核验（对接 GET /sales/m-api/team-cohort/history；未开灰度开关或无权时自动静默隐藏）
+    function TeamCohortHistorySection({ defaultDate, maxDate }) {
+      const [queryDate, setQueryDate] = useState(defaultDate || '');
+      const [state, setState] = useState({ status: 'idle', data: null, error: '' });
+      useEffect(() => {
+        if (defaultDate && !queryDate) setQueryDate(defaultDate);
+      }, [defaultDate, queryDate]);
+      useEffect(() => {
+        const controller = new AbortController();
+        setState(prev => ({ ...prev, status: prev.data ? 'refreshing' : 'loading', error: '' }));
+        const qs = queryDate ? '?date=' + encodeURIComponent(queryDate) : '';
+        v2Request('/team-cohort/history' + qs, { signal: controller.signal }).then(result => {
+          if (controller.signal.aborted) return;
+          if (!result || !Array.isArray(result.batches)) {
+            setState({ status: 'hidden', data: null, error: '' });
+            return;
+          }
+          setState({ status: 'ready', data: result, error: '' });
+        }).catch(failure => {
+          if (controller.signal.aborted) return;
+          if (failure?.status === 404 || failure?.status === 403) {
+            setState({ status: 'hidden', data: null, error: '' });
+          } else {
+            setState({ status: 'error', data: null, error: failure?.message || '历史批次暂不可用' });
+          }
+        });
+        return () => controller.abort();
+      }, [queryDate]);
+      if (state.status === 'idle' || state.status === 'hidden') return null;
+      const batch = state.data?.batches?.[0] || null;
+      const statusText = batch?.status === 'ok' ? '证据连续' : batch?.status === 'partial' ? '部分待补核' : '暂不可用';
+      const statusTone = batch?.status === 'ok' ? 'green' : batch?.status === 'partial' ? 'orange' : '';
+      const renderSide = (title, stats, extra) => h('div', { className: 'sales-team-cohort-card' },
+        h('strong', { style: { fontSize: '12.5px', color: 'var(--heading)' } }, title),
+        stats ? h('div', { className: 'sales-team-cohort-nums' },
+          h('span', null, h('b', null, stats.total ?? 0), '进线'),
+          h('span', null, h('b', null, stats.followed ?? 0), '有跟进依据'),
+          h('span', null, h('b', null, stats.attemptOnly ?? 0), '仅尝试'),
+          h('span', null, h('b', null, stats.noEvidence ?? 0), '暂无依据'),
+          h('span', null, h('b', null, stats.actionable ?? 0), '可复核'),
+          extra) : caption('该日期暂无可核验记录'));
+      return h('details', { className: 'sales-disclosure' },
+        h('summary', null, '团队历史批次归因核验' + (batch?.businessDate ? '（' + batch.businessDate + ' · ' + statusText + '）' : '')),
+        h('div', { className: 'sales-toolbar' },
+          h('label', { className: 'sales-label' }, '已截日批次 ',
+            h('input', {
+              type: 'date', value: queryDate || batch?.businessDate || '', max: maxDate || undefined,
+              onChange: event => { if (event.target.value) setQueryDate(event.target.value); },
+            })),
+          batch && h('span', { className: 'sales-pill', 'data-tone': statusTone || undefined }, statusText)),
+        state.status === 'loading' && h(ReadStatus, { text: '正在读取团队历史批次…', compact: true }),
+        state.status === 'error' && caption(state.error, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
+        batch && h(Fragment, null,
+          h('div', { className: 'sales-team-cohort-grid' },
+            renderSide('按获客归因（进线当日归属）', batch.acquisitionAttribution,
+              batch.acquisitionAttribution?.transferredOut > 0 && h('span', null, h('b', null, batch.acquisitionAttribution.transferredOut), '后续转出')),
+            renderSide('按处理归因（当前接手负责）', batch.handlingAttribution,
+              batch.handlingAttribution?.transferredIn > 0 && h('span', null, h('b', null, batch.handlingAttribution.transferredIn), '转入承接'))),
+          Array.isArray(batch.byTeam) && batch.byTeam.length > 0 && h('div', { className: 'sales-daily-table' },
+            h('table', { 'aria-label': '按团队归因拆解' },
+              h('thead', null, h('tr', null, ...['团队', '获客进线', '获客有依据', '处理承接', '处理有依据', '可复核'].map(label =>
+                h('th', { key: label, scope: 'col' }, label)))),
+              h('tbody', null, ...batch.byTeam.map(row => h('tr', { key: row.teamId },
+                h('th', { scope: 'row' }, row.teamId),
+                h('td', null, row.acquisitionAttribution?.total ?? 0),
+                h('td', null, row.acquisitionAttribution?.followed ?? 0),
+                h('td', null, row.handlingAttribution?.total ?? 0),
+                h('td', null, row.handlingAttribution?.followed ?? 0),
+                h('td', null, row.handlingAttribution?.actionable ?? 0))))))));
     }
 
     function reportBarCell(val, maxVal, tone = '', isMoney = false) {
@@ -6775,6 +6913,10 @@ function screenshotDraftImages(item, localFiles) {
                 h('td', null, row.from?.name || '?'), h('td', null, row.to?.name || '?'),
                 h('td', null, row.via + (row.by ? ' · ' + row.by : '')))))))
             : caption('暂无客户移交记录。离职自动交接与工作台转交均会记录在此。')),
+        role === 'manager' && teamMode && h(TeamCohortHistorySection, {
+          defaultDate: date < report.today ? date : yesterday,
+          maxDate: yesterday,
+        }),
         allowBackfill && showBackfill && h(DailyBackfillCard, { onDone: () => setRevision(value => value + 1) }),
         caption('有效沟通按上传或保存日统计，新增聊天截图、跟进记录、录音或核实的通话转录，同一客户每天计一次。打电话只按录音和核实的通话转录去重计次。成交按确认时间计。'));
     }
@@ -8202,9 +8344,9 @@ let coachTempShotId = 0;
         width: 100%;
         display: flex;
         flex-direction: column;
-        padding: 8px 10px 10px;
-        gap: 10px;
-        background: var(--ui-canvas, var(--bg));
+        padding: 0;
+        gap: 0;
+        background: var(--bg);
         color: var(--ink);
         position: relative;
         overflow: hidden;
@@ -8212,11 +8354,12 @@ let coachTempShotId = 0;
       .cx-topbar {
         flex: none;
         min-height: 50px;
-        padding: 8px 18px;
-        border: 1px solid var(--ui-hairline, var(--line));
-        border-radius: var(--ui-r-island, 16px);
-        background: var(--ui-surface, var(--bg));
-        box-shadow: var(--ui-shadow, none);
+        padding: 10px 20px;
+        border: 0;
+        border-bottom: 1px solid var(--line);
+        border-radius: 0;
+        background: var(--bg);
+        box-shadow: none;
         display: flex;
         align-items: center;
         justify-content: space-between;
@@ -8228,7 +8371,7 @@ let coachTempShotId = 0;
         gap: 8px;
         min-width: 0;
       }
-      .cx-topbar-title > svg { color: var(--ui-ai-accent, var(--purple)); }
+      .cx-topbar-title > svg { color: var(--ui-ai-accent, var(--blue)); }
       .cx-topbar-title h1 {
         margin: 0;
         font-size: 15.5px;
@@ -8250,10 +8393,10 @@ let coachTempShotId = 0;
         flex-direction: column;
         position: relative;
         overflow: hidden;
-        background: var(--ui-surface, var(--bg));
-        border: 1px solid var(--ui-hairline, var(--line));
-        border-radius: var(--ui-r-island, 16px);
-        box-shadow: var(--ui-shadow, none);
+        background: var(--bg);
+        border: 0;
+        border-radius: 0;
+        box-shadow: none;
       }
       .cx-stream {
         flex: 1;
@@ -8261,7 +8404,7 @@ let coachTempShotId = 0;
         overflow-y: auto;
         overscroll-behavior: contain;
         scrollbar-width: thin;
-        scrollbar-color: var(--line-strong) transparent;
+        scrollbar-color: var(--ui-scroll-thumb, var(--line-strong)) var(--ui-scroll-track, transparent);
       }
       .cx-stream-inner {
       ` : `
@@ -8787,15 +8930,16 @@ let coachTempShotId = 0;
       .cx-suggestions-compact .cx-sug { width: auto; max-width: 260px; flex: none; min-height: 26px; padding: 2px 0; border: 0; font-size: 12.5px; color: var(--muted); }
       .cx-suggestions-compact .cx-sug:hover:not(:disabled) { background: none; }
 
-      /* 右侧画像栏（独立浮岛） */
-      .cx-main { flex: 1; min-height: 0; display: flex; gap: 10px; position: relative; }
+      /* 右侧画像栏（细线分栏） */
+      .cx-main { flex: 1; min-height: 0; display: flex; gap: 0; position: relative; }
       .cx-main > .cx-body { min-width: 0; }
       .cx-rail {
         width: 344px; flex: none; min-height: 0;
-        border: 1px solid var(--ui-hairline, var(--line));
-        border-radius: var(--ui-r-island, 16px);
-        background: var(--ui-surface, var(--bg));
-        box-shadow: var(--ui-shadow, none);
+        border: 0;
+        border-left: 1px solid var(--line);
+        border-radius: 0;
+        background: var(--bg);
+        box-shadow: none;
         display: flex; flex-direction: column; overflow: hidden; overflow-wrap: anywhere;
       }
       .cx-shell[data-narrow] .cx-rail { position: absolute; inset: 0 0 0 auto; z-index: 6; width: min(360px, 100%); box-shadow: var(--ui-shadow-popover, -12px 0 36px rgba(15, 17, 21, 0.16)); }
@@ -8804,7 +8948,7 @@ let coachTempShotId = 0;
       .cx-rail-head h2 { font-size: 15.5px; }
       .cx-rail-head .row > :not(h2) { flex: none; }
       .cx-rail-head p { margin-top: 2px; padding-right: 8px; font-size: 13px; color: var(--muted); }
-      .cx-rail-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 20px 20px; display: grid; gap: 14px; align-content: start; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+      .cx-rail-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 20px 20px; display: grid; gap: 14px; align-content: start; scrollbar-width: thin; scrollbar-color: var(--ui-scroll-thumb, var(--line-strong)) var(--ui-scroll-track, transparent); }
       .cx-rail-note {
         width: 100%;
         display: flex;
@@ -9233,8 +9377,8 @@ let coachTempShotId = 0;
       }
 
       @media (max-width: 640px) {
-        .cx-shell { padding: 4px; gap: 6px; }
-        .cx-topbar, .cx-body, .cx-rail { border-radius: 12px; }
+        .cx-shell { padding: 0; gap: 0; }
+        .cx-topbar, .cx-body, .cx-rail { border-radius: 0; }
         .cx-topbar { padding: 8px 12px; }
         .cx-stream-inner { padding: 16px 12px 20px; gap: 18px; }
         .cx-dock { padding: 8px 12px 12px; }
@@ -9260,16 +9404,16 @@ let coachTempShotId = 0;
       }
       `}
 
-      /* 两种外壳共用的军师分区 */
+      /* 两种外壳共用的军师分区（统一信任蓝 + 靛蓝语义） */
       .cx-shell {
-        --cx-kb: #1E5F99;
-        --cx-reply: #bd4936;
+        --cx-kb: var(--ui-accent, #266df0);
+        --cx-reply: var(--ui-ai-accent, #4f46e5);
         --cx-tone: var(--cx-kb);
         --cx-tint: color-mix(in srgb, var(--cx-tone) 8%, var(--card));
-        --cx-line: color-mix(in srgb, var(--cx-tone) 29%, var(--card));
+        --cx-line: color-mix(in srgb, var(--cx-tone) 26%, var(--card));
         container: coach / inline-size;
       }
-      [data-theme=dark] .cx-shell { --cx-kb: #88c4fa; --cx-reply: #ff9d87; }
+      [data-theme=dark] .cx-shell { --cx-kb: #5c9dff; --cx-reply: #a5b4fc; }
       .cx-shell[data-mode=reply] { --cx-tone: var(--cx-reply); }
       .cx-shell .cx-topbar { flex-wrap: wrap; gap: 8px; padding: 10px 16px; }
       .cx-modes, .cx-empty .cx-suggestions {
@@ -17741,7 +17885,23 @@ function callPendingList({request,signal,onSelect,customerId}) {
         } finally { setBusy(false); }
       }
       if (forbidden) return h('section', { className: 'sales-section' }, h('h3', null, '暂无红线处置权限'), caption(forbidden));
+      const p0Count = counts?.P0 ?? (Array.isArray(alerts) ? alerts.filter(item => item.level === 'P0').length : null);
+      const p1Count = counts?.P1 ?? (Array.isArray(alerts) ? alerts.filter(item => item.level === 'P1').length : null);
+      const listCount = Array.isArray(alerts) ? alerts.length : null;
       return h(Fragment, null,
+        h('div', { className: 'sales-redline-kpi-band', 'aria-label': '红线处置摘要' },
+          h('div', { className: 'sales-funnel-step', 'data-tone': 'red' },
+            h('div', { className: 'sales-funnel-step-head' }, h('span', null, 'P0 阻断红线')),
+            h('strong', null, p0Count == null ? '—' : p0Count + ' 条'),
+            h('span', { className: 'sales-label' }, status === 'open' ? '需优先复核处置' : redlineStatuses[status])),
+          h('div', { className: 'sales-funnel-step', 'data-tone': 'orange' },
+            h('div', { className: 'sales-funnel-step-head' }, h('span', null, 'P1 话术提醒')),
+            h('strong', null, p1Count == null ? '—' : p1Count + ' 条'),
+            h('span', { className: 'sales-label' }, '承诺或表述风险')),
+          h('div', { className: 'sales-funnel-step', 'data-tone': 'blue' },
+            h('div', { className: 'sales-funnel-step-head' }, h('span', null, '当前列表记录')),
+            h('strong', null, listCount == null ? '—' : listCount + ' 条'),
+            h('span', { className: 'sales-label' }, '筛选：' + redlineStatuses[status] + (levelFilter ? ' · ' + levelFilter : '')))),
         h('div', { className: 'sales-toolbar' },
           h('div', { className: 'sales-chips', role: 'group', 'aria-label': '处置状态' },
             ...Object.entries(redlineStatuses).map(([key, label]) => h('button', { key, type: 'button', className: 'sales-chip',

@@ -77,6 +77,7 @@ export function customerCard(card) {
   };
   if (card.readOnly || card.canEdit === false) pushMicro((card.ownerName || '同事') + ' · 只读', 'tag-mini');
   if (card.contactRestricted) pushMicro('限制联系', 'attention');
+  if (card.disposition?.status === 'waived') pushMicro('无需上传', 'tag-mini');
   if (card.manualEntry === true) pushMicro('手动添加', 'tag-mini');
   if (card.grade?.reviewDue) pushMicro('待复核', 'attention');
   else if (card.gradeSuggestion || card.aiPendingSuggestion) pushMicro('AI 建议', 'attention');

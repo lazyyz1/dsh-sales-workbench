@@ -34,8 +34,9 @@ function summary(toolId, data) {
   switch (toolId) {
     case 'directives.status.v1': return statusSummary(data);
     case 'sales.summary.v1': {
-      const { period, flow, currentStock, rollingWindows } = data;
-      return { range:period.range, from:period.from, to:period.to, flow, currentStock, rollingWindows };
+      const { period, flow, currentStock, customerPool, rollingWindows } = data;
+      return { range:period.range, from:period.from, to:period.to, flow, currentStock,
+        ...(customerPool && { customerPool }), rollingWindows };
     }
     case 'sales.cohort.v1': return { companyCohort:data.companyCohort };
     case 'sales.customers.search.v1': {

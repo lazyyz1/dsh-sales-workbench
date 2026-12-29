@@ -201,8 +201,14 @@
           return [['进行中', open, 'blue'], ['已完成', c.completed, 'green'],
             ['已逾期', c.overdue, risk(c.overdue)], ['草稿', c.draft, 'indigo']];
         }
-        case 'sales.summary.v1': return [['新客', flow?.newCustomers, 'blue'], ['有效沟通', flow?.effectiveComm, 'green'],
-          ['电话', flow?.phoneCalls, 'teal'], ['确认成交', flow?.dealsConfirmed, 'indigo']];
+        case 'sales.summary.v1': return [
+          ...(data.customerPool ? [
+            ['累计总客资', data.customerPool.total, 'indigo'],
+            ['已上传材料', data.customerPool.uploadedTotal, 'teal'],
+          ] : []),
+          ['新客', flow?.newCustomers, 'blue'], ['有效沟通', flow?.effectiveComm, 'green'],
+          ['电话', flow?.phoneCalls, 'teal'], ['确认成交', flow?.dealsConfirmed, 'indigo'],
+        ];
         case 'sales.focusCustomers.v1': return [['S/A 在跟', data.totalPipeline, 'blue'], ['S 级', data.byGrade?.S, 'orange'],
           ['A 级', data.byGrade?.A, 'indigo'], ['已逾期', data.overduePipelineCount, risk(data.overduePipelineCount)],
           ['七天截图提示', data.screenshotSuggested7d, 'teal']];
@@ -228,7 +234,7 @@
       const uploadTones = { uploaded:'green', unuploaded:'orange', waived:'teal', timePending:'blue' };
       const stageTones = { new:'blue', contacting:'teal', proposal:'indigo', appointed:'blue', won:'green' };
       const pill = (label, tone) => h('span', { className:'bb-pill', 'data-tone':tone }, label);
-      const stages = { new:'新客', contacting:'沟通中', proposal:'方案中', appointed:'已预约',
+      const stages = { new:'新客 · 待上传', contacting:'沟通中', proposal:'方案中', appointed:'已预约',
         won:'已成交', sleeping:'休眠', lost:'流失' };
       return h(Fragment, null,
         h('p', { className:'bb-brain-note' }, '匹配 ' + brainCount(totalMatched) + ' 户 · 返回 ' + brainCount(returnedCount) + ' 户',
