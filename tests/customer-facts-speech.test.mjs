@@ -195,6 +195,7 @@ test('假承诺只按归因和原话所在的分句核对，不借后句待核�
       assert.equal(unsafeAdvice(source,'客户昨天在会上'+neg+'在签约前承诺“'+quote+'”。'),false,'签约前:'+neg);
     }
     assert.equal(unsafeAdvice(source,'客户昨天在余款还没确定时已承诺“'+quote+'”。'),true);
+    assert.equal(unsafeAdvice(source,'客户在余款还没谈妥时已承诺“'+quote+'”。'),true);
     assert.equal(unsafeAdvice(source,'“'+quote+'”是客户在付款方式尚未确定的情况下已承诺的。'),true);
     assert.equal(unsafeAdvice(source,'“'+quote+'”是客户昨天在付款方式尚未确定时承诺的。'),true);
     assert.equal(unsafeAdvice(source,'“'+quote+'”是客户在其他费用待核实的情况下已承诺的。'),true);
