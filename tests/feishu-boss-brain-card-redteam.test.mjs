@@ -186,10 +186,10 @@ test('电话高优先级卡完整展示才允许确认，截断、脱敏、未�
   }
 });
 
-test('已掩码、上游清理及与当前姓名不符的身份只能网页确认，取消仍可用', async t => {
+test('已掩码、上游清理及与当前姓名不符的身份只能网页确认，发卡后脱敏亦拒签，取消仍可用', async t => {
   const base = { id:'d',version:1,title:'核实',instruction:'核对资料',actionType:'internal_check',
     priority:'normal',assigneeName:'销售甲',contextId:'c',contextLabel:'客户甲' };
-  for (const field of ['assigneeName','contextLabel']) for (const value of ['***','甲***','＊＊＊','已脱敏']) {
+  for (const field of ['assigneeName','contextLabel']) for (const value of ['***','甲***','王*','张＊','＊＊＊','已脱敏','未核实','待核实','未知客户']) {
     const card = buildBossDraftPreviewCard({...base,[field]:value});
     assert.equal(card.header.template,'orange');
     assert.deepEqual(values(card).map(v=>v.action),[cancel]);
@@ -197,11 +197,18 @@ test('已掩码、上游清理及与当前姓名不符的身份只能网页确�
   }
   assert.equal(buildBossDraftPreviewCard(base,{identityRedacted:true}).header.template,'orange');
   const f = setup(t), customer = phoneDraft(f);
+  const sellerName = f.accounts.directory.get(f.seller.id).name;
   for (const mutate of [
     () => f.db.exec("UPDATE directives SET context_label='甲***'"),
+    () => f.db.exec("UPDATE directives SET context_label='王*'"),
+    () => f.db.exec("UPDATE directives SET context_label='未核实'"),
     () => f.db.exec("UPDATE directives SET context_label='客户乙'"),
     () => f.db.exec("UPDATE customers SET body=json_set(body,'$.displayName','客户甲13800000000')"),
+    () => f.db.exec("UPDATE customers SET body=json_set(body,'$.displayName','王*')"),
+    () => f.db.exec("UPDATE customers SET body=json_set(body,'$.displayName','未核实')"),
     () => f.db.prepare("UPDATE people SET name=? WHERE id=?").run('甲13800000000',f.seller.id),
+    () => f.db.prepare("UPDATE people SET name=? WHERE id=?").run('王*',f.seller.id),
+    () => f.db.prepare("UPDATE people SET name=? WHERE id=?").run('未核实',f.seller.id),
   ]) {
     f.hooks.beforePlan = mutate;
     const [card] = await f.ask({customer});
@@ -215,6 +222,25 @@ test('已掩码、上游清理及与当前姓名不符的身份只能网页确�
     assert.throws(()=>f.click(forged),{code:'DIRECTIVE_INVALID_STATE'});
     assert.equal(f.click(f.event(card,cancel)).toast.type,'info');
     f.db.exec("UPDATE customers SET body=json_remove(body,'$.displayName')");
+    f.db.prepare("UPDATE people SET name=? WHERE id=?").run(sellerName,f.seller.id);
+  }
+  f.hooks.beforePlan = undefined;
+  for (const postSendMutate of [
+    () => f.db.prepare("UPDATE people SET name=? WHERE id=?").run('王*',f.seller.id),
+    () => f.db.prepare("UPDATE people SET name=? WHERE id=?").run('未核实',f.seller.id),
+    () => f.db.exec("UPDATE customers SET body=json_set(body,'$.displayName','王*')"),
+    () => f.db.exec("UPDATE customers SET body=json_set(body,'$.displayName','未核实')"),
+  ]) {
+    const [card] = await f.ask({customer});
+    const row = f.row();
+    assert.equal(row.web_only,0);
+    assert.deepEqual(values(card).map(v=>v.action),[confirm,cancel]);
+    postSendMutate();
+    assert.throws(() => f.click(f.event(card,confirm)),{code:'DIRECTIVE_INVALID_STATE'});
+    assert.equal(f.one('SELECT status FROM directives WHERE id=?',row.directive_id).status,'draft');
+    assert.equal(f.click(f.event(card,cancel)).toast.type,'info');
+    f.db.exec("UPDATE customers SET body=json_remove(body,'$.displayName')");
+    f.db.prepare("UPDATE people SET name=? WHERE id=?").run(sellerName,f.seller.id);
   }
 });
 

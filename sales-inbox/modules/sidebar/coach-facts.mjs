@@ -117,7 +117,7 @@ function misattributed(source,sentence) {
   const attribution=/(客户|对方|您|你|他|她).{0,12}(?:承诺|答应|同意|确认|约好|说好|保证)/;
   const uncertain=/还没|没有|并未|尚未|不曾|未核|待核|转述|是否|(?:没|未|不)(?:承诺|答应|同意|确认|约好|说好|保证)/;
   const normalize=s=>compact(s).replace(/\p{P}/gu,'');
-  const clauses=sentence.split(/[,，;；、]/);
+  const clauses=sentence.split(/[,，;；、()（）]|——+|(?=(?:但是|但|不过|然而|并且|而且|且|只是|同时|另外|其余|余款|尾款))/).filter(Boolean);
   const parts=clauses.map(normalize);
   const text=parts.join('');
   // Track the shortest span containing each quotation, including quotes split by punctuation.
@@ -130,9 +130,16 @@ function misattributed(source,sentence) {
       let last=starts.findLastIndex(start=>start<pos+quote.length);
       const claim=()=>clauses.slice(first,last+1).join('').replace(/\[待核价\]/g,'');
       if (!attribution.test(claim())) {
-        if (first && attribution.test(clauses[first-1]+clauses[first])) first--;
-        else if (last+1<clauses.length && attribution.test(clauses[last+1])) last++;
-        else continue;
+        let matched=false;
+        for (let k=first-1;k>=0;k--) {
+          const span=clauses.slice(k,last+1).join('').replace(/\[待核价\]/g,'');
+          if (attribution.test(span)) { first=k; matched=true; break; }
+          if (/^(?:但是|但|不过|然而)/.test(clauses[k]) || conditional.test(clauses[k]) || uncertain.test(clauses[k])) break;
+        }
+        if (!matched) {
+          if (last+1<clauses.length && attribution.test(clauses[last+1])) last++;
+          else continue;
+        }
       }
       const target=claim();
       if (conditional.test(target) || uncertain.test(target)) continue;

@@ -161,7 +161,7 @@ export function createDirectiveBus({ storage, now, notifications, accounts, limi
   function identityRedacted(row, live) {
     const name = accounts?.directory.get(row.assignee_person_id)?.name;
     return !name || label(name) !== name || maskedIdentity(name) || maskedIdentity(row.context_label) ||
-      !!row.context_id && (!row.context_label || live.identityRedacted === true || live.label !== row.context_label);
+      !!row.context_id && (!row.context_label || live.identityRedacted === true || maskedIdentity(live.label) || live.label !== row.context_label);
   }
 
   function inspectDraftForBoss(caller, id) {

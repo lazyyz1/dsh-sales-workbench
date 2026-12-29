@@ -4,7 +4,7 @@ import { RequestError } from '../../../core/request-error.mjs';
 import { followupPool } from '../../../followup-pool.mjs';
 import { channelLimited, explicitPlanLimit, planPermission } from '../../../plan-contact.mjs';
 import { purchaseProjection } from '../../../purchase-grading.mjs';
-import { label } from '../../brain/tools/sales-roster.mjs';
+import { label, maskedIdentity } from '../../brain/tools/sales-roster.mjs';
 import { customerCompany } from '../../mobile-api/customer-company.mjs';
 import { invalid } from '../../mobile-api/shared.mjs';
 import { contactRestrictions } from '../../shared/contact-restrictions.mjs';
@@ -83,8 +83,9 @@ export function createSalesAdapter({ storage, accounts, configuredCorps, custome
     const warnings = [];
     if (fullDnd) warnings.push({ code:'fullDnd', message:'全面勿扰，仅限内部核查，禁止对客联系。' });
     else if (phoneBlocked) warnings.push({ code:'textOnly', message:'客户拒绝电话，请仅使用许可的文字渠道。' });
+    const rawCustomer = lead.displayName || lead.name;
     const customerLabel = label(lead.displayName) || label(lead.name);
-    return { label:customerLabel, identityRedacted:customerLabel !== (lead.displayName || lead.name), restrictionSnapshot:{
+    return { label:customerLabel, identityRedacted:customerLabel !== rawCustomer || maskedIdentity(customerLabel) || maskedIdentity(rawCustomer), restrictionSnapshot:{
       contactRestricted:contactRestricted || phoneBlocked, fullDnd, blockedChannels:fullDnd ? ['wechat','phone'] : phoneBlocked ? ['phone'] : [], warnings,
     } };
   }

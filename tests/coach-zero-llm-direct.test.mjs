@@ -280,8 +280,9 @@ test('旧版已签直返即便原段指纹和金额仍匹配，遗漏价格栏�
   assert.deepEqual(f.state.calls,[]);
 });
 
-const limits=['限北京校区使用','需另付材料费','须持有效学生证','面向在校生，毕业生不可购买',
-  '限工作日使用','2026年9月30日前有效','教材费另计','不含住宿费','不可叠加其他优惠'];
+const limits=['限北京校区使用','仅北京校区可用','需另付材料费','需额外缴纳材料费','材料费另算','需额外付费',
+  '须持有效学生证','仅老学员可报','面向在校生，毕业生不可购买','限工作日使用','仅周末可用',
+  '2026年9月30日前有效','教材费另计','不含住宿费','不可叠加其他优惠'];
 const quoted='样例课程 3600元/人';
 test('价目和备注中的商业条件必须在本句完整保留，普通产品说明不影响核价',()=>{
   function check(fee,note,answer,expected) {
@@ -306,6 +307,7 @@ test('价目和备注中的商业条件必须在本句完整保留，普通产�
   check('3600元/人，面向在校生，毕业生不可购买','',quoted+'，面向在校生。',false);
   check('3600元/人',' '.repeat(1500)+'限北京校区使用',quoted+'。',false);
   check('3600元/人，包含七天陪练','适合希望长期学习的团队',quoted+'。',true);
+  check('3600元/人，课程包含工作日答疑','含课后答疑与电子讲义',quoted+'。',true);
   check('3600元/人，面向希望改善招生的校长','课程介绍：练习招生流程',quoted+'。',true);
   check('3600元/人','须提前三天预约',quoted+'。',false);
   check('3600元/人','限北京校区使用，需另付材料费',quoted+'，限北京校区使用。',false);
@@ -327,7 +329,7 @@ test('官方查价回退内置模型时，跨帧增量、正文、草稿和旧�
     },
   });
   const f=setup(t,{generate});
-  for (const term of limits.slice(0,6)) {
+  for (const term of ['限北京校区使用','仅北京校区可用','需额外缴纳材料费','材料费另算','须持有效学生证','仅周末可用']) {
     f.state.index=catalog([['样例课程','3600元/人',term]],true);
     const result=await events(await f.post('样例课程多少钱'));
     assert.equal(result.order.filter(e=>e==='delta').length,1);

@@ -2,7 +2,11 @@ import { redactFollowupText } from '../../../sales-grading.mjs';
 import { containsContact } from '../../mobile-api/shared.mjs';
 
 export const queryRule = { type:'string', minLength:1, maxLength:60 };
-export const maskedIdentity = value => /[*＊]{2,}|已脱敏/.test(value ?? '');
+export const maskedIdentity = value => typeof value === 'string' && (
+  /[*＊]/.test(value) ||
+  /(?:已脱敏|未核实|待核实|未命名|姓名未提供|未显示|已隐藏)/.test(value) ||
+  /^(?:未知(?:客户|用户|联系人)?|暂无|匿名(?:客户|用户)?)$/.test(value.trim())
+);
 
 export function label(value) {
   if (typeof value !== 'string') return '';

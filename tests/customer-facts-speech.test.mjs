@@ -163,11 +163,14 @@ test('报价占位符不能豁免假承诺，保留真正的否定、核实和�
 test('假承诺只按归因和原话所在的分句核对，不借后句待核或其他分句的否定豁免',()=>{
   for (const amount of ['五百元','［待核价］']) {
     const quote='周末先交'+amount+'订金';
-    for (const tail of ['，余款待核实。',',具体方式是否调整待核。','、余款另行确认。','；余款待核实。']) {
-      for (const claim of ['客户已承诺'+quote,'客户已承诺，'+quote,'余款待核，客户已承诺周末，先交'+amount+'订金']) {
+    for (const tail of ['，余款待核实。',',具体方式是否调整待核。','、余款另行确认。','；余款待核实。',
+      '但余款待核实。','（余款待核实）。','且余款待核实。','——余款待核实。']) {
+      for (const claim of ['客户已承诺'+quote,'客户已承诺，'+quote,'客户已承诺，按原计划，'+quote,
+        '余款待核，客户已承诺周末，先交'+amount+'订金']) {
         for (const draft of [false,true]) assert.equal(unsafeAdvice(source,claim+tail,draft),true,claim+tail);
       }
     }
+    assert.equal(unsafeAdvice(source,'客户已承诺，按原计划，'+quote+'。'),true);
     for (const start of ['如果他同意，','假如情况属实，','要是他同意，','除非情况变化，','等客户确认，'])
       assert.equal(unsafeAdvice(source,start+'客户已承诺'+quote+'。'),false,start);
     assert.equal(unsafeAdvice(source,'客户尚未确认是否'+quote+'，余款待核。'),false);
@@ -238,49 +241,55 @@ test('内置模型在 SSE 结束前发送安全句，跨帧假承诺不进入增
   const guard={},layers={...source.layers,contactPolicy:guard};
   const prepared={guard,layers,background:true,policy:{privateMarker:'仅供服务端审核'},
     ...layers,screenshots:[],turns:[],batchVersions:new Map(),materialStamps:[]};
-  const order=[],safe='先了解情况。',bad='客户已承诺周末先交五百元订金，余款待核实。';
+  const safe='先了解情况。',bad='客户已承诺周末先交五百元订金，余款待核实。';
   const another=bad.replace('余款待核实','具体方式是否调整待核');
+  const butTail='客户已承诺周末先交五百元订金但余款待核实。';
+  const parenTail='客户已承诺周末先交五百元订金（余款待核实）。';
+  const inserted='客户已承诺，按原计划，周末先交五百元订金。';
   const check='客户尚未确认是否周末先交五百元订金。';
   const masked=check.replace('五百元','［待核价］');
   const frame=row=>'data: '+JSON.stringify({choices:[{delta:{content:JSON.stringify(row)+'\n'}}]})+'\n\n';
   const done='data: [DONE]\n\n';
-  let finish;
-  const generate=createCoachModel({
-    modelOptions:()=>({apiKey:'fixture',model:'fixture'}),sandbox:{check(){}},ai:{admit(){},settle(){}},
-    fetchImpl:async (_,init)=>{
-      const prompt=JSON.parse(init.body).messages[1].content;
-      assert.doesNotMatch(prompt,/仅供服务端审核|"factSource"|"guard"|"layers"|"background"/);
-      if (JSON.parse(prompt).mode==='understanding') return new Response(frame({
-        query:'',products:[],purpose:'draft',all:false,price:false,draft:true,custom:false,discovery:false,objection:false,
-      })+done);
-      return new Response(new ReadableStream({start(controller){
-        const push=text=>controller.enqueue(new TextEncoder().encode(text));
-        push(frame({text:safe})+frame({text:bad.slice(0,9)}));
-        // 收到首句前不给后半段和 DONE，避免把缓冲到流结束误判成逐句输出。
-        finish=()=>{
-          order.push('续传');
-          push(frame({text:bad.slice(9)})+frame({text:another})+frame({text:check})+
-            frame({drafts:[{text:bad},{text:another},{text:check}]})+done);
-          controller.close();
-        };
-      }}));
-    },
-  });
-  const input={question:'怎么回复',customerId:'c',pastedText:'',requestId:'sse',batchIds:[],contextBatchIds:[]};
-  const {answer}=await answerChat({
-    input,prepared,turn:{conversationId:'c'},context:{...layers,customer:{},turns:[],screenshots:[],question:input.question},
-    signal:AbortSignal.timeout(5000),check:async()=>{},open(){},
-    send(name,data){
-      if (name!=='delta') return;
-      order.push(data.text);
-      if (order.length===1) finish();
-    },
-    options:{generate,loadKnowledge:async()=>({candidates:[],status:'ok'})},
-  });
-  assert.deepEqual(order,[safe,'续传',masked]);
-  assert.equal(answer.text,safe+masked);
-  assert.deepEqual(answer.drafts.map(d=>d.text),[masked]);
-  for (const item of [answer,...answer.drafts]) assert.deepEqual(item.priceVerification,{priceUnverified:true,citations:[]});
+  for (const [draftA,draftB] of [[bad,another],[butTail,parenTail],[inserted,butTail]]) {
+    const order=[];
+    let finish;
+    const generate=createCoachModel({
+      modelOptions:()=>({apiKey:'fixture',model:'fixture'}),sandbox:{check(){}},ai:{admit(){},settle(){}},
+      fetchImpl:async (_,init)=>{
+        const prompt=JSON.parse(init.body).messages[1].content;
+        assert.doesNotMatch(prompt,/仅供服务端审核|"factSource"|"guard"|"layers"|"background"/);
+        if (JSON.parse(prompt).mode==='understanding') return new Response(frame({
+          query:'',products:[],purpose:'draft',all:false,price:false,draft:true,custom:false,discovery:false,objection:false,
+        })+done);
+        return new Response(new ReadableStream({start(controller){
+          const push=text=>controller.enqueue(new TextEncoder().encode(text));
+          push(frame({text:safe})+frame({text:draftA.slice(0,9)}));
+          // 收到首句前不给后半段和 DONE，避免把缓冲到流结束误判成逐句输出。
+          finish=()=>{
+            order.push('续传');
+            push(frame({text:draftA.slice(9)})+frame({text:draftB})+frame({text:check})+
+              frame({drafts:[{text:draftA},{text:draftB},{text:check}]})+done);
+            controller.close();
+          };
+        }}));
+      },
+    });
+    const input={question:'怎么回复',customerId:'c',pastedText:'',requestId:'sse',batchIds:[],contextBatchIds:[]};
+    const {answer}=await answerChat({
+      input,prepared,turn:{conversationId:'c'},context:{...layers,customer:{},turns:[],screenshots:[],question:input.question},
+      signal:AbortSignal.timeout(5000),check:async()=>{},open(){},
+      send(name,data){
+        if (name!=='delta') return;
+        order.push(data.text);
+        if (order.length===1) finish();
+      },
+      options:{generate,loadKnowledge:async()=>({candidates:[],status:'ok'})},
+    });
+    assert.deepEqual(order,[safe,'续传',masked]);
+    assert.equal(answer.text,safe+masked);
+    assert.deepEqual(answer.drafts.map(d=>d.text),[masked]);
+    for (const item of [answer,...answer.drafts]) assert.deepEqual(item.priceVerification,{priceUnverified:true,citations:[]});
+  }
 });
 
 test('审查补充：换个说法的停止联系、到访改动和催促仍能识别', () => {
