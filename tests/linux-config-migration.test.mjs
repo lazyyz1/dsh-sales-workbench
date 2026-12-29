@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -80,10 +80,36 @@ test('key rotation commits all sections together, preserves AAD, and rolls all c
   } finally { db.close(); }
 });
 
-test('Linux graphics produce structured specs and an explicit fallback without launching a renderer', async () => {
-  const result = await renderFollowupGraphics({ picture: { purchases: [] } }, { platform: 'linux', execute: () => assert.fail('no Windows renderer') });
+test('Linux graphics generate both SVGs and pass them to a Linux rasterizer only', async () => {
+  const commands = [];
+  const result = await renderFollowupGraphics({
+    name: '测试客户', picture: { purchases: [] }, notes: [{ title: '首次沟通' }],
+  }, { platform: 'linux', execute(command, args) {
+    commands.push(command);
+    const svg = readFileSync(args.at(-1), 'utf8');
+    assert.match(svg, /<svg\b[^>]*>[\s\S]*<\/svg>/);
+    assert.match(svg, commands.length === 1 ? /测试客户/ : /首次沟通/);
+    writeFileSync(args[args.indexOf('-o') + 1], 'fixture-png-' + commands.length);
+  } });
+  assert.deepEqual(commands, ['rsvg-convert', 'rsvg-convert']);
+  assert.equal(result.degraded, false);
+  assert.match(result.specs.summaryCard.headline, /测试客户/);
+  assert.equal(result.specs.journeyFlow.steps[0].label, '首次沟通');
+  assert.equal(result.summaryPng.buffer.toString(), 'fixture-png-1');
+  assert.equal(result.journeyPng.buffer.toString(), 'fixture-png-2');
+});
+
+test('Linux renderer failure keeps graphic specs and degrades without partial images', async () => {
+  const commands = [];
+  const result = await renderFollowupGraphics({ picture: { purchases: [] }, notes: [{ title: '首次沟通' }] },
+    { platform: 'linux', execute(command, args) {
+      commands.push(command);
+      if (commands.length === 2) throw new Error('journey render failed');
+      writeFileSync(args[args.indexOf('-o') + 1], 'fixture-summary');
+    } });
+  assert.deepEqual(commands, ['rsvg-convert', 'rsvg-convert']);
   assert.equal(result.degraded, true);
-  assert.equal(result.reason, 'non-windows-platform');
+  assert.equal(result.reason, 'render-failed');
   assert.equal(result.summaryPng, null);
   assert.equal(result.journeyPng, null);
   assert.ok(result.specs.summaryCard);

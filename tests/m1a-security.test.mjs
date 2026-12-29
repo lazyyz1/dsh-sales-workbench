@@ -274,7 +274,7 @@ test('team passes real actors and blocks cross-owner reads and management for sa
   for (const [person, role, dataScope] of [[seller, 'sales', 'SELF'], [admin, 'admin', 'ALL'], [manager, 'manager', 'ALL']]) {
     assert.equal((await team(openTeam('customers', person.cookie))).status, 200);
     const { assertCurrent, ...actor } = captured;
-    assert.deepEqual({ ...actor, permissions: undefined }, { realActorId: person.id, roles: [role],
+    assert.deepEqual({ ...actor, permissions: undefined }, { realActorId: person.id, tenantId: tenantKey, roles: [role],
       dataScope, permissions: undefined, teamIds: [], onBehalfOf: null });
     assert.equal(actor.permissions.includes('people:manage'), role === 'admin');
     assert.equal(assertCurrent(), person.id);

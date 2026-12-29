@@ -9,6 +9,7 @@ import { buildClient } from '../scripts/build-client.mjs';
 function loadClient(exportsList, { href = 'https://office.example/sales/team', fetch, states = [], effects = [] } = {}) {
   let factory;
   let stateIndex = 0;
+  let rootStates;
   const client = buildClient().replace(
     '    if (teamMode) return { SalesPanel };',
     '    if (teamMode) return { SalesPanel, ' + exportsList.join(', ') + ' };'
@@ -35,6 +36,12 @@ function loadClient(exportsList, { href = 'https://office.example/sales/team', f
   const react = {
     Fragment: 'fragment',
     useState(init) {
+      if (rootStates) {
+        const slots = rootStates;
+        const index = stateIndex++;
+        if (!(index in slots)) slots[index] = typeof init === 'function' ? init() : init;
+        return [slots[index], next => { slots[index] = typeof next === 'function' ? next(slots[index]) : next; }];
+      }
       if (stateIndex < states.length) return [states[stateIndex++], () => {}];
       return [typeof init === 'function' ? init() : init, () => {}];
     },
@@ -42,7 +49,15 @@ function loadClient(exportsList, { href = 'https://office.example/sales/team', f
     useRef: init => ({ current: init ?? null }),
     createElement: (tag, props, ...children) => ({ tag, props: props || {}, children: children.flat() }),
   };
-  return factory(() => react, { team: true });
+  const api = factory(() => react, { team: true });
+  // 仅保留根组件的状态。子组件在 render() 中各自初始化，切换页签时不共用状态槽。
+  function drawRoot(Component, props, slots) {
+    stateIndex = 0;
+    rootStates = slots;
+    try { return Component(props); }
+    finally { rootStates = undefined; }
+  }
+  return { ...api, drawRoot };
 }
 
 const render = node => {
@@ -60,7 +75,7 @@ const findAll = (node, pred, out = []) => {
 const plain = value => JSON.parse(JSON.stringify(value));
 
 test('FE-1B · 客户档案两栏布局：移除顶部日程轴/命令栏/7日矩阵，左栏聚焦4组计划分组', () => {
-  const { VisualList, CrmTodoBoard, CrmStatusPanel } = loadClient(['VisualList', 'CrmTodoBoard', 'CrmStatusPanel']);
+  const { VisualList, CrmTodoBoard, CrmStatusPanel, drawRoot } = loadClient(['VisualList', 'CrmTodoBoard', 'CrmStatusPanel']);
   const list = render({
     tag: VisualList,
     props: {
@@ -89,7 +104,7 @@ test('FE-1B · 客户档案两栏布局：移除顶部日程轴/命令栏/7日�
   assert.equal(findAll(board, n => n.props?.['aria-label'] === '我的计划').length, 0, 'VisualSchedule removed');
   assert.equal(findAll(board, n => n.tag === 'aside').length, 0, '3rd column rail removed');
 
-  // 客户状态卡不再渲染 7 日矩阵，并外露成交记录/画像与计划页签及多笔成交入口（即使已 won 也可续登）
+  // V10 默认在情报栏显示画像。收起后可在中栏切换到画像与计划。
   const wonCard = {
     id: 'WECOM-0123456789abcdef01234567',
     name: '王校长',
@@ -100,16 +115,44 @@ test('FE-1B · 客户档案两栏布局：移除顶部日程轴/命令栏/7日�
     actionBucket: { bucket: 'P3_CLOSED', reason: 'terminal_closed' },
     events: [],
   };
-  const { CrmStatusPanel: WonPanel } = loadClient(['CrmStatusPanel'], {
-    states: [{ version: 4, canEdit: true, readOnly: false, customer: wonCard }],
-  });
-  const wonView = render({ tag: WonPanel, props: { id: wonCard.id, canEdit: true }, children: [] });
+  const slots = [{ version: 4, canEdit: true, readOnly: false, customer: wonCard }];
+  let drawer = '';
+  const draw = () => drawRoot(CrmStatusPanel, { id: wonCard.id, canEdit: true, drawer,
+    setDrawer: next => { drawer = typeof next === 'function' ? next(drawer) : next; } }, slots);
+  const view = () => {
+    const tree = render(draw());
+    assert.doesNotMatch(text(tree), /近\s*7\s*天互动|成交交接|成交与交接|交接草稿/);
+    return tree;
+  };
+  const tabs = tree => findAll(tree, n => n.tag === 'button' && n.props.role === 'tab');
+  const click = (tree, label) => {
+    const matches = findAll(tree, n => n.tag === 'button' && text(n) === label);
+    assert.equal(matches.length, 1, label);
+    assert.ok(!matches[0].props.disabled, label);
+    matches[0].props.onClick();
+  };
+  const wonView = view();
   assert.equal(findAll(wonView, n => n.tag === 'aside' && n.props?.className === 'dossier-island col').length, 1, '渲染可折叠的核心情报归纳浮岛');
-  assert.doesNotMatch(text(wonView), /近 7 天互动/);
-  assert.match(text(wonView), /聊天与录音.*画像与计划.*成交记录.*附件/);
-  assert.ok(findAll(wonView, n => n.tag === 'button' && text(n) === '登记成交').length >= 1, '已成交客户仍支持继续登记多笔成交');
-  assert.ok(findAll(wonView, n => n.tag === 'button' && text(n) === '在职交接').length === 1);
-  assert.doesNotMatch(text(wonView), /成交交接|成交与交接|交接草稿/);
+  assert.match(text(wonView), /关键客户事实/);
+  assert.deepEqual(tabs(wonView).map(text), ['聊天与录音', '成交记录', '附件']);
+  click(wonView, '情报栏');
+  assert.equal(drawer, 'hideR');
+  let current = view();
+  assert.deepEqual(tabs(current).map(text), ['聊天与录音', '画像与计划', '成交记录', '附件']);
+  for (const [label, region] of [['画像与计划', '画像与跟进计划'], ['成交记录', '客户成交记录'], ['附件', '附件'], ['聊天与录音', '聊天与录音']]) {
+    click(current, label);
+    current = view();
+    assert.deepEqual(tabs(current).filter(n => n.props['aria-selected']).map(text), [label]);
+    assert.equal(findAll(current, n => n.props?.['aria-label'] === region).length, 1, region);
+  }
+  click(current, '登记成交');
+  const editor = findAll(draw(), n => n.tag?.name === 'CrmEditor')[0];
+  assert.equal(editor.props.type, 'deal', '已成交客户仍支持继续登记多笔成交');
+  editor.props.onCancel();
+  click(view(), '在职交接');
+  const transfer = findAll(draw(), n => n.tag?.name === 'CustomerTransferModal')[0];
+  assert.equal(transfer.props.id, wonCard.id);
+  assert.equal(transfer.props.canOffer, true);
 });
 
 test('FE-1B · 速记动作与标签强互斥（Contract 5 / P0-02）', () => {

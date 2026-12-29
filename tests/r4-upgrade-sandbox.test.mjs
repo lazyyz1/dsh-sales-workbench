@@ -3,6 +3,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { createSandbox, SandboxBlocked } from '../sales-inbox/sandbox.mjs';
@@ -100,22 +101,32 @@ test('managed sync child uses the same sandbox log and local schedulers stay ava
   writeFileSync(join(folder, 'wecom-sync.config.json'), JSON.stringify({ corpId: 'wwFixture',
     secret: 'r4-worker-fixture-secret' }));
   const proxyToken = 'sandbox-fixture-proxy-token-32-characters';
-  const service = await startWorkbenchServer({ dataDir: folder, config: { port: 0, proxyToken,
+  // Linux defaults to in-process sync. Exercise the managed worker on both platforms.
+  const service = await startWorkbenchServer({ dataDir: folder, config: { port: 0, proxyToken, platform: 'win32',
     env: { ...configEnv, DSH_SALES_SANDBOX: '1', DSH_SALES_SANDBOX_ALLOW_MODEL: '0' },
   }, fetch: () => assert.fail('Outbound request from core'), logger: { log() {}, warn() {}, error() {} } });
   try {
     assert.equal(service.health().scheduler.running, true);
     assert.ok(service.health().scheduler.timers.includes('notifications'));
-    const seen = async () => (await (await fetch(service.origin + '/api/sales/sandbox-log', {
-      headers: { authorization: 'Bearer ' + proxyToken },
-    })).json()).entries;
-    const expires = Date.now() + 5000;
-    let entries = await seen();
-    while (!entries.length && Date.now() < expires) {
-      await new Promise(resolve => setTimeout(resolve, 25));
-      entries = await seen();
-    }
-    assert.ok(entries.some(row => row.target === 'wecom' && row.payload.url.endsWith('/gettoken')));
+    assert.ok(service.health().scheduler.timers.includes('wecom-sync'));
+    assert.equal(service.health().wecomSync.status, 'running');
+    const db = new DatabaseSync(join(folder, 'workbench.sqlite'), { readOnly: true });
+    try {
+      const blocked = db.prepare(`SELECT payload FROM sandbox_log WHERE target='wecom'
+        AND json_extract(payload, '$.url')='https://qyapi.weixin.qq.com/cgi-bin/gettoken'
+        AND json_extract(payload, '$.query.corpid')=?`);
+      const expires = Date.now() + 5000;
+      let entry = blocked.get('wwFixture');
+      while (!entry && Date.now() < expires) {
+        await new Promise(resolve => setTimeout(resolve, 25));
+        entry = blocked.get('wwFixture');
+      }
+      assert.ok(entry, 'managed sync gettoken was not intercepted in the shared sandbox log');
+      const payload = JSON.parse(entry.payload);
+      assert.equal(payload.method, 'GET');
+      assert.equal(payload.query.corpsecret, '[已隐藏]');
+      assert.equal(service.health().scheduler.running, true);
+    } finally { db.close(); }
   } finally {
     await service.stop();
   }

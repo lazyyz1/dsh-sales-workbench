@@ -17,13 +17,13 @@ function request(path, cookie, body) {
 function core(folder, env, withFeishu) {
   let accounts;
   const instance = createWorkbenchCore({ dataDir: folder, fetch: async () => assert.fail('不应访问网络'),
-    config: { env, prepareHost: false, syncDaemon: false, workerHome: folder, archiveHome: folder,
+    config: { env: { DSH_SALES_CONFIG_KEY: '21'.repeat(32), ...env }, prepareHost: false, syncDaemon: false, workerHome: folder, archiveHome: folder,
       ...(withFeishu ? { createFeishuLogin(args) { accounts = args.accounts; return { teamAppId: () => appId }; } } : {}) } });
   return { accounts: () => accounts, team: (endpoint, cookie, body) =>
     instance.routes.get('/sales/team-api')(request('/sales/team-api/' + endpoint, cookie, body)) };
 }
 
-test('identity login exists only on a local sandbox instance and issues a working session', async t => {
+test('sandbox-login never issues a session on live, remote sandbox or local sandbox instances', async t => {
   const folder = mkdtempSync(join(tmpdir(), 'sales-sandbox-login-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   writeFileSync(join(folder, 'sales-feishu-company.json'), JSON.stringify(company));
@@ -32,27 +32,24 @@ test('identity login exists only on a local sandbox instance and issues a workin
   const live = core(folder, {}, true);
   const login = live.accounts().loginCompanyFeishu({ appId, tenantKey: company.tenantKey, openId: 'seller-open-id', name: '销售甲' }, company, false);
   assert.equal(login.status, 200);
+  assert.match(login.headers.get('set-cookie'), /HttpOnly; SameSite=Strict/);
   const liveCookie = login.headers.get('set-cookie').split(';')[0];
-  assert.equal((await live.team('sandbox-login')).status, 401);
-  assert.equal((await live.team('sandbox-login', null, { personId: 'anything' })).status, 401);
-
-  // 只开测试实例、不是本机测试实例：仍然没有
+  const { person } = await login.json();
+  assert.ok(person.id);
+  assert.equal((await live.team('onboarding', liveCookie)).status, 200);
   const remote = core(folder, { DSH_SALES_SANDBOX: '1' }, false);
-  assert.equal((await remote.team('sandbox-login')).status, 401);
-
-  // 本机测试实例：能列出有飞书身份的人员并以其身份登录
   const sandbox = core(folder, { DSH_SALES_SANDBOX: '1', DSH_SALES_SANDBOX_LOCAL: '1' }, false);
-  const listed = await sandbox.team('sandbox-login');
-  assert.equal(listed.status, 200);
-  const { people } = await listed.json();
-  assert.equal(people.length, 1);
-  assert.equal(people[0].name, '销售甲');
-  assert.equal((await sandbox.team('sandbox-login', null, { personId: 'P-missing' })).status, 404);
-  const entered = await sandbox.team('sandbox-login', null, { personId: people[0].id });
-  assert.equal(entered.status, 200);
-  const cookie = entered.headers.get('set-cookie').split(';')[0];
-  assert.match(entered.headers.get('set-cookie'), /HttpOnly; SameSite=Strict/);
-  assert.equal((await sandbox.team('onboarding', cookie)).status, 200);
+  for (const [mode, app] of Object.entries({ live, remote, sandbox })) {
+    for (const body of [undefined, { personId: person.id }, { personId: 'P-missing' }]) {
+      const response = await app.team('sandbox-login', null, body);
+      const label = mode + (body ? ' POST' : ' GET');
+      assert.ok([401, 404].includes(response.status), label + ' status ' + response.status);
+      assert.equal(response.headers.has('set-cookie'), false, label);
+      assert.equal(Object.hasOwn(await response.json(), 'people'), false, label);
+    }
+  }
   // 正式实例签发的会话不会因为测试实例而放宽
-  assert.equal((await sandbox.team('onboarding', liveCookie)).status, 401);
+  const isolated = await sandbox.team('onboarding', liveCookie);
+  assert.equal(isolated.status, 401);
+  assert.equal(isolated.headers.has('set-cookie'), false);
 });

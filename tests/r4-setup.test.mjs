@@ -20,7 +20,7 @@ const write = (folder, name, data) => writeFileSync(join(folder, name), JSON.str
 const keys = (value, expected) => assert.deepEqual(Object.keys(value).sort(), expected.split(' ').sort());
 const ok = data => Response.json({ code: 0, data });
 
-function fixture(t, { sandbox, network, timeout, env = {}, gateway = true, portraitAcceptance = false } = {}) {
+function fixture(t, { sandbox, network, timeout, env = {}, gateway = true, portraitAcceptance = false, modelQuota } = {}) {
   const folder = mkdtempSync(join(tmpdir(), 'r4-setup-'));
   const cores = [];
   t.after(async () => {
@@ -44,7 +44,7 @@ function fixture(t, { sandbox, network, timeout, env = {}, gateway = true, portr
     const core = createWorkbenchCore({ dataDir: folder,
       fetch: network || (() => assert.fail('Unexpected fetch')),
       clock: { now: () => at },
-      config: { workerHome: folder, prepareHost: false, syncDaemon: false, env: runtimeEnv, sandbox,
+      config: { workerHome: folder, prepareHost: false, syncDaemon: false, env: runtimeEnv, sandbox, modelQuota,
         setupTimeoutMs: timeout, createFeishuLogin(args) {
           accounts = args.accounts;
           return { teamAppId: () => appId };
@@ -176,7 +176,20 @@ function shape(step, id) {
   return step;
 }
 
-test('R4 registers authenticated session, setup, sandbox-log, shadow and onboarding contracts on both surfaces', async t => {
+test('sandbox-log is absent from Harness and unavailable to anonymous, sales and admin requests', async t => {
+  const app = fixture(t, { sandbox: { enabled: true } });
+  const admin = app.login('admin', { admin: true });
+  const sales = app.login('linked');
+  assert.equal(app.core.routes.has('/api/sales/sandbox-log'), false);
+  for (const actor of [undefined, sales, admin]) {
+    for (const body of [undefined, {}]) {
+      const response = await app.team('sandbox-log', actor, body);
+      assert.deepEqual(await jsonOf(response, 404), { error: '找不到此操作' });
+    }
+  }
+});
+
+test('R4 registers authenticated session, setup, shadow and onboarding contracts on both surfaces', async t => {
   const app = fixture(t, { sandbox: { enabled: true } });
   const admin = app.login('admin', { admin: true });
   const sales = app.login('linked');
@@ -187,22 +200,25 @@ test('R4 registers authenticated session, setup, sandbox-log, shadow and onboard
     assert.deepEqual({ sandbox, role: actual, setupComplete }, { sandbox: true, role, setupComplete: false });
   }
   assert.equal((await jsonOf(app.team('customers', unbound))).person.id, unbound.id);
-  for (const endpoint of ['setup', 'sandbox-log', 'ai-shadow']) {
-    assert.deepEqual(await jsonOf(app.team(endpoint, sales), 403), { error: '请使用管理员账号操作', code: 'ADMIN_ONLY' });
-    const response = await app.team(endpoint);
-    assert.equal((await jsonOf(response, 401)).code, 'LOGIN_REQUIRED');
+  function checkHeaders(response) {
     assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
     assert.equal(response.headers.get('referrer-policy'), 'no-referrer');
     assert.match(response.headers.get('content-security-policy'), /frame-ancestors/);
   }
+  for (const endpoint of ['setup', 'ai-shadow']) {
+    const forbidden = await app.team(endpoint, sales);
+    assert.deepEqual(await jsonOf(forbidden, 403), { error: '请使用管理员账号操作', code: 'ADMIN_ONLY' });
+    checkHeaders(forbidden);
+    const response = await app.team(endpoint);
+    assert.equal((await jsonOf(response, 401)).code, 'LOGIN_REQUIRED');
+    checkHeaders(response);
+  }
   const storage = workbenchFor(app.folder);
   storage.transaction(() => storage.read(db => db.prepare("UPDATE people SET role = 'admin' WHERE id = ?").run(unbound.id)));
-  for (const endpoint of ['setup', 'sandbox-log', 'ai-shadow']) {
+  for (const endpoint of ['setup', 'ai-shadow']) {
     const response = await app.team(endpoint, unbound);
     await jsonOf(response, 200);
-    assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
-    assert.equal(response.headers.get('referrer-policy'), 'no-referrer');
-    assert.match(response.headers.get('content-security-policy'), /frame-ancestors/);
+    checkHeaders(response);
   }
   assert.equal((await jsonOf(app.team('session-info', unbound))).role, 'admin');
   assert.equal((await jsonOf(app.team('onboarding', unbound))).steps[1].status, 'todo');
@@ -217,7 +233,9 @@ test('R4 registers authenticated session, setup, sandbox-log, shadow and onboard
   assert.equal(ai.autoEnableThreshold, 0.9);
   assert.equal(ai.autoEnable, false);
   assert.equal(ai.mode, 'shadow');
-  assert.deepEqual(ai.daily, { limit: 500, used: 0, paused: false, pausedUntil: null });
+  assert.deepEqual(ai.daily, { limit: null, used: 0, paused: false, pausedUntil: null });
+  const capped = fixture(t, { sandbox: { enabled: true }, modelQuota: 500 });
+  assert.deepEqual((await jsonOf(capped.hv('ai-shadow'))).daily, { ...ai.daily, limit: 500 });
   keys(ai.stats, 'communication appointment diagnosis grade');
   for (const value of Object.values(ai.stats)) assert.deepEqual(value, { judged: 0, reviewed: 0, agreed: 0, rate: null });
   assert.deepEqual(await jsonOf(app.team('ai-shadow', admin)), ai);
@@ -226,7 +244,6 @@ test('R4 registers authenticated session, setup, sandbox-log, shadow and onboard
   assert.equal((await jsonOf(app.hv('ai-shadow', { action: 'set-mode', mode: 'auto' }))).mode, 'auto');
   assert.equal((await jsonOf(app.hv('ai-shadow', { action: 'set-auto-enable', enabled: true, threshold: 2 }), 400)).code,
     'INVALID_AI_SETTINGS');
-  assert.deepEqual(await jsonOf(app.team('sandbox-log', admin)), { enabled: true, allowReads: false, allowModel: true, entries: [], next: null });
   const onboarding = await jsonOf(app.team('onboarding', unbound));
   keys(onboarding, 'steps canEnterWorkbench');
   assert.equal(onboarding.canEnterWorkbench, true);

@@ -8,7 +8,24 @@ import { createCustomerFollowup } from '../sales-inbox/customer-followup.mjs';
 import { businessDate } from '../sales-inbox/sales-daily.mjs';
 import { fixture, saveFixture, customer, owner } from './fixtures/followup-data.mjs';
 
-test('an administrator can publish only the current customer version to the pinned test table and reuse the original document', async t => {
+test('publish-test is rejected without outbound calls, even for an administrator', async t => {
+  const env = fixture(t);
+  const { saved } = await saveFixture(env);
+  let calls = 0;
+  const service = createCustomerFollowup({ storage: env.storage, getLead: id => id === customer ? env.lead : null,
+    readMessages: () => env.messages, dossierFor: () => ({ fields: env.fields }), dateFor: businessDate,
+    testPublication: { status: () => ({ available: true }), publish: async () => { calls++; } } });
+  assert(!service.view(customer, owner.id).testPublication);
+  for (const [actor, context] of [[owner.id], ['manager', { managerId: 'real-admin' }]]) {
+    const request = new Request('http://127.0.0.1/api/sales/followup', { method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: customer, action: 'publish-test', version: saved.savedVersion }) });
+    await assert.rejects(service.handle(request, actor, context), { status: 400, message: '未知档案操作' });
+    assert.equal(calls, 0);
+  }
+});
+
+test('the publication tool pins the table and current version, reuses the document and protects manual edits', async t => {
   const env = fixture(t);
   const result = await saveFixture(env);
   const snapshot = env.service.source.versions.get(customer + '|' + result.saved.savedVersion);
@@ -69,24 +86,17 @@ test('an administrator can publish only the current customer version to the pinn
       return { stdout: JSON.stringify({ ok: true, data }) };
     },
   });
-  const service = createCustomerFollowup({ storage: env.storage, getLead: id => id === customer ? env.lead : null,
-    readMessages: () => env.messages, dossierFor: () => ({ fields: env.fields }), dateFor: businessDate, testPublication: tool });
-  const request = version => new Request('http://127.0.0.1/api/sales/followup', { method: 'POST',
-    headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: customer, action: 'publish-test', version }) });
-  const manager = { managerId: 'real-admin' };
-  assert(!service.view(customer, owner.id).testPublication);
-  await assert.rejects(service.handle(request(snapshot.version), owner.id), { status: 403 });
-  await assert.rejects(service.handle(request('old-version'), 'manager', manager), { status: 409 });
+  await assert.rejects(tool.publish(customer, 'old-version'), { status: 409, message: '请先整理并保存当前档案' });
   assert.equal(calls,0);
 
-  const partial = await (await service.handle(request(snapshot.version), 'manager', manager)).json();
-  assert.equal(partial.testPublished, false);
-  assert.equal(partial.testPublication.document.version, snapshot.version);
-  assert.equal(partial.testPublication.table, null);
-  assert.ok(partial.testPublication.tableIssue);
+  const partial = await tool.publish(customer, snapshot.version);
+  assert.equal(partial.published, false);
+  assert.equal(partial.document.version, snapshot.version);
+  assert.equal(partial.table, null);
+  assert.ok(partial.tableIssue);
   assert.equal(documentUpdates, 1);
   tableOffline = false;
-  assert.equal((await (await service.handle(request(snapshot.version), 'manager', manager)).json()).testPublished, true);
+  assert.equal((await tool.publish(customer, snapshot.version)).published, true);
   assert.equal(documentUpdates, 1);
   assert.equal(creates,1);
   assert.equal(updates,1);
@@ -96,7 +106,10 @@ test('an administrator can publish only the current customer version to the pinn
   resultVersion = 'f'.repeat(64);
   notes = snapshot.notes.map(note => ({ ...note, reviewHistory: [{ at: note.at, effective: '核对需求',
     gap: '补上跟进范围', next: '下次核对使用人', evidence: note.customer }] }));
-  assert.equal((await service.handle(request(resultVersion), 'manager', manager)).status,200);
+  const revised = await tool.publish(customer, resultVersion);
+  assert.equal(revised.published, true);
+  assert.equal(revised.document.version, resultVersion);
+  assert.equal(revised.document.url, partial.document.url);
   assert.equal(creates,1);
   assert.equal(updates,1);
   assert.match(xml,/^<p>档案修订 ffffffffffffffff/);
@@ -105,12 +118,14 @@ test('an administrator can publish only the current customer version to the pinn
   assert.equal(values.客户称呼, '人工登记的姓名');
   assert.equal(values.最新跟进情况, '人工跟进');
   values.工作台跟进摘要 = '人工保留';
-  const conflict = await (await service.handle(request(resultVersion), 'manager', manager)).json();
-  assert.match(conflict.testPublication.tableIssue, /人工修改/);
+  const conflict = await tool.publish(customer, resultVersion);
+  assert.equal(conflict.published, false);
+  assert.match(conflict.tableIssue, /人工修改/);
+  assert.equal(values.工作台跟进摘要, '人工保留');
   uniqueRow = false;
-  assert.match((await (await service.handle(request(resultVersion), 'manager', manager)).json()).testPublication.tableIssue, /唯一/);
+  assert.match((await tool.publish(customer, resultVersion)).tableIssue, /唯一/);
   config.table = 'wrongTable';
-  await assert.rejects(service.handle(request(resultVersion), 'manager', manager), /暂不可用/);
+  await assert.rejects(tool.publish(customer, resultVersion), /暂不可用/);
   assert.equal(creates,1);
   assert.equal(updates,1);
 });

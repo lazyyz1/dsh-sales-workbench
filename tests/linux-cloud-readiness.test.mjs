@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -152,18 +152,53 @@ test('the HTTPS Nginx server sets HSTS on all responses with no location overrid
   assert.doesNotMatch(read('nginx/proxy-common.conf'), /\badd_header\b/);
 });
 
+function resolveBash(paths) {
+  if (process.platform !== 'win32') return { command: 'bash', args: paths };
+  const git = spawnSync('git', ['--exec-path'], { encoding: 'utf8' });
+  const roots = [];
+  if (git.status === 0 && git.stdout.trim()) {
+    // Git for Windows: <root>/mingw64/libexec/git-core
+    roots.push(resolve(git.stdout.trim(), '../../..'));
+  }
+  roots.push('C:\\Program Files\\Git');
+  // Portable installations also expose <root>/cmd/git.exe on PATH.
+  for (const dir of (process.env.PATH || '').split(delimiter)) {
+    if (dir && existsSync(join(dir, 'git.exe'))) roots.push(resolve(dir, '..'));
+  }
+  for (const root of roots) {
+    const bin = join(root, 'bin');
+    const usrBin = join(root, 'usr', 'bin');
+    const command = [join(bin, 'bash.exe'), join(usrBin, 'bash.exe')].find(existsSync);
+    if (!command) continue;
+    const env = { ...process.env };
+    const key = Object.keys(env).find(name => name.toUpperCase() === 'PATH') || 'PATH';
+    env[key] = [usrBin, bin, env[key]].join(delimiter);
+    return { command, args: paths.map(path => path.replaceAll('\\', '/')), env };
+  }
+  const converted = paths.map(path => {
+    const result = spawnSync('wsl.exe', ['--exec', 'wslpath', '-a', '-u', path], { encoding: 'utf8' });
+    if (result.error) throw result.error;
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  });
+  return { command: 'wsl.exe', args: ['--exec', 'bash', ...converted] };
+}
+
 test('Harness may append its own settings to the profile patch but not change the shipped entries', t => {
-  const bash = spawnSync('bash', ['--version']);
-  if (bash.error || bash.status !== 0) return t.skip('bash is not available');
   const dir = mkdtempSync(join(tmpdir(), 'dsh-patch-check-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const template = join(dir, 'template.yml');
+  const file = join(dir, 'profile.yml');
+  const script = fileURLToPath(new URL('../deploy/linux/patch-template-check.sh', import.meta.url));
+  const { command, args, env } = resolveBash([script, template, file]);
   const shipped = '- id: dsh-audio\n  config:\n    backend: api\n';
   writeFileSync(template, shipped);
   const check = content => {
-    const file = join(dir, 'profile.yml');
     writeFileSync(file, content);
-    return spawnSync('bash', [fileURLToPath(new URL('../deploy/linux/patch-template-check.sh', import.meta.url)), template, file]).status;
+    const result = spawnSync(command, args, { env, encoding: 'utf8' });
+    if (result.error) throw result.error;
+    assert.ok([0, 1].includes(result.status), result.stderr || 'bash exited with ' + result.status);
+    return result.status;
   };
   assert.equal(check(shipped), 0);
   assert.equal(check(shipped + '- id: ui-settings-general\n  config:\n    welcomeNoticeVersion: 2026-09-28.1\n'), 0);
