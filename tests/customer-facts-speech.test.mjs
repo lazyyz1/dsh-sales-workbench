@@ -180,6 +180,8 @@ test('假承诺只按归因和原话所在的分句核对，不借后句待核�
     assert.equal(unsafeAdvice(source,'客户已确认上课时间，付款方面先了解“'+quote+'”的说法。'),false);
     assert.equal(unsafeAdvice(source,'客户已承诺“'+quote+'”的说法尚未核实。'),false);
     assert.equal(unsafeAdvice(source,'客户已承诺“'+quote+'”这一说法有待核实。'),false);
+    for (const okTail of ['未证实','目前未证实','未核对','目前未核对','是否属实目前未证实','是否属实目前未核对'])
+      assert.equal(unsafeAdvice(source,'客户已承诺“'+quote+'”'+okTail+'。'),false,okTail);
     assert.equal(unsafeAdvice(source,'关于'+quote+'，客户已确认上课时间。'),false);
     for (const start of ['如果他同意，','假如情况属实，','要是他同意，','除非情况变化，','等客户确认，'])
       assert.equal(unsafeAdvice(source,start+'客户已承诺'+quote+'。'),false,start);
