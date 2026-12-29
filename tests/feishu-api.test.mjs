@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { createDailyUpload, dailyUploadFields } from '../sales-inbox/daily-upload.mjs';
 import { createFeishuApi, createFeishuTransport } from '../sales-inbox/feishu-api.mjs';
+import { definitelyRejected } from '../sales-inbox/modules/directives/notifications/feishu-card.mjs';
 import { businessDate } from '../sales-inbox/sales-daily.mjs';
 
 const credentials = { appId: 'cli_fixture', appSecret: 'fixture-secret' };
@@ -85,6 +86,57 @@ test('backs off on HTTP 429 and Feishu frequency codes without retrying an uncer
   await assert.rejects(client.call(nodeList), error => !error.definitelyNotSent && /未确认/.test(error.message));
   await assert.rejects(client.call(nodeList), error => !error.definitelyNotSent && /飞书错误码 1255001/.test(error.message));
   assert.equal(requests, 6);
+});
+
+test('取令牌失败尚未发消息，但超时、重置与解析中断仍不重试', async () => {
+  for (const [token,expected] of [
+    [() => rejected(1255001,503),true],
+    [() => rejected(1,504),false],
+    [() => rejected(1,408),false],
+    [() => rejected(10014),true],
+    [() => { throw new DOMException('','TimeoutError'); },false],
+    [() => { throw Object.assign(new Error(),{ cause:{ code:'ECONNRESET' } }); },false],
+    [() => new Response('{'),false],
+  ]) {
+    const client = createFeishuApi({ ...credentials, fetchImpl:feishuFetch(url => {
+      assert.equal(url.pathname,tokenPath);
+      return token();
+    }) });
+    let posts = 0;
+    await assert.rejects(client.authorized('/im/v1/messages',{ method:'POST',preSend:() => posts++ }),error => {
+      assert.equal(error.beforeMessageSend,true);
+      assert.equal(error.definitelyNotSent,expected);
+      assert.equal(definitelyRejected(error),expected);
+      return true;
+    });
+    assert.equal(posts,0);
+  }
+});
+
+test('实际响应状态与业务码独立传递，含糊回执不触发内建令牌刷新或频控重试', async () => {
+  for (const [status,code,id,expected] of [
+    [200,230001,null,true],[200,1255001,null,false],[422,1,null,true],
+    [503,99991400,null,false],[502,99991663,null,false],[429,99991400,'invalid',false],
+    [200,99991663,'om_accepted',false],[408,99991672,null,false],
+  ]) {
+    let posts = 0;
+    const client = createFeishuApi({ ...credentials, sleep:async () => {},fetchImpl:feishuFetch(url => {
+      if (url.pathname === tokenPath) return authorized();
+      posts++;
+      return Response.json({ code,data:{ message_id:id } },{ status });
+    }) });
+    await assert.rejects(client.authorized('/im/v1/messages',{ method:'POST' }),error => {
+      assert.deepEqual([error.httpStatus,error.code,error.hasMessageId,error.definitelyNotSent],
+        [status,code,id !== null,expected]);
+      assert.equal(definitelyRejected(error),expected);
+      return true;
+    });
+    assert.equal(posts,1);
+  }
+  for (const error of [{ httpStatus:500 },{ status:503 },{ httpStatus:408 },{ httpStatus:200 },
+    { httpStatus:403,diagnostic:{ stage:'json' } },{ httpStatus:400,hasMessageId:true },
+    { httpStatus:429,cause:{ code:'ECONNRESET' } },{ name:'AbortError',code:'ENOTFOUND' }])
+    assert.equal(definitelyRejected({ ...error,definitelyNotSent:true }),false);
 });
 
 test('marks a token failure as unsent, reports the attempt, and can obtain a token on retry', async () => {

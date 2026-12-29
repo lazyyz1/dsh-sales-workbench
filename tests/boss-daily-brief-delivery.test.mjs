@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { deliveryMatrix } from './fixtures/feishu-delivery-classification.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -17,6 +18,7 @@ import { ensureIntakeFacts } from '../sales-inbox/modules/intake-master/facts.mj
 import { prefixHash } from '../sales-inbox/modules/intake-master/schema.mjs';
 import { ensureDispositionSchema } from '../sales-inbox/modules/disposition/schema.mjs';
 import { ensureBrainSchema } from '../sales-inbox/modules/brain/schema.mjs';
+import { ensureDirectiveSchema } from '../sales-inbox/modules/directives/schema.mjs';
 import { listEligibleDailyBriefBosses, resolveDailyBriefBoss } from '../sales-inbox/modules/brain/channel-auth.mjs';
 import { buildOnlineBossDailyBrief, buildBossDailyBriefCard, formatBossDailyBriefText }
   from '../sales-inbox/modules/brain/daily-brief.mjs';
@@ -146,6 +148,45 @@ test('在线单快照只读，四源去重后按全池和在池各自分母展�
     assert.doesNotMatch(text,/敏感/);
   }
   assert.doesNotMatch(JSON.stringify(b),/敏感/);
+});
+
+test('简报无交办资格不读表、不展示，获准后仅显示本人交办，始终禁止转发', t => {
+  const { db,env,brief,personId,seller,deps } = fixture(t);
+  ensureDirectiveSchema(db);
+  db.prepare(`INSERT INTO directives(id,tenant_key,department,issuer_person_id,issuer_epoch,assignee_person_id,
+    assignee_epoch,action_type,title,instruction,status,due_at,created_at,confirmed_at,updated_at)
+    VALUES(?,?,'sales',?,?,?,0,'internal_check','受限标题','核实','dispatched',1,0,0,0)`)
+    .run('DIR-'+'a'.repeat(24),tenantKey,personId,deps.accounts.directory.get(personId).sales_epoch,seller);
+  env.DSH_BOSS_DIRECTIVES = '1';
+  env.DSH_BOSS_DIRECTIVES_EMPLOYEES = seller;
+  db.setAuthorizer((action,name) => action === sqlite.SQLITE_READ && name === 'directives'
+    ? sqlite.SQLITE_DENY : sqlite.SQLITE_OK);
+  const disabled = brief();
+  db.setAuthorizer(null);
+  assert.deepEqual(disabled.bossDirectives,{ coverage:'disabled',
+    stock:{ dispatched:null, accepted:null, overdue:null, totalOpen:null },
+    periodActivity:{ confirmedCount:null, completedCount:null, cancelledCount:null }, overdueItems:[] });
+  env.DSH_BOSS_DIRECTIVES_EMPLOYEES = personId;
+  const enabled = brief();
+  assert.equal(enabled.bossDirectives.stock.overdue,1);
+  for (const b of [disabled,enabled]) {
+    const card = buildBossDailyBriefCard(b);
+    assert.deepEqual(card.config,{ enable_forward:false });
+    for (const text of [formatBossDailyBriefText(b),JSON.stringify(card)]) {
+      assert.equal(text.includes('交办'),b === enabled);
+      assert.equal(text.includes('受限标题'),b === enabled);
+    }
+  }
+});
+
+test('取令牌期间交办子权限变化阻断在途简报', async t => {
+  const f = fixture(t);
+  f.env.DSH_BOSS_DIRECTIVES = '1';
+  f.env.DSH_BOSS_DIRECTIVES_EMPLOYEES = f.personId;
+  f.hooks.token = () => { f.env.DSH_BOSS_DIRECTIVES_EMPLOYEES = f.seller; };
+  await f.tick();
+  assert.equal(f.calls.length,0);
+  assert.deepEqual([f.row().delivery_status,f.row().last_error],['blocked','AUTH_REVOKED']);
 });
 
 test('空池、材料缺表保留未知，真实 4A 和读工具开关独立生效', t => {
@@ -384,6 +425,20 @@ test('HTTP 200 中断、缺回执与超时均进入 unknown，多次轮询不重
     f.state.at += 300_000;
     await f.restart().tick();
     assert.equal(f.calls.length,index+1);
+  }
+});
+
+test('统一外发矩阵 · 经营简报', async t => {
+  const f = fixture(t);
+  for (const [index,{ label,post,expected }] of deliveryMatrix.entries()) {
+    f.state.at = time('22:05')+index*86400_000;
+    f.hooks.post = post;
+    await f.tick();
+    const row = f.row();
+    assert.equal(row.delivery_status,expected,label);
+    f.state.at += 300_000;
+    await f.restart().tick();
+    assert.equal(f.calls.filter(c => c.body.uuid === row.send_uuid).length,expected === 'unknown' ? 1 : 2,label);
   }
 });
 

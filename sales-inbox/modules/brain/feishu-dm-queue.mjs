@@ -225,7 +225,7 @@ export function createFeishuBossDmQueue({ storage, accounts, companyIdentity, ex
       if (phase === 'running' || blocked || error?.code === 'SANDBOX_BLOCKED')
         return finish(job,phase,'blocked','CONTEXT_INVALID');
       // Invalid receipts also surface as a local 502. Only trust explicit rejections.
-      if (error?.definitelyNotSent && definitelyRejected(error)) return finish(job,phase,'failed','DELIVERY_REJECTED');
+      if (definitelyRejected(error)) return finish(job,phase,'failed','DELIVERY_REJECTED');
       logger.warn?.('[sales-inbox] 飞书私聊回复未确认，停止自动重发');
       finish(job,phase,'unknown','DELIVERY_UNKNOWN');
     }

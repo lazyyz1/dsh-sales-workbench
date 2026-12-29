@@ -120,24 +120,26 @@ function install(db) {
   const definition = name => db.prepare('SELECT sql FROM sqlite_schema WHERE name=?').get(name)?.sql;
   const idem = definition('brain_requests_idem');
   if (idem && !idem.includes('channel_app_id')) db.exec('DROP INDEX brain_requests_idem');
-  for (const trigger of ['brain_offboard','brain_person_delete']) {
-    const sql = definition(trigger);
-    if (sql && (!sql.includes('feishu_boss_dm_tasks') || !sql.includes('feishu_boss_draft_cards')))
-      db.exec(`DROP TRIGGER IF EXISTS ${trigger}`);
-  }
   const departure = db.prepare('PRAGMA table_info(people)').all().some(c => c.name === 'company_departure_source');
   db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS brain_requests_idem
       ON brain_requests(tenant_key,person_id,channel,channel_app_id,request_key);
     CREATE INDEX IF NOT EXISTS brain_channel_history ON brain_conversations
       (tenant_key,person_id,channel,channel_app_id,channel_chat_id,sales_epoch,auth_version,updated_at DESC);
-    CREATE TRIGGER IF NOT EXISTS brain_offboard AFTER UPDATE ON people
+  `);
+  const triggers = {
+    brain_offboard:`AFTER UPDATE ON people
     WHEN NEW.status IS NOT 'active' OR NEW.sales_removed OR NEW.roster_dismissed OR NEW.placeholder
       OR OLD.sales_epoch IS NOT NEW.sales_epoch OR OLD.feishu_tenant IS NOT NEW.feishu_tenant
       OR OLD.id IS NOT NEW.id
       ${departure ? "OR coalesce(NEW.company_departure_source,'')<>''" : ''}
-    BEGIN ${purgePerson} END;
-    CREATE TRIGGER IF NOT EXISTS brain_person_delete AFTER DELETE ON people
-    BEGIN ${purgePerson} END;
-  `);
+    BEGIN ${purgePerson} END`,
+    brain_person_delete:`AFTER DELETE ON people BEGIN ${purgePerson} END`,
+  };
+  const normalize = sql => sql?.trim().replace(/;$/, '').replace(/\s+/g,' ');
+  for (const [name,body] of Object.entries(triggers)) {
+    const expected = `CREATE TRIGGER ${name} ${body}`;
+    if (normalize(definition(name)) === normalize(expected)) continue;
+    db.exec(`DROP TRIGGER IF EXISTS ${name}; ${expected};`);
+  }
 }

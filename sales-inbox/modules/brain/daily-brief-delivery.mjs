@@ -4,6 +4,7 @@ import { validOpenId } from '../directives/notifications/feishu-card.mjs';
 import { sendPrivateFeishuCard } from '../directives/notifications/private-card-transport.mjs';
 import { readSnapshot } from '../mobile-api/shared.mjs';
 import { switchHash } from '../read-tools/policy.mjs';
+import { bossDirectivesEnabled } from './policy.mjs';
 import { listEligibleDailyBriefBosses, resolveDailyBriefBoss } from './channel-auth.mjs';
 import { briefPeriod, buildBossDailyBriefCard, buildOnlineBossDailyBrief } from './daily-brief.mjs';
 import { sanitizePublicBriefInput, verifyPublicBriefComment } from './daily-brief-ai.mjs';
@@ -22,6 +23,7 @@ export function createBossDailyBriefDelivery({ storage, accounts, sourceEnv = {}
   if (!Number.isInteger(backfillCutoffHour) || backfillCutoffHour < 0 || backfillCutoffHour > 22)
     throw new RangeError('INVALID_BACKFILL_CUTOFF');
   const auth = { accounts, sourceEnv, explicitBoss, companyIdentity };
+  const deliverySwitches = job => digest([switchHash(sourceEnv),bossDirectivesEnabled(sourceEnv,job.boss_person_id)]);
   const write = work => storage.transaction(() => storage.read(work));
   const disabled = () => sourceEnv.DSH_BOSS_DAILY_BRIEF_PUSH !== '1' || enabled() !== true || storage.readOnly ||
     sourceEnv.DSH_SALES_SANDBOX_LOCAL === '1' || sourceEnv.DSH_SALES_SANDBOX === '1' ||
@@ -116,7 +118,7 @@ export function createBossDailyBriefDelivery({ storage, accounts, sourceEnv = {}
     return readSnapshot(storage,() => storage.read(db => {
       const grant = resolveDailyBriefBoss({ ...auth, personId:job.boss_person_id });
       if (!grant || grant.tenantKey !== job.tenant_key || grant.salesEpoch !== job.issuer_epoch ||
-          switches !== switchHash(sourceEnv)) return 'AUTH_REVOKED';
+          switches !== deliverySwitches(job)) return 'AUTH_REVOKED';
       if (!job.open_id || recipient(job.boss_person_id,job.app_id,job.tenant_key) !== job.open_id) return unmapped;
       const at = now();
       const current = schedule(at);
@@ -144,7 +146,7 @@ export function createBossDailyBriefDelivery({ storage, accounts, sourceEnv = {}
   }
 
   async function deliver(job, paused) {
-    const switches = switchHash(sourceEnv);
+    const switches = deliverySwitches(job);
     const preSend = () => check(job,paused,switches);
     const errorCode = preSend();
     if (errorCode) return finish(job,{ outcome:'blocked', errorCode });

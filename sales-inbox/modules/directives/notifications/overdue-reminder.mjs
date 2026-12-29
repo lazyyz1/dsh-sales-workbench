@@ -36,16 +36,6 @@ const overdue = `d.department='sales' AND d.confirmed_at IS NOT NULL AND d.statu
   AND d.due_at IS NOT NULL AND d.due_at<?`;
 const retryable = `delivery_status IN ('pending','failed') AND message_id IS NULL AND attempts<3 AND next_attempt_at<=?`;
 
-// The transport marks some connection timeouts as definitelyNotSent. Reminders
-// take the conservative path for all timeouts, including token acquisition.
-function retryAllowed(error) {
-  const code = error?.diagnostic?.causeCode ?? error?.cause?.code ?? error?.code;
-  const name = error?.diagnostic?.causeName ?? error?.name;
-  if (['AbortError','TimeoutError'].includes(name) || ['ETIMEDOUT','ECONNRESET','UND_ERR_CONNECT_TIMEOUT',
-    'UND_ERR_HEADERS_TIMEOUT','UND_ERR_BODY_TIMEOUT'].includes(code)) return false;
-  return definitelyRejected(error);
-}
-
 function event(db, row, status, at, error) {
   db.prepare(`INSERT INTO directive_events(directive_id,tenant_key,actor_type,event_type,detail_json,created_at)
     VALUES(?,?,'system',?,?,?)`).run(row.directive_id,row.tenant_key,'overdue_reminder_'+status,
@@ -193,7 +183,7 @@ export function createDirectiveOverdueReminders({ storage, accounts, sourceEnv =
       });
     } catch (error) {
       if (rejection) return reject(job,rejection);
-      if (retryAllowed(error)) return finish(job,'failed','SEND_FAILED');
+      if (definitelyRejected(error)) return finish(job,'failed','SEND_FAILED');
       return finish(job,'unknown','DELIVERY_UNKNOWN');
     }
     const id = result?.data?.message_id;
