@@ -1,13 +1,13 @@
 # 线上现状
 
 > 开发、排查或上线前先读这份。线上状态以这里记录的部署为准。每次部署或切换开关后都要更新。
-> 2026-12-29 14:52 复核。主工作台运行 `d713030`，独立进线运行 `92f417f`。两套程序独立发布，夜间备份使用单独的服务覆盖配置。
+> 2026-12-29 20:51 复核。主工作台运行 **`f0e4590`**（V1.1 Wave 0–Wave 3 全量发布，4 项新增外发/飞书通道开关保持默认关闭），独立进线运行 `92f417f`。两套程序独立发布，夜间备份使用单独的服务覆盖配置。
 
 ## 一、线上版本与服务
 
 | 服务 | 目录 / 单元 | 线上版本 | 说明 |
 |---|---|---|---|
-| 主工作台（电脑、手机 H5、企微侧栏、老板看板与 AI 公司大脑、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`、`dsh-office-gateway.service` | **`d713030`**（2026-12-29 14:48，上线全站前端视觉规范统一、上传驱动全量客资池（实盘 544 户）去伪逾期改造、AI 军师工具栏收敛与前后端接口闭环；既有 `core.json`、`core.env`、`Caddyfile` 与全部生产开关逐字节未改动） | 在 `c59e257` 基础上落地：① 后端老板看板 / 汇总 / AI 大脑 / 4B 对账全链路新增全量客资池 `customerPool` 三分账（`total = activePool + historicalHold + unclaimedOrFormer`）与四源去重上传分账，彻底清除旧版无真实计划支撑的 `v2:overdue` / 伪逾期与「急跟」干扰，仅保留显式 `a-followup-plans-v1` 逾期提醒并将 `new` 阶段改称「新客 · 待上传」；② 全站统一为白底 `#ffffff` + `#f8f9fb` + 1px `#eaecef` 细线 + 单一信任蓝 `#266df0` + 浅色白底滚动条；③ 电脑端与手机 H5 聊单回复助手移除中部重复按钮、将「关联已有客户」收敛至底部工具栏；④ 补齐桌面端团队历史队列（`team-cohort/history`）与手机 H5 无需上传处置/成交列表/撤销成交接口闭环。 |
+| 主工作台（电脑、手机 H5、企微侧栏、老板看板与 AI 公司大脑、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`、`dsh-office-gateway.service` | **`f0e4590`**（2026-12-29 20:47，上线 AI 企业大脑 V1.1 Wave 0–Wave 3：老板快捷模板与受控批量拟稿、大脑真实 4 阶段进度条、军师官方知识免模型秒出、手动客资飞书总表删行补偿、60 秒语音防超时与 Caddy 销售域 2.5 MiB 语音规则，以及 4 项默认关闭的飞书简报/私聊大脑/卡片确认引擎；既有 `core.json`、`core.env` 与全部生产 drop-in 开关逐字节未改动） | 在 `d713030` 基础上落地 V1.1 四波成果：① **立即可用能力**：老板端 4 套快捷交办模板 + ≤5 户受控批量拟稿（10 分钟 20 条限频 + 30 条草稿积压保护）、老板大脑实时可验证 4 阶段进度条（`GET /api/boss-board/v1/brain/progress/:clientRequestId`）、销售双端 AI 军师纯知识标准查价/目录 8 条件免模型秒出（`answerMode:"official_direct"` 徽章，0 模型 0 扣额）、手动客资删除 15s 持久化飞书总表删行补偿（`manual-table-deletions`）、三端 60 秒语音防超时（Caddy 销售域两条 `voice-transcribe` 精确路由放宽至 2.5 MiB）、飞书活体打法库 `appId` 透传修复与只读 ACL/离线模型评测工具；② **默认关闭待逐项开闸引擎**：`DSH_BOSS_DAILY_BRIEF_PUSH`（22:05 确定性简报私聊推卡）、`DSH_BOSS_DAILY_BRIEF_AI`（简报脱敏公共 AI 短评）、`DSH_FEISHU_BOSS_BRAIN`（飞书私聊只读老板大脑）、`DSH_FEISHU_BOSS_DIRECTIVES`（飞书私聊拟稿预览卡 + 800ms 短锁本人确认/取消 + 5s PATCH 补偿）。 |
 | 夜间备份 | `dsh-sales-backup.timer` 和 `dsh-sales-backup.service` | 12 月 23 日起使用[只报告模式](../deploy/linux/backup/README.md) | 独立保留历史归档，观察期暂停自动到期删除。 |
 | 独立企微进线（M1） | `/opt/dsh-sales-intake` · `dsh-sales-intake.service`（`127.0.0.1:8091`） | `92f417f`（2026-12-18 切表） | 负责企微客户联系轮询、接待核验和进线事件供给。发布目标与发布权已切至新客户总表（`XTgub7EhgaV1UNsmOxbcC4qlnFe` / `tblZCYUw01caeJ7P`） |
 | Work Pulse | `plugins/dsh-work-pulse/` · `dsh-work-pulse-core.service` 等 | `da3cca2`（**2026-12-22 12:36 已停用**） | 员工工作脉搏与日报。近期不使用，已停止并取消开机自启，数据和配置保留。恢复前先看下方停用记录 |
@@ -16,7 +16,7 @@
 
 ### 集成版本与分阶段启用范围
 
-本次先部署已验收提交，再同步 GitHub。`main` 对齐主工作台实装提交 `d713030`，`integration/sales-rebuild` 另含发布记录更新。运行版本以主机实际程序、开关和部署记录为准。独立 M1 保持 `92f417f`，事件消费开关独立管理。
+本次先部署已验收提交 `f0e4590`，待人工确认后再同步 `main` 与 GitHub 远端。运行版本以主机实际程序、开关和部署记录为准。独立 M1 保持 `92f417f`，事件消费开关独立管理。
 
 | 范围 | 当前能力 | 下一步核对 |
 |---|---|---|
@@ -26,6 +26,22 @@
 | 登录与媒体 | 保留移动端同页回跳和大录音上传 | 在手机及电脑的已登录会话核对上传、重复提交、外部转写、回放和撤权 |
 
 ## 二、上线记录
+
+### 2026-12-29 20:47 · 主工作台 f0e4590，上线 AI 企业大脑 V1.1（Wave 0–Wave 3 全量）与销售域 2.5 MiB 语音上限
+
+- **版本与内容**：生产程序由 `d713030` 切至 `f0e4590`（`d713030..f0e4590` 增量发布包留档于 `/backup/sales-release-f0e4590/release.bundle`，SHA-256 `ad82121e35fde703a49ea26d0aea39c5db4113a777e89fad4af2ce2163b1d676`）。既有 `/etc/dsh-sales/core.json`、`core.env` 与全部生产 systemd drop-in 开关逐字节未改动，全部 4 项新增外发/飞书通道开关（`DSH_BOSS_DAILY_BRIEF_PUSH`、`DSH_BOSS_DAILY_BRIEF_AI`、`DSH_FEISHU_BOSS_BRAIN`、`DSH_FEISHU_BOSS_DIRECTIVES`）保持**默认关闭**。
+  - **Wave 0（`1376d55`）**：三端 60 秒语音输入防超时（前端 35s / 老板网关 40s / Caddy 销售域仅两条精确 `voice-transcribe` 路由放宽至 2.5 MiB，通用 `@sales` 保持 1 MiB）；修复飞书活体打法库 `feishu-api.mjs` / `followup-feishu.mjs` `appId` 透传并新增只读 ACL 盘点脚本 `scripts/check-playbook-acl.mjs`。
+  - **Wave 1（`d6afd47`）**：老板端 4 套快捷交办模板 + ≤5 户受控批量拟稿（逐户独立幂等、全面勿扰禁批量确认）+ 服务端拟稿限频（20/10min `429 RATE_LIMITED`）与积压上限（30 `429 DIRECTIVE_DRAFT_BACKLOG_LIMIT`）；手动客资删除飞书总表 15 秒持久化补偿队列（`manual-table-deletions`）；22:05 确定性经营简报私聊推卡引擎（默认关闭）；离线 `fast / smart` 模型分档评测工具 `scripts/eval-ai-model-slots.mjs`。
+  - **Wave 2（`bb03e99`）**：电脑端与手机 H5 AI 军师纯知识 8 条件免模型直返（`answerMode:"official_direct"` 徽章，0 模型调用、0 员工日额度消耗，过期/待核价自动撤标遮价）；22:05 简报脱敏公共 AI 短评引擎（默认关闭）；飞书私聊只读老板大脑 2A→2B 引擎与防重扣账本（默认关闭）。
+  - **Wave 3（`f0e4590`）**：老板 AI 公司大脑可验证真实 4 阶段进度条前后端联调上线（`GET /api/boss-board/v1/brain/progress/:clientRequestId`，双复验无续期不扣额，零推理/零参数/零数字泄露，取消与切会话防迟到覆盖）；飞书私聊交办预览卡 + 最外层 800ms 短锁本人确认/取消回调 + 5 秒预览卡 PATCH 补偿引擎（默认关闭）。
+- **Caddy 增量热重载**：备份原配置至 `/backup/sales-release-f0e4590/Caddyfile.before`，在 `/etc/caddy/Caddyfile` 的 `@sales` 前精确追加 `/sales/m-api/coach/voice-transcribe` 与 `/api/boss-board/v1/brain/voice-transcribe` 两条 `max_size 2621440`（2.5 MiB）规则，经 `caddy validate`（加载 `/etc/dsh-sales/proxy.env`）校验通过后执行 `systemctl reload caddy.service` 零中断热重载（保留 `hr.Caddyfile` 与其余全部规则未变）。
+- **维护窗口与备份恢复点**：北京时间 20:46:30 确认 `inFlight=0` 后停网关与 Core，执行官方 `dsh-sales-backup.service` 全量快照与校验（恢复点 `/backup/dsh-sales/20261229-204630`，5 库 + 静态归档 `sales-static-1223-v1`，只报告模式 `deleted=0`，227.7 MB），20:47:14 完成原子切服与健康就绪（总维护窗口 **44 秒**；M1 `92f417f` 未重启；前序程序保留于 `/opt/dsh-sales-workbench-prev-d713030-f0e4590`）。
+- **预检与上线后实况验收（2026-12-29 20:51 复核）**：
+  - **云端 Linux Node 24.18.0（候选目录、`dsh-sales`）**：4 项前端构建 `--check`、`verify.mjs --checks` 与 24 套 V1.1 回归测试 **258/258 全绿（0 失败，0 跳过）**；
+  - **公网与运行稳态**：4 服务（`dsh-sales-core`、`dsh-office-gateway`、`dsh-sales-intake`、`caddy`）全 `active`；Core 存储 `ready`、调度运行 **26 项**定时任务（仅新增 `manual-table-deletions`，确认 4 项新外发/飞书通道开关均保持关闭）、`inFlight=0`、豆包语音 `volc.seedasr.auc`、飞书机器人 `connected`（`failures=0`）、`model.configured=true`；切服后 Core 与网关错误日志均为 **0**；
+  - **公网 HTTPS 探活与产物校验**：`office.ipcontenthub.com`（`/office-login` 200、`/?sales-entry=workbench` 302、`/boss-board` 401、`/api/boss-board/v1/brain/meta` 401、`/api/boss-board/v1/brain/progress/req_12345678` 401、`/sales/m-api/customers` 401、`/healthz` 404）与 `sales.ipcontenthub.com`（`/sales/m/` 200 下发并实测 200 拉通新产物 `app-cfc5284b.js` 与 `app-ad441052.css`、`/sales/m-api/customers` 401、`/api/boss-board/v1/brain/meta` 401、`/api/boss-board/v1/brain/progress/req_12345678` 401、`/healthz` 404），两域未登录 POST `voice-transcribe` 均返回 `403` + `cache-control: private, no-store` + `x-content-type-options: nosniff`；
+  - **备份副本 4B 只读全池对账**：在 `/backup/dsh-sales/20261229-204630` 的 `VACUUM INTO` 独立只读副本上运行 `scripts/verify-sales-4b-tools.mjs --allow-readonly-copy --json`，**7 项不变量全为 `true`**（`summaryParity`、`cohortParity`、`focusParity`、`workItemsInvariants`、`zeroWrites`、`zeroModelCalls`、`privacySafe`），`fileUnchanged=true`、`fileHashUnchanged=true`、`forbiddenReads=0`（总客资 544 户 = 在池 408 + 待认领/离职 136，四源去重已上传 12 户 / 上传率 2.2%，显式逾期计划 0）。
+- **回退方式**：停 `dsh-office-gateway` 与 `dsh-sales-core`，另取当前库快照（严禁覆盖发布后业务数据），换回 `/opt/dsh-sales-workbench-prev-d713030-f0e4590`（如需同步回退 Caddyfile 可还原 `/backup/sales-release-f0e4590/Caddyfile.before` 后 `caddy validate && systemctl reload caddy`）并重启两项服务。
 
 ### 2026-12-29 14:48 · 主工作台 d713030，上线全站前端视觉统一、上传驱动全量客资池（544 户）与前后端接口闭环
 
