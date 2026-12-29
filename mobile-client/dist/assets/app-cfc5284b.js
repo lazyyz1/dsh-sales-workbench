@@ -6501,6 +6501,7 @@ function coachChatCreateTurn({ requestJson, customerId = null, generation, media
     knowledgeStatus: '',
     missingCalls: 0,
     invalidatedReason: '',
+    answerMode: '',
     drafts: [],
     stale: false,
     error: null,
@@ -6574,6 +6575,7 @@ function coachChatReduce(state, { event, data }) {
       text: payload.text,
       refs: Array.isArray(payload.refs) ? payload.refs : [],
       ...(Object.hasOwn(payload, 'priceVerification') && { priceVerification: payload.priceVerification }),
+      answerMode: payload.answerMode === 'official_direct' ? 'official_direct' : '',
       drafts,
     };
   }
@@ -6628,6 +6630,7 @@ function coachHistoryToMessages(rawMessages) {
         missingCalls: 0,
         invalidatedReason: '',
         ...(Object.hasOwn(msg, 'priceVerification') && { priceVerification: msg.priceVerification }),
+        answerMode: msg.stale !== true && msg.answerMode === 'official_direct' ? 'official_direct' : '',
         drafts: coachNormalizeDrafts(msg.drafts),
         stale: msg.stale === true,
         error: null,
@@ -6673,6 +6676,18 @@ const coachNonPricePrefixTail = /(?:累计|人数|粉丝|浏览量|播放量|阅
 const coachScaledMoneyPattern = /(?:\d+(?:,\d{3})*(?:\.\d+)?|[零〇一二两三四五六七八九十]+)(?:万(?:[\d零〇一二两三四五六七八九]+(?:千(?:[\d零〇一二两三四五六七八九]+百?)?)?)?|千(?:[\d零〇一二两三四五六七八九]+百?)?|百(?!万)[\d零〇一二两三四五六七八九十]*|k(?![a-z]))/gi;
 const coachColloquialPricePattern = /(?:只要|只需|只收|仅需|仅售|仅付|仅收|仅要|低至|每人|每位|每套|每期|每节|单人)(?:约|仅需|只要|只需|只收|仅售|[:=])?(?:\d+(?:,\d{3})*(?:\.\d+)?(?:万(?:[\d零〇一二两三四五六七八九]+(?:千(?:[\d零〇一二两三四五六七八九]+百?)?)?)?|千(?:[\d零〇一二两三四五六七八九]+百?)?|百(?!万)[\d零〇一二两三四五六七八九十]*|k(?![a-z]))?|[零〇一二两三四五六七八九十百千万]+)|(?:每年|每月|每天)(?:约|仅需|只要|只需|只收|仅售|[:=])?(?:\d{3,}(?:,\d{3})*(?:\.\d+)?|\d{1,3}(?:,\d{3})+(?:\.\d+)?|(?:\d+(?:\.\d+)?|[一二两三四五六七八九][零〇一二两三四五六七八九十]*)(?:万|千|百(?!万)|k(?![a-z])))/gi;
 const coachPerUnitNumberPattern = /(?:\d+(?:,\d{3})*(?:\.\d+)?|[零〇一二两三四五六七八九十百千万]+)(?:每|一|\/)(?:位|人|个|套|期|节|天|年|月|次|名|科|门|课|课时)/gi;
+
+/** 仅当服务端显式返回 official_direct、未失效且通过核价时才展示「官方知识直出」标识，绝不凭耗时或缺少 status 盲判。 */
+function coachIsOfficialDirect(msg) {
+  if (!msg || msg.status !== 'done' || msg.stale === true) return false;
+  if (msg.answerMode !== 'official_direct') return false;
+  const text = String(msg.text || '');
+  if (!text.trim()) return false;
+  if (coachDraftNeedsPriceCheck({ text, priceVerification: msg.priceVerification })) return false;
+  const plain = coachMarkdownToPlainText(text);
+  if (plain !== text && coachDraftNeedsPriceCheck({ text: plain, priceVerification: msg.priceVerification })) return false;
+  return true;
+}
 
 function coachDraftNeedsPriceCheck(draft) {
   const text = String(draft?.text ?? '').normalize('NFKC').replace(/[\s\u200B-\u200D\uFEFF]/gu, '');
@@ -12338,6 +12353,7 @@ function createCoachChat({
       ? (Array.isArray(msg.drafts) ? msg.drafts : []).filter(d => typeof d?.text === 'string' && coachDraftPlainText(d.text).length > 0)
       : [];
     const answerCitations = done ? coachResolveCitations(msg.knowledge, msg.refs) : [];
+    const isOfficialDirect = done && !effectiveStale && !answerPriceBlocked && coachIsOfficialDirect(msg);
     const knowledgeNote = done && msg.knowledgeStatus && msg.knowledgeStatus !== 'matched'
       ? (msg.knowledgeStatus === 'partial'
         ? '仅参考了部分知识库资料，请核对后使用。'
@@ -12367,6 +12383,16 @@ function createCoachChat({
       staleNote.setAttribute('role', 'status');
       staleNote.append(iconSvg('info', 14), element('span', '依据的材料已变更，本条仅供参考，不能复制、发送或转计划。'));
       bubble.append(staleNote);
+    }
+
+    if (isOfficialDirect) {
+      const directBadge = element('div', undefined, 'mc-direct-badge');
+      directBadge.setAttribute('data-answer-mode', 'official_direct');
+      directBadge.append(
+        element('span', '官方知识直出', 'mc-direct-pill'),
+        element('span', answerCitations.length ? '已核对 ' + answerCitations.length + ' 份官方出处' : '官方核准口径', 'mc-direct-meta'),
+      );
+      bubble.append(directBadge);
     }
 
     if (answerText.trim()) {

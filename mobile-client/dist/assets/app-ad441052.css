@@ -2026,6 +2026,20 @@ main.coach-shell {
 .mc-md-table tr:last-child td { border-bottom: 0; }
 
 .mc-answer-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mc-direct-badge { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
+.mc-direct-pill {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--blue-soft);
+  border: 1px solid var(--blue-stroke);
+  color: var(--blue);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.mc-direct-meta { font-size: 11.5px; color: var(--muted); }
 .mc-copy-ans { min-height: 40px; padding: 0 10px; font-size: 12.5px; }
 .mc-pill-warn {
   display: inline-flex;

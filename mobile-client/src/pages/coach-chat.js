@@ -1,5 +1,5 @@
 import { coachMaxTempScreenshots, coachReplyHistory, coachReplyStarters, coachScreenshotOcrPath, mergeCoachTempScreenshots, recognizeCoachScreenshots } from '../coach-screenshot-ocr.js';
-import { coachChatBuildRequest, coachChatCreateTurn, coachChatFinish, coachChatReduce, coachChatRetryRequest, coachDraftNeedsPriceCheck, coachDraftPlainText, coachExtractPastedImages, coachHistoryToMessages, coachIsEnterSend, coachIsNoKnowledgeFallback, coachLimits, coachLockCodes, coachMarkdownToPlainText, coachParseInlineTokens, coachParseMarkdownBlocks, coachResolveCitations, coachRevokeClearCodes, coachSameCitations, coachStageLabels, coachWarningText, createSseParser, screenshotCoachEligible } from '../coach-logic.js';
+import { coachChatBuildRequest, coachChatCreateTurn, coachChatFinish, coachChatReduce, coachChatRetryRequest, coachDraftNeedsPriceCheck, coachDraftPlainText, coachExtractPastedImages, coachHistoryToMessages, coachIsEnterSend, coachIsNoKnowledgeFallback, coachIsOfficialDirect, coachLimits, coachLockCodes, coachMarkdownToPlainText, coachParseInlineTokens, coachParseMarkdownBlocks, coachResolveCitations, coachRevokeClearCodes, coachSameCitations, coachStageLabels, coachWarningText, createSseParser, screenshotCoachEligible } from '../coach-logic.js';
 import { copyDraftText, draftLength } from '../draft-logic.js';
 import { errorMessages, invalidatesSession, streamRevocation } from '../errors.js';
 import { appendVoiceText, createCoachVoice } from '../voice/recording-logic.js';
@@ -1066,6 +1066,7 @@ export function createCoachChat({
       ? (Array.isArray(msg.drafts) ? msg.drafts : []).filter(d => typeof d?.text === 'string' && coachDraftPlainText(d.text).length > 0)
       : [];
     const answerCitations = done ? coachResolveCitations(msg.knowledge, msg.refs) : [];
+    const isOfficialDirect = done && !effectiveStale && !answerPriceBlocked && coachIsOfficialDirect(msg);
     const knowledgeNote = done && msg.knowledgeStatus && msg.knowledgeStatus !== 'matched'
       ? (msg.knowledgeStatus === 'partial'
         ? '仅参考了部分知识库资料，请核对后使用。'
@@ -1095,6 +1096,16 @@ export function createCoachChat({
       staleNote.setAttribute('role', 'status');
       staleNote.append(iconSvg('info', 14), element('span', '依据的材料已变更，本条仅供参考，不能复制、发送或转计划。'));
       bubble.append(staleNote);
+    }
+
+    if (isOfficialDirect) {
+      const directBadge = element('div', undefined, 'mc-direct-badge');
+      directBadge.setAttribute('data-answer-mode', 'official_direct');
+      directBadge.append(
+        element('span', '官方知识直出', 'mc-direct-pill'),
+        element('span', answerCitations.length ? '已核对 ' + answerCitations.length + ' 份官方出处' : '官方核准口径', 'mc-direct-meta'),
+      );
+      bubble.append(directBadge);
     }
 
     if (answerText.trim()) {
