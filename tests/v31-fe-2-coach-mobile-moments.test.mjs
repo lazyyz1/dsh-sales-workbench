@@ -2189,7 +2189,29 @@ test('P1-CD 仅复制已核实话术，禁复制未核价及未授权话术，�
     const f=await reviewDesktop(t,()=>Response.json(data));
     f.draw(); await settle();
     const tree=f.draw();
-    assert.match(textOf(tree),/私人复盘 · 仅本人可见.*企微最新聊天.*CANARY-PRIV.*提到开课日期.*核实日期.*3160.*不可一键复制/);
+    const byClass = (name, root = tree) => {
+      const node = findAll(root, n => n.props?.className?.split(/\s+/).includes(name))[0];
+      assert.ok(node, `缺少 .${name}`);
+      return node;
+    };
+    assert.match(textOf(byClass('pr-title')), /私人复盘/);
+    assert.match(textOf(byClass('pr-lock')), /仅本人/);
+    assert.match(textOf(byClass('pr-summary')), /CANARY-PRIV/);
+    const focus = byClass('pr-focus');
+    assert.equal(textOf(byClass('pr-focus-k', focus)), '下一步推进');
+    assert.equal(textOf(byClass('pr-focus-v', focus)), '核实日期');
+
+    const drafts = byClass('pr-drafts');
+    assert.match(textOf(drafts), /针对性跟进话术/);
+    assert.match(textOf(drafts), /晨露坊收费3160元\/人/);
+    assert.match(textOf(byClass('pr-guard-tip', drafts)), /不可一键复制/);
+
+    const details = byClass('pr-caveats');
+    assert.equal(details.tag, 'details');
+    assert.ok(!details.props.open, '注意事项默认收起');
+    assert.match(textOf(findAll(details, n => n.tag === 'summary')[0]), /注意事项与核对要点/);
+    assert.match(textOf(byClass('pr-caveat-list', details)), /提到开课日期/);
+    assert.match(textOf(byClass('pr-disclaimer')), /发送前请核对企微最新聊天/);
     const buttons=findAll(tree,n=>n.tag==='button');
     assert.equal(buttons.length,1);
     await buttonOf(tree,'复制话术').props.onClick();
