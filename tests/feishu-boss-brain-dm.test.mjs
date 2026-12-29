@@ -389,6 +389,8 @@ test('统一外发矩阵 · 老板私聊回复', async t => {
     await f.restart().tick();
     assert.equal(f.row().status,expected,label);
     const child = f.db.prepare('SELECT * FROM feishu_boss_dm_deliveries WHERE message_id=?').get(f.row().message_id);
+    if (expected === 'blocked') assert.deepEqual([child.last_error,f.row().last_error],
+      ['PERMISSION_DENIED','PERMISSION_DENIED'],label);
     assert.deepEqual([child.kind,child.send_uuid,child.status,child.reply_message_id,child.lease_token,child.card_json],
       ['summary',f.row().reply_uuid,expected,f.row().reply_message_id,null,null],label);
     assert.equal(f.posts.length,before+1,label);

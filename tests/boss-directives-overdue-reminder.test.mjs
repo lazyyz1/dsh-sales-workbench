@@ -328,10 +328,12 @@ test('统一外发矩阵 · 超期提醒', async t => {
     f.hooks.message = post;
     await f.tick();
     const row = f.row(id);
-    assert.equal(row.delivery_status,expected,label);
+    assert.equal(row.delivery_status,expected === 'blocked' ? 'failed' : expected,label);
+    if (expected === 'blocked') assert.deepEqual([row.last_error,row.next_attempt_at],
+      ['PERMISSION_DENIED',Number.MAX_SAFE_INTEGER],label);
     f.advance(180000);
     await f.restart().tick();
-    assert.equal(f.calls.filter(c => c.body.uuid === row.send_uuid).length,expected === 'unknown' ? 1 : 2,label);
+    assert.equal(f.calls.filter(c => c.body.uuid === row.send_uuid).length,expected === 'failed' ? 2 : 1,label);
   }
 });
 

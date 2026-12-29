@@ -186,6 +186,38 @@ test('电话高优先级卡完整展示才允许确认，截断、脱敏、未�
   }
 });
 
+test('已掩码、上游清理及与当前姓名不符的身份只能网页确认，取消仍可用', async t => {
+  const base = { id:'d',version:1,title:'核实',instruction:'核对资料',actionType:'internal_check',
+    priority:'normal',assigneeName:'销售甲',contextId:'c',contextLabel:'客户甲' };
+  for (const field of ['assigneeName','contextLabel']) for (const value of ['***','甲***','＊＊＊','已脱敏']) {
+    const card = buildBossDraftPreviewCard({...base,[field]:value});
+    assert.equal(card.header.template,'orange');
+    assert.deepEqual(values(card).map(v=>v.action),[cancel]);
+    assert.match(JSON.stringify(card),/姓名已脱敏/);
+  }
+  assert.equal(buildBossDraftPreviewCard(base,{identityRedacted:true}).header.template,'orange');
+  const f = setup(t), customer = phoneDraft(f);
+  for (const mutate of [
+    () => f.db.exec("UPDATE directives SET context_label='甲***'"),
+    () => f.db.exec("UPDATE directives SET context_label='客户乙'"),
+    () => f.db.exec("UPDATE customers SET body=json_set(body,'$.displayName','客户甲13800000000')"),
+    () => f.db.prepare("UPDATE people SET name=? WHERE id=?").run('甲13800000000',f.seller.id),
+  ]) {
+    f.hooks.beforePlan = mutate;
+    const [card] = await f.ask({customer});
+    const row = f.row();
+    assert.equal(f.bus.inspectDraftForBoss(f.dm(),row.directive_id).identityRedacted,true);
+    assert.equal(card.header.template,'orange');
+    assert.doesNotMatch(JSON.stringify(card),/确认下发|13800000000/);
+    assert.deepEqual([row.web_only,Object.keys(JSON.parse(row.action_token_hash))],[1,[cancel]]);
+    const forged = f.event(card,cancel);
+    forged.event.action.value.action = confirm;
+    assert.throws(()=>f.click(forged),{code:'DIRECTIVE_INVALID_STATE'});
+    assert.equal(f.click(f.event(card,cancel)).toast.type,'info');
+    f.db.exec("UPDATE customers SET body=json_remove(body,'$.displayName')");
+  }
+});
+
 test('构卡前实时复核勿扰、仅文字与主责，合法但限制变化也转网页，草稿原快照不变', async t => {
   const f = setup(t), customer = phoneDraft(f);
   for (const [channel,sql,fullDnd] of [
@@ -540,7 +572,8 @@ test('全面勿扰 DM 仅可取消或转可信网页，伪造确认、传入网�
   assert.throws(() => f.bus.confirmDraftFromCard(f.channel(),f.row().directive_id,
     { expectedVersion:1,idempotencyKey:'bypass',ackContactRestricted:true }),denial);
   assert.equal(f.click(f.event(preview,cancel)).toast.type,'info');
-  f.db.exec("UPDATE customers SET body=json_set(body,'$.contactRestricted',0)");
+  // 普通卡需要完整的客户姓名，单独验证发卡后才新增的勿扰。
+  f.db.exec("UPDATE customers SET body=json_set(body,'$.contactRestricted',0,'$.name','客户甲')");
   const [ordinary] = await f.ask({customer});
   f.db.exec("UPDATE customers SET body=json_set(body,'$.contactRestricted',1)");
   assert.throws(() => f.click(f.event(ordinary)),denial);

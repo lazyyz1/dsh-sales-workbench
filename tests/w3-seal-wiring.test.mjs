@@ -3,13 +3,14 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { runInNewContext } from 'node:vm';
 import { setImmediate } from 'node:timers/promises';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { ensureSchema } from '../sales-inbox/store/schema.mjs';
+import { createFeishuBossDraftCards } from '../sales-inbox/modules/brain/feishu-draft-cards.mjs';
 import { ensureBrainSchema } from '../sales-inbox/modules/brain/schema.mjs';
 import { buildBossBoardClient } from '../scripts/build-boss-board-client.mjs';
 import { fixture } from './fixtures/b1-mobile.mjs';
 
-test('Stage 2B · f0e4590 原表无损扩展 PATCH 状态并保留行号、租约、哈希、索引和唯一性', t => {
+test('Stage 2B · f0e4590 原表无损扩展 PATCH 状态并保留行号、租约、历史回执、索引和唯一性，旧待确认卡仅保留取消能力', t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
   db.exec(`
@@ -42,24 +43,56 @@ test('Stage 2B · f0e4590 原表无损扩展 PATCH 状态并保留行号、租�
       patch_lease_token,patch_lease_until,expires_at,created_at,updated_at)
       VALUES(42,'t','a','om_1','d','oc_1','boss',1,'ou_boss',2,'hash',1,'patching',2,'lease',10,50,1,2);
   `);
-  const row = () => db.prepare('SELECT rowid,* FROM feishu_boss_draft_cards').get();
+  const { accounts,boss,office } = fixture(t);
+  office.employeeRoles[boss.id].sales = 'admin';
+  const confirm = 'boss-directive-confirm', cancel = 'boss-directive-cancel';
+  const tokens = { [confirm]:randomBytes(32).toString('base64url'), [cancel]:randomBytes(32).toString('base64url') };
+  const hashes = Object.fromEntries(Object.entries(tokens).map(([k,v]) => [k,createHash('sha256').update(v).digest('hex')]));
+  db.prepare(`UPDATE feishu_boss_draft_cards SET tenant_key='tenant',app_id='app',issuer_person_id=?,
+    issuer_epoch=?,full_dnd=0,action_token_hash=?`).run(boss.id,accounts.directory.get(boss.id).sales_epoch,JSON.stringify(hashes));
+  for (const status of ['confirmed','cancelled','expired','blocked']) {
+    db.prepare(`INSERT INTO feishu_boss_draft_cards SELECT tenant_key,app_id,?,directive_id,chat_id,issuer_person_id,
+      issuer_epoch,issuer_open_id,expected_version,action_token_hash,full_dnd,?,'synced',patch_attempts,NULL,NULL,
+      patch_next_attempt_at,'done','audit',expires_at,created_at,updated_at FROM feishu_boss_draft_cards WHERE rowid=42`)
+      .run('om_'+status,status);
+  }
+  const history = () => db.prepare('SELECT rowid,* FROM feishu_boss_draft_cards WHERE rowid<>42 ORDER BY rowid').all();
+  const receipts = history();
+  const row = () => db.prepare('SELECT rowid,* FROM feishu_boss_draft_cards WHERE rowid=42').get();
   const indexes = () => db.prepare("SELECT name,sql FROM sqlite_schema WHERE type='index' AND tbl_name='feishu_boss_draft_cards' ORDER BY name").all();
   const original = row(), previous = indexes();
   ensureBrainSchema(db);
   const version = db.prepare('PRAGMA schema_version').get();
   ensureBrainSchema(db);
   assert.deepEqual(db.prepare('PRAGMA schema_version').get(),version);
-  assert.deepEqual({...row()},{...original,web_only:0});
+  assert.deepEqual({...row()},{...original,web_only:1,action_token_hash:JSON.stringify({[cancel]:hashes[cancel]})});
+  assert.deepEqual(history().map(r=>({...r})),receipts.map(r=>({...r,web_only:0})));
+  const cards = createFeishuBossDraftCards({
+    accounts, storage:{read:fn=>fn(db)}, companyIdentity:()=>({tenantKey:'tenant'}), explicitBoss:id=>id===boss.id,
+    sourceEnv:{ DSH_FEISHU_BOSS_BRAIN:'1', DSH_FEISHU_BOSS_BRAIN_EMPLOYEES:boss.id,
+      DSH_BOSS_DIRECTIVES:'1', DSH_BOSS_DIRECTIVES_EMPLOYEES:boss.id, DSH_FEISHU_BOSS_DIRECTIVES:'1' },
+    now:()=>5,businessDate:()=>'2026-12-10',
+    directiveBus:{ cancelDraftFromCard:()=>({directive:{}}), confirmDraftFromCard:()=>assert.fail('旧卡不能确认') },
+  });
+  const click = action => cards.handleCardAction({tenantKey:'tenant',appId:'app',operatorOpenId:'ou_boss',
+    openMessageId:'om_1',directiveId:'d',expectedVersion:2,action,actionToken:tokens[action],expiresAt:50,chatId:'oc_1'});
+  db.exec('SAVEPOINT callback');
+  assert.throws(()=>click(confirm),{status:403});
+  assert.equal(row().card_status,'pending');
+  assert.equal(click(cancel).toast.type,'info');
+  assert.equal(row().card_status,'cancelled');
+  db.exec('ROLLBACK TO callback; RELEASE callback');
   assert.deepEqual(indexes(),previous);
   assert.throws(() => db.exec(`INSERT INTO feishu_boss_draft_cards(tenant_key,app_id,open_message_id,directive_id,
     chat_id,issuer_person_id,issuer_epoch,issuer_open_id,expected_version,action_token_hash,expires_at,created_at,updated_at)
-    VALUES('t','a','om_1','other','oc_1','boss',1,'ou_boss',2,'hash',50,1,2)`),/UNIQUE/);
+    VALUES('tenant','app','om_1','other','oc_1','boss',1,'ou_boss',2,'hash',50,1,2)`),/UNIQUE/);
   db.exec("UPDATE feishu_boss_draft_cards SET patch_status='paused',web_only=1");
   assert.equal(row().patch_status,'paused');
   assert.throws(() => db.exec("UPDATE feishu_boss_draft_cards SET patch_status='other'"),/CHECK/);
   assert.equal(db.prepare('SELECT count(*) n FROM feishu_boss_dm_deliveries').get().n,0);
   for (const name of ['brain_offboard','brain_person_delete'])
     assert.match(db.prepare('SELECT sql FROM sqlite_schema WHERE name=?').get(name).sql,/feishu_boss_dm_deliveries/);
+  db.prepare("UPDATE people SET id=?").run(boss.id);
   db.exec("UPDATE people SET sales_removed=1");
   assert.deepEqual([row().patch_status,row().last_error,row().patch_lease_token],['revoked','AUTH_REVOKED',null]);
 });

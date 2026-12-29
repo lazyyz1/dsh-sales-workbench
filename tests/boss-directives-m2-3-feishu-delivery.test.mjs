@@ -177,10 +177,12 @@ test('统一外发矩阵 · 交办首发卡', async t => {
     f.hooks.message = post;
     await f.tick();
     const row = f.row(id);
-    assert.equal(row.delivery_status,expected,label);
+    assert.equal(row.delivery_status,expected === 'blocked' ? 'failed' : expected,label);
+    if (expected === 'blocked') assert.deepEqual([row.last_error,row.next_attempt_at],
+      ['PERMISSION_DENIED',Number.MAX_SAFE_INTEGER],label);
     f.advance(180000);
     await f.tick();
-    assert.equal(f.calls.filter(c => c.body.uuid === row.send_uuid).length,expected === 'unknown' ? 1 : 2,label);
+    assert.equal(f.calls.filter(c => c.body.uuid === row.send_uuid).length,expected === 'failed' ? 2 : 1,label);
   }
 });
 
@@ -201,7 +203,7 @@ test('明确拒绝、限流、凭证过期、建连失败只用外层预算，�
   assert.deepEqual(f.calls.map(c=>c.body.uuid),[first.send_uuid,first.send_uuid]);
   assert.equal(f.row(id).delivery_status,'sent');
 
-  for (const code of [400,403,429,404,401,'ENOTFOUND','ECONNREFUSED']) {
+  for (const code of [400,429,404,401,'ENOTFOUND','ECONNREFUSED']) {
     const failed = await f.dispatch();
     f.hooks.message = () => {
       if (typeof code === 'number') return Response.json({code:1},{status:code});

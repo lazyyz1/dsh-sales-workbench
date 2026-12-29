@@ -3192,19 +3192,20 @@ const bundle = {
             updateBatchEntry(entry, { state:entry.state === 'unknown' ? 'unknown' : 'stopped', errorCode:code, message:authMsg });
             return 'auth_stop';
           }
-          if (status >= 400 && status < 500) active.locks.delete(entry.signature);
+          const rejected = status >= 400 && status < 500 && status !== 408;
+          if (rejected) active.locks.delete(entry.signature);
           if (status === 429) {
             const limitMsg = msg || '触发服务端拟稿限流或待确认草稿上限，已暂停剩余项。';
             setError(limitMsg);
             updateBatchEntry(entry, { state:'failed', errorCode:code, message:limitMsg });
             return 'rate_stop';
           }
-          if (status >= 400 && status < 500) {
+          if (rejected) {
             updateBatchEntry(entry, { state:'failed', errorCode:code,
               message:msg || '该客户当前业务校验未通过，不影响其余项。' });
             return 'failed';
           }
-          // Network or 5xx error: outcome is unknown. Lock the original idempotencyKey & payload.
+          // Network, 408 or 5xx error: outcome is unknown. Lock the original idempotencyKey & payload.
           updateBatchEntry(entry, { state:'unknown', errorCode:code,
             message:'网络或服务超时结果不明，已锁定原幂等键，请点击「原键安全重试」避免重复建草稿。' });
           return 'unknown';

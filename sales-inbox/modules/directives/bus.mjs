@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { RequestError } from '../../core/request-error.mjs';
-import { label } from '../brain/tools/sales-roster.mjs';
+import { label, maskedIdentity } from '../brain/tools/sales-roster.mjs';
 import { boundedText, fields, invalid, readSnapshot } from '../mobile-api/shared.mjs';
 
 const notFound = () => new RequestError(404, '找不到此交办', { code:'DIRECTIVE_NOT_FOUND' });
@@ -158,6 +158,12 @@ export function createDirectiveBus({ storage, now, notifications, accounts, limi
     }));
   }
 
+  function identityRedacted(row, live) {
+    const name = accounts?.directory.get(row.assignee_person_id)?.name;
+    return !name || label(name) !== name || maskedIdentity(name) || maskedIdentity(row.context_label) ||
+      !!row.context_id && (!row.context_label || live.identityRedacted === true || live.label !== row.context_label);
+  }
+
   function inspectDraftForBoss(caller, id) {
     return readSnapshot(storage, () => storage.read(db => {
       const actor = principal(db,caller,false);
@@ -174,12 +180,12 @@ export function createDirectiveBus({ storage, now, notifications, accounts, limi
         if (person.salesEpoch !== row.assignee_epoch) throw assigneeChanged();
         const live = context(adapter,db,actor.tenantKey,values(row));
         const liveRestriction = normalizeRestriction(live.restrictionSnapshot);
-        return { directive, valid:true, liveRestriction, fullDnd:!!(saved?.fullDnd || liveRestriction?.fullDnd),
+        return { directive, valid:true, identityRedacted:identityRedacted(row,live), liveRestriction, fullDnd:!!(saved?.fullDnd || liveRestriction?.fullDnd),
           restrictionChanged:!isDeepStrictEqual(saved,liveRestriction) };
       } catch (error) {
         if (!(error instanceof RequestError) || !['DIRECTIVE_CONTEXT_INVALID','DIRECTIVE_ASSIGNEE_INVALID',
           'DIRECTIVE_DND_BLOCKS_FOLLOWUP','DIRECTIVE_CHANNEL_BLOCKED'].includes(error.code)) throw error;
-        return { directive, valid:false, reason:error.code, liveRestriction:null, restrictionChanged:true,
+        return { directive, valid:false, identityRedacted:true, reason:error.code, liveRestriction:null, restrictionChanged:true,
           fullDnd:!!saved?.fullDnd || error.code === 'DIRECTIVE_DND_BLOCKS_FOLLOWUP' };
       }
     }));
@@ -246,10 +252,12 @@ export function createDirectiveBus({ storage, now, notifications, accounts, limi
         const data = draft ? draftFields({ ...(row && values(row)), ...input }) : values(row);
         const person = sales ? actor : adapter.validateAssignee(db, tenantKey, data.assigneePersonId);
         if (!draft && row.assignee_epoch !== person.salesEpoch) throw assigneeChanged();
-        const { label, restrictionSnapshot } = context(adapter, db, tenantKey, data, sales ? caller : undefined);
+        const live = context(adapter, db, tenantKey, data, sales ? caller : undefined);
+        const { label, restrictionSnapshot } = live;
         if (fromCard && op === 'confirm' && (restrictionSnapshot?.fullDnd || JSON.parse(row.restriction_snapshot_json)?.fullDnd))
           throw new RequestError(409, '全面勿扰客户仅支持在网页端二次确认，飞书卡片不可直接下发',
             { code:'DIRECTIVE_DND_ACK_REQUIRED' });
+        if (fromCard && op === 'confirm' && identityRedacted(row,live)) throw invalidState();
         if (fromCard && 'ackContactRestricted' in input) throw invalid();
         if (op === 'confirm' && restrictionSnapshot?.fullDnd && input.ackContactRestricted !== true)
           throw new RequestError(409, '请确认仅作内部核查', { code:'DIRECTIVE_DND_ACK_REQUIRED' });

@@ -5,6 +5,7 @@ import { activeStreamsFor } from '../sales-inbox/modules/auth/active-streams.mjs
 import { RequestError } from '../sales-inbox/core/request-error.mjs';
 import { createMobileAiBudget } from '../sales-inbox/modules/mobile-api/ai-budget.mjs';
 import { buildKnowledgeIndex } from '../sales-inbox/modules/sidebar/knowledge-index.mjs';
+import { createCoachModel, verifyPrices } from '../sales-inbox/modules/sidebar/coach-model.mjs';
 import { createChatRoute } from '../sales-inbox/modules/sidebar/coach-route.mjs';
 import { chatReadRoutes, historyAnswer, reviewDraftPrices } from '../sales-inbox/modules/sidebar/coach-chat.mjs';
 import { reviewCoachKnowledge } from '../sales-inbox/feishu-reply-knowledge.mjs';
@@ -277,6 +278,74 @@ test('旧版已签直返即便原段指纹和金额仍匹配，遗漏价格栏�
     }
   }
   assert.deepEqual(f.state.calls,[]);
+});
+
+const limits=['限北京校区使用','需另付材料费','须持有效学生证','面向在校生，毕业生不可购买',
+  '限工作日使用','2026年9月30日前有效','教材费另计','不含住宿费','不可叠加其他优惠'];
+const quoted='样例课程 3600元/人';
+test('价目和备注中的商业条件必须在本句完整保留，普通产品说明不影响核价',()=>{
+  function check(fee,note,answer,expected) {
+    const index=catalog([['样例课程',fee,note]],true);
+    const knowledge=index.search([],{question:'样例课程多少钱'}).candidates.map(k=>({...k,text:k.excerpt,catalog:index.products}));
+    const result=verifyPrices(answer,knowledge,['K1'],{strict:true});
+    assert.equal(result.priceVerification.priceUnverified,!expected,[fee,note,answer].join(' / '));
+    if (expected) assert.equal(result.text,answer);
+    else {
+      assert.match(result.text,/［待核价］/);
+      assert.deepEqual(result.priceVerification.citations,[]);
+    }
+  }
+  for (const term of limits) for (const note of [true,false]) {
+    const fields=note ? ['3600元/人',term] : ['3600元/人，'+term,''];
+    check(...fields,quoted+'。',false);
+    check(...fields,quoted+'。'+term+'。',false);
+    check(...fields,quoted+'，并非'+term+'。',false);
+    // 促销仍受独立的优惠承诺审核约束。
+    if (!term.includes('优惠')) check(...fields,quoted+'，'+term+'。',true);
+  }
+  check('3600元/人，面向在校生，毕业生不可购买','',quoted+'，面向在校生。',false);
+  check('3600元/人',' '.repeat(1500)+'限北京校区使用',quoted+'。',false);
+  check('3600元/人，包含七天陪练','适合希望长期学习的团队',quoted+'。',true);
+  check('3600元/人，面向希望改善招生的校长','课程介绍：练习招生流程',quoted+'。',true);
+  check('3600元/人','须提前三天预约',quoted+'。',false);
+  check('3600元/人','限北京校区使用，需另付材料费',quoted+'，限北京校区使用。',false);
+  const legacy=[{ref:'K1',text:quoted+'，限工作日使用。'}];
+  assert.equal(verifyPrices(quoted+'。',legacy,['K1']).priceVerification.priceUnverified,true);
+});
+
+test('官方查价回退内置模型时，跨帧增量、正文、草稿和旧回执复核均拦截遗漏的限制',async t=>{
+  const text=quoted+'。',refs=['K1'];
+  const frame=row=>'data: '+JSON.stringify({choices:[{delta:{content:JSON.stringify(row)+'\n'}}]})+'\n\n';
+  const generate=createCoachModel({
+    modelOptions:()=>({apiKey:'fixture',model:'fixture'}),sandbox:{check(){}},ai:{admit(){},settle(){}},
+    fetchImpl:async (_,init)=>{
+      const context=JSON.parse(JSON.parse(init.body).messages[1].content);
+      const data=context.mode==='understanding' ? frame({query:'样例课程',products:[],purpose:'lookup',
+        all:false,price:true,draft:false,custom:false,discovery:false,objection:false}) :
+        frame({text:text.slice(0,7),refs})+frame({text:text.slice(7),refs})+frame({drafts:[{text,refs}]});
+      return new Response(data+'data: [DONE]\n\n');
+    },
+  });
+  const f=setup(t,{generate});
+  for (const term of limits.slice(0,6)) {
+    f.state.index=catalog([['样例课程','3600元/人',term]],true);
+    const result=await events(await f.post('样例课程多少钱'));
+    assert.equal(result.order.filter(e=>e==='delta').length,1);
+    assert.equal(result.delta.text,result.answer.text);
+    const legacy=JSON.parse(f.storage.read(db=>db.prepare('SELECT body FROM coach_chat_turns ORDER BY rowid DESC').get().body));
+    for (const item of [legacy.answer,...legacy.answer.drafts])
+      Object.assign(item,{text,refs,priceVerification:{priceUnverified:false,citations:refs}});
+    f.write(db=>db.prepare('UPDATE coach_chat_turns SET body=? WHERE rowid=(SELECT max(rowid) FROM coach_chat_turns)').run(JSON.stringify(legacy)));
+    for (const answer of [result.answer,await f.history(result.meta.conversationId)]) {
+      assert.equal(answer.answerMode,undefined);
+      assert.equal(answer.drafts.length,1);
+      for (const item of [answer,...answer.drafts]) {
+        assert.match(item.text,/［待核价］/);
+        assert.doesNotMatch(item.text,/3600/);
+        assert.deepEqual(item.priceVerification,{priceUnverified:true,citations:[]});
+      }
+    }
+  }
 });
 
 test('模型返回伪造标识与未核价数字不会进入 SSE 或历史', async t => {

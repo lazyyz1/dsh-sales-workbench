@@ -1,4 +1,4 @@
-import { definitelyRejected, validMessageId, validOpenId } from './feishu-card.mjs';
+import { definitelyRejected, permissionDenied, validMessageId, validOpenId } from './feishu-card.mjs';
 
 export async function sendPrivateFeishuCard({ feishu, openId, sendUuid, card, preSend, appId }) {
   if (!validOpenId(openId)) return { outcome:'blocked', errorCode:'OPEN_ID_UNMAPPED' };
@@ -27,6 +27,7 @@ export async function sendPrivateFeishuCard({ feishu, openId, sendUuid, card, pr
     if ((result?.code == null || result.code === 0) && validMessageId(messageId)) return { outcome:'sent', messageId };
   } catch (error) {
     if (blocked || error?.code === 'SANDBOX_BLOCKED') return { outcome:'blocked', errorCode:blocked || error.code };
+    if (permissionDenied(error)) return { outcome:'blocked', errorCode:'PERMISSION_DENIED' };
     if (definitelyRejected(error)) return { outcome:'failed', errorCode:'SEND_FAILED' };
   }
   return { outcome:'unknown', errorCode:'DELIVERY_UNKNOWN' };

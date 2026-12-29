@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { publicHttpsOrigin } from '../../../core/trusted-web.mjs';
-import { feishuInterrupted, feishuResponseRejected } from '../../../feishu-api.mjs';
+import { isFeishuPermissionDenied, feishuInterrupted, feishuResponseRejected } from '../../../feishu-api.mjs';
 import { validOpenId, validMessageId } from '../../shared/feishu-identifiers.mjs';
 
 const headers = {
@@ -62,6 +62,13 @@ export function buildDirectiveCard(directive, { publicOrigin } = {}) {
 
 export { validOpenId, validMessageId };
 
+export function permissionDenied(error) {
+  if (!error || error.hasMessageId || feishuInterrupted(error)) return false;
+  const status = error.httpStatus ?? error.diagnostic?.httpStatus ?? error.status;
+  // A permission code inside a gateway failure is not a reliable rejection.
+  return status === 403 || ((status == null || status === 200) && isFeishuPermissionDenied(error));
+}
+
 export function definitelyRejected(error) {
   if (!error || error.hasMessageId || feishuInterrupted(error)) return false;
   const code = error.diagnostic?.causeCode ?? error.cause?.code ?? error.code;
@@ -102,7 +109,7 @@ export function createDirectiveFeishuCards({ storage, directory, feishu, publicO
 
   const write = work => storage.transaction(() => storage.read(work));
   const due = `next_attempt_at<=? AND (
-    (delivery_status IN ('pending','failed') AND message_id IS NULL AND attempts<3) OR
+    (delivery_status IN ('pending','failed') AND message_id IS NULL AND attempts<3 AND last_error IS NOT 'PERMISSION_DENIED') OR
     (delivery_status='sent' AND message_id IS NOT NULL AND synced_card_version<target_card_version AND attempts<6))`;
 
   function recover() {
@@ -159,6 +166,7 @@ export function createDirectiveFeishuCards({ storage, directory, feishu, publicO
 
   function failed(job, error) {
     const patch = job.message_id !== null;
+    if (!patch && permissionDenied(error)) return reject(job,'PERMISSION_DENIED');
     if (!patch && !definitelyRejected(error)) {
       logger.warn?.('[sales-inbox] 交办卡片送达结果未知，停止自动重发',job.directive_id);
       return finish(job,{status:'unknown',type:'feishu_delivery_unknown',error:'DELIVERY_UNKNOWN'});

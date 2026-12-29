@@ -2,6 +2,8 @@ import { redactFollowupText } from '../../../sales-grading.mjs';
 import { containsContact } from '../../mobile-api/shared.mjs';
 
 export const queryRule = { type:'string', minLength:1, maxLength:60 };
+export const maskedIdentity = value => /[*＊]{2,}|已脱敏/.test(value ?? '');
+
 export function label(value) {
   if (typeof value !== 'string') return '';
   const masked = value.normalize('NFKC').replace(/[\u200b-\u200d\ufeff]/g, '').trim().replace(/\p{Nd}{11,}/gu, '***');

@@ -160,6 +160,21 @@ test('报价占位符不能豁免假承诺，保留真正的否定、核实和�
   assert.equal(unsafeAdvice(source,'客户已承诺周末先交［待核价］学费。'),false);
 });
 
+test('假承诺只按归因和原话所在的分句核对，不借后句待核或其他分句的否定豁免',()=>{
+  for (const amount of ['五百元','［待核价］']) {
+    const quote='周末先交'+amount+'订金';
+    for (const tail of ['，余款待核实。',',具体方式是否调整待核。','、余款另行确认。','；余款待核实。']) {
+      for (const claim of ['客户已承诺'+quote,'客户已承诺，'+quote,'余款待核，客户已承诺周末，先交'+amount+'订金']) {
+        for (const draft of [false,true]) assert.equal(unsafeAdvice(source,claim+tail,draft),true,claim+tail);
+      }
+    }
+    for (const start of ['如果他同意，','假如情况属实，','要是他同意，','除非情况变化，','等客户确认，'])
+      assert.equal(unsafeAdvice(source,start+'客户已承诺'+quote+'。'),false,start);
+    assert.equal(unsafeAdvice(source,'客户尚未确认是否'+quote+'，余款待核。'),false);
+    assert.equal(unsafeAdvice(source,'客户是否承诺'+quote+'，客户已承诺'+quote+'，余款待核。'),true);
+  }
+});
+
 test('自定义生成器先缓冲再审核原句和草稿，核价后只发安全正文',async()=>{
   for (const guard of [{},{textOnly:true},{visitCancelled:true}]) {
     const order=[];
@@ -223,7 +238,8 @@ test('内置模型在 SSE 结束前发送安全句，跨帧假承诺不进入增
   const guard={},layers={...source.layers,contactPolicy:guard};
   const prepared={guard,layers,background:true,policy:{privateMarker:'仅供服务端审核'},
     ...layers,screenshots:[],turns:[],batchVersions:new Map(),materialStamps:[]};
-  const order=[],safe='先了解情况。',bad='客户已承诺周末先交五百元订金。';
+  const order=[],safe='先了解情况。',bad='客户已承诺周末先交五百元订金，余款待核实。';
+  const another=bad.replace('余款待核实','具体方式是否调整待核');
   const check='客户尚未确认是否周末先交五百元订金。';
   const masked=check.replace('五百元','［待核价］');
   const frame=row=>'data: '+JSON.stringify({choices:[{delta:{content:JSON.stringify(row)+'\n'}}]})+'\n\n';
@@ -243,7 +259,8 @@ test('内置模型在 SSE 结束前发送安全句，跨帧假承诺不进入增
         // 收到首句前不给后半段和 DONE，避免把缓冲到流结束误判成逐句输出。
         finish=()=>{
           order.push('续传');
-          push(frame({text:bad.slice(9)})+frame({text:check})+frame({drafts:[{text:bad},{text:check}]})+done);
+          push(frame({text:bad.slice(9)})+frame({text:another})+frame({text:check})+
+            frame({drafts:[{text:bad},{text:another},{text:check}]})+done);
           controller.close();
         };
       }}));

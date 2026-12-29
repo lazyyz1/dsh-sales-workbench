@@ -335,11 +335,11 @@ test('北京 22:05 入队，单租约、单私聊，重复 tick 与重启幂等�
   assert.notEqual(f.row().send_uuid,row.send_uuid);
 });
 
-const denied = () => Response.json({ code:403 },{ status:403 });
+const limited = () => Response.json({ code:429 },{ status:429 });
 test('明确拒绝退避 15、30 秒，跨午夜仍发送原业务日和原 UUID，第三次后停止', async t => {
   const f = fixture(t);
   f.state.at = time('23:59:50');
-  f.hooks.post = denied;
+  f.hooks.post = limited;
   for (const attempts of [1,2,3]) {
     await f.restart().tick();
     const row = f.row();
@@ -361,7 +361,7 @@ test('明确拒绝退避 15、30 秒，跨午夜仍发送原业务日和原 UUID
 
 test('次晨补发成功，10:00 起 pending 和 failed 过窗封存，新老板不补旧日', async t => {
   const f = fixture(t);
-  f.hooks.post = denied;
+  f.hooks.post = limited;
   await f.tick();
   f.state.at = time('00:01','2026-12-30');
   f.hooks.post = undefined;
@@ -369,7 +369,7 @@ test('次晨补发成功，10:00 起 pending 和 failed 过窗封存，新老板
   assert.deepEqual([f.row().delivery_status,f.row().business_date,f.row().attempts],['sent',day,2]);
   const other = f.add('other',true);
   f.env.DSH_BOSS_DAILY_BRIEF_PUSH_EMPLOYEES += ','+other;
-  f.hooks.post = denied;
+  f.hooks.post = limited;
   f.state.at = time('09:59:59','2026-12-30');
   await f.tick();
   f.db.prepare(`UPDATE ${table} SET delivery_status='pending', attempts=0, message_id=NULL WHERE boss_person_id=?`)
@@ -436,9 +436,10 @@ test('统一外发矩阵 · 经营简报', async t => {
     await f.tick();
     const row = f.row();
     assert.equal(row.delivery_status,expected,label);
+    if (expected === 'blocked') assert.equal(row.last_error,'PERMISSION_DENIED',label);
     f.state.at += 300_000;
     await f.restart().tick();
-    assert.equal(f.calls.filter(c => c.body.uuid === row.send_uuid).length,expected === 'unknown' ? 1 : 2,label);
+    assert.equal(f.calls.filter(c => c.body.uuid === row.send_uuid).length,expected === 'failed' ? 2 : 1,label);
   }
 });
 
@@ -467,7 +468,9 @@ test('飞书私聊传输禁内建重试，超时与含糊响应保守分类，�
   }
   for (const id of [undefined,'','ou_invalid','om_x/invalid'])
     assert.deepEqual(await send(() => ({ data:{ message_id:id } })),unknown);
-  for (const error of [{httpStatus:403},{httpStatus:429},{code:'ECONNREFUSED'}])
+  for (const error of [{httpStatus:403},{diagnostic:{httpStatus:403}},{forbidden:true}])
+    assert.deepEqual(await send(() => { throw error; }),{ outcome:'blocked', errorCode:'PERMISSION_DENIED' });
+  for (const error of [{httpStatus:429},{code:'ECONNREFUSED'}])
     assert.deepEqual(await send(() => { throw error; }),{ outcome:'failed', errorCode:'SEND_FAILED' });
   assert.deepEqual(await send(() => assert.fail(),() => { throw Object.assign(new Error(),{code:'NO_GRANT'}); }),
     { outcome:'blocked', errorCode:'NO_GRANT' });

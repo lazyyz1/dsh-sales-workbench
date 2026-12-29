@@ -55,6 +55,12 @@
 - 不存在或无权操作返回 404 `DIRECTIVE_NOT_FOUND`。409 包括版本冲突 `DIRECTIVE_VERSION_CONFLICT`、非法迁移 `DIRECTIVE_INVALID_STATE`、无效执行人 `DIRECTIVE_ASSIGNEE_INVALID`、客户或事项无效 `DIRECTIVE_CONTEXT_INVALID`、禁联 `DIRECTIVE_DND_BLOCKS_FOLLOWUP`、未确认警示 `DIRECTIVE_DND_ACK_REQUIRED`、渠道或联系内容受限 `DIRECTIVE_CHANNEL_BLOCKED`。
 - **受控拟稿限频与未确认草稿积压保护（Wave 1 已上线）**：`POST /directives/draft` 与 `directives_draft_v1` 共享按 `(tenant_key, issuer_person_id)` 的滑动窗口限频（默认 10 分钟 20 条，可由 `DSH_BOSS_DIRECTIVES_DRAFT_RATE_LIMIT`、`DSH_BOSS_DIRECTIVES_DRAFT_WINDOW_MS` 调整）及按本任期的未确认草稿积压上限（默认 30 条，可由 `DSH_BOSS_DIRECTIVES_DRAFT_BACKLOG_LIMIT` 调整）。超限分别返回 429 `RATE_LIMITED` 和 429 `DIRECTIVE_DRAFT_BACKLOG_LIMIT`。已成功草稿的同键同参幂等重放不消耗额度且不受限频/积压阻断；确认或取消旧草稿即释放积压槽位。老板端受控批量拟稿单批最多 5 项、逐项独立幂等键，全面勿扰客户仅限内部核查且严禁批量确认。`directives_draft_v1` 遇到上述 429 时不转 503，而是将错误码透传给编排层并保留本轮已成功的先序草稿。
 
+### 拟稿与飞书投递保护（本地候选）
+
+- 批量拟稿遇到 HTTP 408、网络中断或 5xx 时保留原请求和幂等键。原键重试再次超时，结果仍为未知。
+- 飞书预览卡上的执行人或客户身份缺失、脱敏或与当前资料不符时，只能取消或转网页确认。旧库首次增加 `web_only` 时，待处理卡仅保留原取消令牌的哈希。已处理卡的回执不变。
+- 飞书明确拒绝权限（HTTP 403 或 HTTP 200 携带权限拒绝码，如 `99991672`）且没有送达迹象时，四条通道均停止自动重试。简报、私聊回复及其父任务记为 `blocked`，交办首发和逾期提醒沿用 `failed` 并停止调度。权限拒绝原因只写入内部投递记录。请求中断、5xx 或可能已有消息编号时保留 `unknown`，不自动重发。
+
 ## 飞书个人交办卡
 
 - 确认时在同一事务入队。仅老板本人已确认的交办可返回 `deliveryStatus`，取值为 `pending`、`sending`、`sent`、`failed`、`unknown` 或 `unmapped`。历史交办无队列记录时省略。幂等重放返回原响应，最新状态以列表为准。销售端不返回投递状态，两端均不返回收件标识、消息编号、幂等发送码或错误详情。

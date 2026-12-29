@@ -278,6 +278,7 @@ test('F1 · 待核项不能清空或换键，切换标签、重提及其他批�
       assert.equal(path, '/draft');
       calls.push(body);
       if (result === 'unknown') throw new TypeError('network');
+      if (result === 'timeout') throw Object.assign(new Error('请求超时'), { status:408 });
       if (result === 'failed') throw Object.assign(new Error('业务阻断'), { status:409 });
       return { directive:makeDirective(calls.length, body) };
     },
@@ -311,16 +312,23 @@ test('F1 · 待核项不能清空或换键，切换标签、重提及其他批�
   assert.equal(find(form(), n => n.tag === 'button' && n.props.type === 'submit').props.disabled, true);
   await submit();
   assert.equal(calls.length, 1);
+  result = 'timeout';
+  await button(form(), '原键安全重试').props.onClick();
+  assert.equal(props().batchEntries[0].state, 'unknown');
+  assert.equal(brain.batchLocks.size, 1);
+  result = 'unknown';
   const payload = { ...original.payload, title:'  ' + original.payload.title + '  ' };
   await props().onRunBatch([{ key:original.key, payload }]);
   assert.equal(minted, 1);
+  assert.deepEqual(calls.map(c => c.idempotencyKey), ['batch-key-1','batch-key-1','batch-key-1']);
   assert.deepEqual(calls[1], calls[0]);
+  assert.deepEqual(calls[2], calls[0]);
   result = 'ok';
   await props().onRunBatch([{ key:original.key, payload:{ ...payload, title:'其他内容' } }]);
   assert.equal(minted, 2);
   assert.equal(button(form(), '清空进度').props.disabled, true);
   await button(form(), '原键安全重试').props.onClick();
-  assert.deepEqual(calls[3], calls[0]);
+  assert.deepEqual(calls[4], calls[0]);
   assert.equal(button(form(), '清空进度').props.disabled, false);
   props().onClearBatch();
   assert.equal(props().batchEntries.length, 0);
@@ -329,7 +337,7 @@ test('F1 · 待核项不能清空或换键，切换标签、重提及其他批�
   assert.equal(minted, 3);
   result = 'failed';
   await button(form(), '原键安全重试').props.onClick();
-  assert.equal(calls[5].idempotencyKey, calls[4].idempotencyKey);
+  assert.equal(calls[6].idempotencyKey, calls[5].idempotencyKey);
   assert.equal(props().batchEntries[0].state, 'failed');
   props().onClearBatch();
   assert.equal(props().batchEntries.length, 0);

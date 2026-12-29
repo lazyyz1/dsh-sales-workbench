@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { validChatId } from '../../feishu-notify.mjs';
 import { replyUuid } from '../../store/feishu-bot-events.mjs';
-import { definitelyRejected, validMessageId } from '../directives/notifications/feishu-card.mjs';
+import { definitelyRejected, permissionDenied, validMessageId } from '../directives/notifications/feishu-card.mjs';
 import { readSnapshot } from '../mobile-api/shared.mjs';
 import { resolveFeishuBossDmActor } from './channel-auth.mjs';
 import { buildBossDraftPreviewCard, draftCardIntent, settleDmTask } from './feishu-draft-cards.mjs';
@@ -186,6 +186,7 @@ export function createFeishuBossDmQueue({ storage, accounts, companyIdentity, ex
           const planned = delivery.inspection;
           if (check.directive.version !== delivery.directive.version ||
               check.directive.assigneeName !== delivery.directive.assigneeName ||
+              check.directive.contextLabel !== delivery.directive.contextLabel || check.identityRedacted !== planned.identityRedacted ||
               check.valid !== planned.valid || check.reason !== planned.reason ||
               check.fullDnd !== planned.fullDnd || check.restrictionChanged !== planned.restrictionChanged ||
               !isDeepStrictEqual(check.liveRestriction,planned.liveRestriction)) return null;
@@ -273,6 +274,8 @@ export function createFeishuBossDmQueue({ storage, accounts, companyIdentity, ex
     } catch (error) {
       if (!acknowledged && (blocked || error?.code === 'SANDBOX_BLOCKED'))
         return receipt(job,delivery,actor,'blocked','CONTEXT_INVALID');
+      if (!acknowledged && permissionDenied(error))
+        return receipt(job,delivery,actor,'blocked','PERMISSION_DENIED');
       if (!acknowledged && definitelyRejected(error))
         return receipt(job,delivery,actor,'failed','DELIVERY_REJECTED');
       logger.warn?.('[sales-inbox] 飞书私聊回复未确认，停止自动重发');

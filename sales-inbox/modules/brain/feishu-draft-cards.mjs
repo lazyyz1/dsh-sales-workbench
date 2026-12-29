@@ -7,7 +7,7 @@ import { containsContact } from '../mobile-api/shared.mjs';
 import { resolveFeishuBossDirectiveActor } from './channel-auth.mjs';
 import { cleanAnswer } from './output.mjs';
 import { feishuBossDirectivesEntryEnabled } from './policy.mjs';
-import { label } from './tools/sales-roster.mjs';
+import { label, maskedIdentity } from './tools/sales-roster.mjs';
 
 const confirm = 'boss-directive-confirm', cancel = 'boss-directive-cancel';
 const lifetime = 30 * 60_000;
@@ -32,7 +32,7 @@ function card(title, template, elements) {
     header:{ template, title:plain(title) }, body:{ elements } };
 }
 
-function preview(directive, { fullDnd = false, restrictionChanged, valid, webOnly, liveRestriction } = {}) {
+function preview(directive, { fullDnd = false, restrictionChanged, valid, webOnly, liveRestriction, identityRedacted } = {}) {
   fullDnd = !!(fullDnd || directive.restrictionSnapshot?.fullDnd || liveRestriction?.fullDnd);
   const { dueAt, actionType, purchaseItemId } = directive;
   const type = types.get(actionType);
@@ -46,6 +46,8 @@ function preview(directive, { fullDnd = false, restrictionChanged, valid, webOnl
   const reasons = [];
   if (fullDnd) reasons.push('全面勿扰，仅限内部核查，禁止对外联系。');
   else if (restrictionChanged || valid === false) reasons.push('客户联系限制或办理条件已变化。');
+  if (identityRedacted || maskedIdentity(directive.assigneeName) || maskedIdentity(directive.contextLabel))
+    reasons.push('执行人或客户姓名已脱敏或无法核实。');
   if (!title || !instruction || title !== directive.title || instruction !== directive.instruction)
     reasons.push('标题或要求已截断、清理或脱敏。');
   if (purchaseItemId != null) reasons.push('关联购买事项的名称须在网页核对。');
@@ -178,6 +180,7 @@ export function createFeishuBossDraftCards({ storage, accounts, companyIdentity,
     const live = directiveBus.inspectDraftForBoss(actor,directive.id);
     if (live.directive.version !== directive.version) throw stale('交办草稿已更新，请在网页端核对');
     const intent = draftCardIntent(live.directive,card,createdAt,{
+      identityRedacted:live.identityRedacted || inspection?.identityRedacted,
       fullDnd:live.fullDnd || inspection?.fullDnd,
       restrictionChanged:live.restrictionChanged || inspection?.restrictionChanged, webOnly });
     bind(db,actor,chatId,openMessageId,directive.id,directive.version,createdAt,intent);

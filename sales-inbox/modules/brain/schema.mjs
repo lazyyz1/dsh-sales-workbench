@@ -15,8 +15,16 @@ function upgradeDraftCards(db) {
   const table = 'feishu_boss_draft_cards';
   const definition = () => db.prepare("SELECT sql FROM sqlite_schema WHERE type='table' AND name=?").get(table)?.sql;
   if (!definition()) return;
-  if (!db.prepare(`PRAGMA table_info(${table})`).all().some(c => c.name === 'web_only'))
-    db.exec(`ALTER TABLE ${table} ADD COLUMN web_only INTEGER NOT NULL DEFAULT 0`);
+  if (!db.prepare(`PRAGMA table_info(${table})`).all().some(c => c.name === 'web_only')) {
+    // Old previews cannot attest to complete content. Retain only an existing cancel capability.
+    db.exec(`ALTER TABLE ${table} ADD COLUMN web_only INTEGER NOT NULL DEFAULT 0;
+      UPDATE ${table} SET web_only=1, action_token_hash=CASE
+        WHEN NOT json_valid(action_token_hash) THEN '{}'
+        WHEN json_type(action_token_hash,'$.boss-directive-cancel')='text'
+          THEN json_object('boss-directive-cancel',json_extract(action_token_hash,'$.boss-directive-cancel'))
+        ELSE '{}' END
+      WHERE card_status='pending'`);
+  }
   const sql = definition();
   const check = /CHECK\s*\(\s*patch_status\s+IN\s*\([^)]+\)\s*\)/i;
   const old = sql.match(check)?.[0];

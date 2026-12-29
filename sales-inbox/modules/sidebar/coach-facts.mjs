@@ -114,26 +114,46 @@ function violatesAction(guard,sentence,draft) {
 // is evidence of a false attribution. A status verb alone proves nothing.
 function misattributed(source,sentence) {
   if (!source.background || !source.layers) return false;
-  // compact 已将全角方括号转为半角。报价占位符不表达客户是否承诺。
-  const claim=sentence.replace(/\[待核价\]/g,'');
-  if (conditional.test(claim) ||
-      !/(客户|对方|您|你|他|她).{0,12}(?:承诺|答应|同意|确认|约好|说好|保证)/.test(claim) ||
-      /还没|没有|并未|尚未|不曾|未核|待核|转述|是否|(?:没|未|不)(?:承诺|答应|同意|确认|约好|说好|保证)/.test(claim)) return false;
+  const attribution=/(客户|对方|您|你|他|她).{0,12}(?:承诺|答应|同意|确认|约好|说好|保证)/;
+  const uncertain=/还没|没有|并未|尚未|不曾|未核|待核|转述|是否|(?:没|未|不)(?:承诺|答应|同意|确认|约好|说好|保证)/;
+  const normalize=s=>compact(s).replace(/\p{P}/gu,'');
+  const clauses=sentence.split(/[,，;；、]/);
+  const parts=clauses.map(normalize);
+  const text=parts.join('');
+  // Track the shortest span containing each quotation, including quotes split by punctuation.
+  const starts=[];
+  let offset=0;
+  for (const part of parts) { starts.push(offset); offset+=part.length; }
+  function attributed(quote) {
+    for (let pos=text.indexOf(quote);pos>=0;pos=text.indexOf(quote,pos+1)) {
+      let first=starts.findLastIndex(start=>start<=pos);
+      let last=starts.findLastIndex(start=>start<pos+quote.length);
+      const claim=()=>clauses.slice(first,last+1).join('').replace(/\[待核价\]/g,'');
+      if (!attribution.test(claim())) {
+        if (first && attribution.test(clauses[first-1]+clauses[first])) first--;
+        else if (last+1<clauses.length && attribution.test(clauses[last+1])) last++;
+        else continue;
+      }
+      const target=claim();
+      if (conditional.test(target) || uncertain.test(target)) continue;
+      if (first && /如果|假如|(?<!主)要是|除非|^等(?:到)?/.test(clauses[first-1])) continue;
+      return true;
+    }
+    return false;
+  }
   const {messages=[],quotes=[],longTermFacts=[]}=source.layers;
   const material=[...messages,...quotes,...longTermFacts];
-  const normalize=s=>compact(s).replace(/[\p{P}]/gu,'');
-  const text=normalize(sentence);
   return material.some(r=>{
     if (!r.backgroundOnly) return false;
     const raw=r.text || r.value || '';
     const quote=normalize(raw);
     if (quote.length<4) return false;
-    if (!text.includes(quote)) {
-      if (claim===sentence) return false;
+    if (!attributed(quote)) {
+      if (!sentence.includes('[待核价]')) return false;
       // 同一金额解析器只替换原话中的金额位置，不能把占位符当任意文字通配符。
       let masked=raw;
       for (const {start,end} of scanAmounts(raw).reverse()) masked=masked.slice(0,start)+'［待核价］'+masked.slice(end);
-      if (!text.includes(normalize(masked))) return false;
+      if (masked===raw || !attributed(normalize(masked))) return false;
     }
     return !material.some(other=>!other.backgroundOnly &&
       other.direction==='incoming' && normalize(other.text).includes(quote));
