@@ -77,8 +77,10 @@ import { createBossBusinessApi } from '../modules/brain/routes.mjs';
 import { createBossDailyBriefAi } from '../modules/brain/daily-brief-ai.mjs';
 import { createBossDailyBriefDelivery } from '../modules/brain/daily-brief-delivery.mjs';
 import { createFeishuBossDmQueue } from '../modules/brain/feishu-dm-queue.mjs';
+import { createFeishuBossDraftCards } from '../modules/brain/feishu-draft-cards.mjs';
 import { createBrainOrchestrator } from '../modules/brain/orchestrator.mjs';
-import { feishuBossBrainEntryEnabled } from '../modules/brain/policy.mjs';
+import { createBrainTurnProgress } from '../modules/brain/turn-progress.mjs';
+import { feishuBossBrainEntryEnabled, feishuBossDirectivesEntryEnabled } from '../modules/brain/policy.mjs';
 import { createDirectiveBus } from '../modules/directives/bus.mjs';
 import { createDirectiveFeishuCards } from '../modules/directives/notifications/feishu-card.mjs';
 import { createDirectiveOverdueReminders } from '../modules/directives/notifications/overdue-reminder.mjs';
@@ -801,6 +803,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     sandbox,
     readRating: gradeSuggestions.rating, groupTarget: feishuTargets.group, bot: () => feishuBot,
   });
+  let bossDraftCards = null;
   const cardCallback = createFeishuCardCallback({ readConfig: readSyncConfig, appId: feishu.appId,
     onRedlineResolve: configuredDelivery && (cmd => {
       const actor = reviewerActor(cmd.tenantKey, cmd.appId, cmd.operatorOpenId);
@@ -809,6 +812,10 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
         alertId: cmd.alertId, expectedVersion: cmd.expectedVersion, expectedEvidenceVersion: cmd.expectedEvidenceVersion,
         action: cmd.decision, messageId: cmd.messageId }));
     }),
+    onBossDirectiveCard: cmd => {
+      if (!bossDraftCards) throw new RequestError(403, '飞书交办未启用');
+      return bossDraftCards.handleCardAction(cmd);
+    },
     companyIdentity,
     processEvent: createFeishuCardEvents(storage, logger), requireEventId: !hostArchiveCollection, now });
   const workbenchOrigin = () => gatewayConfig()?.origin.origin ||
@@ -1399,6 +1406,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   }
   const brainDay = (at = now()) => lastCompletedDate(at, { timezone:'Asia/Shanghai', daily:{ cutoff:'22:00' } });
   const brainStore = createBrainStore({ storage, now, businessDate:brainDay });
+  const turnProgress = createBrainTurnProgress({ now });
   const bossDeps = {
     accounts, explicitBoss:currentBoss, companyIdentity, teamAppId:() => feishuLogin.teamAppId(),
     businessDate:brainDay, hasModel:() => typeof config.generateBrainTurn === 'function' || hasModel(),
@@ -1433,13 +1441,22 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     sourceEnv.DSH_SALES_SANDBOX_LOCAL !== '1' && sourceEnv.DSH_SALES_SANDBOX !== '1' &&
     feishuBossBrainEntryEnabled(sourceEnv);
   if (bossDmConfigured) {
+    if (feishuBossDirectivesEntryEnabled(sourceEnv)) {
+      bossDraftCards = createFeishuBossDraftCards({
+        ...bossDeps, storage, sourceEnv, directiveBus, feishu, sandbox,
+        readBotConfig: readCurrentBotConfig, enabled: botEditable, now,
+      });
+    }
     bossDmQueue = createFeishuBossDmQueue({
+      directiveBus,
+      draftCards: bossDraftCards,
+      publicOrigin: workbenchOrigin,
       storage, accounts, companyIdentity,
       explicitBoss: currentBoss,
       sourceEnv,
       businessDate: brainDay,
       brainStore,
-      orchestrator: createBrainOrchestrator({ brainStore, brainTools, budget, generate }),
+      orchestrator: createBrainOrchestrator({ brainStore, brainTools, budget, generate, directiveBus }),
       feishu,
       readBotConfig: readCurrentBotConfig,
       sandbox,
@@ -1449,6 +1466,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   }
   const scheduler = createScheduler([
     ['boss-brain-cleanup', 60 * 60_000, brainStore.cleanup, '老板大脑过期会话清理失败', { unref:true, immediate:true }],
+    ...(bossDraftCards ? [['feishu-boss-draft-patch', 5000, stopped => bossDraftCards.tick(stopped), '飞书交办预览卡刷新失败', { unref:true, immediate:true }]] : []),
     ...(bossDmQueue ? [['feishu-boss-dm', 1000, stopped => bossDmQueue.tick(stopped), '飞书老板私聊处理失败', { unref:true, immediate:true }]] : []),
     ...(!portraitAcceptance && !feishuTargets.legacyEnabled() ? [
       ['coach-knowledge', 30000, () => !sandbox.settings().enabled && coachKnowledge.sync(),
@@ -1599,7 +1617,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   }
   const harnessAdminRejection = createHarnessAdminGate({ accounts, companyIdentity, office: Boolean(officeConfig),
     teamAppId: async () => feishuLogin?.teamAppId?.() });
-  const bossBusinessApi = createBossBusinessApi({ ...bossDeps, directiveBus, brainTools, brainStore, budget, generate, voiceInput }, sourceEnv);
+  const bossBusinessApi = createBossBusinessApi({ ...bossDeps, directiveBus, brainTools, brainStore, budget, generate, voiceInput, turnProgress }, sourceEnv);
   const bossBoardHost = {
     departments: platform.bossBoardDepartmentProviders().map(provider => ({ ...provider,
       async read(query, _signal, actor) {
@@ -1791,6 +1809,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     tickDirectiveFeishuCards:() => directiveCards.tick(() => !active),
     tickBossDailyBrief:dailyBriefDelivery ? () => dailyBriefDelivery.tick(() => !active) : null,
     tickFeishuBossDm:bossDmQueue ? () => bossDmQueue.tick(() => !active) : null,
+    tickFeishuBossDraftCards:bossDraftCards ? () => bossDraftCards.tick(() => !active) : null,
     tickManualTableDeletions:() => aiTable.tickDeletions(() => !active || sandbox.settings().enabled),
     reconcileAutoStage };
 }

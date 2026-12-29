@@ -23,7 +23,8 @@
 
 | 方法 | 路径 | 授权通过后的响应 |
 | --- | --- | --- |
-| GET | `/brain/meta` | 200，`schemaVersion=1`、`enabled=true`、登录上下文标记 `contextId`、`scopeLevel=ALL`、配置标记 `modelConfigured`、已挂载部门 `departments`、获准工具 `tools` 和 `quickPrompts`。本地候选新增语音开关 `voiceInputEnabled`。配置标记不表示模型服务可调用 |
+| GET | `/brain/meta` | 200，`schemaVersion=1`、`enabled=true`、登录上下文标记 `contextId`、`scopeLevel=ALL`、配置标记 `modelConfigured`、已挂载部门 `departments`、获准工具 `tools` 和 `quickPrompts`。本地候选新增语音开关 `voiceInputEnabled` 与进度开关 `turnProgressEnabled`。配置标记不表示模型服务可调用 |
+| GET | `/brain/progress/:clientRequestId` | 200，返回本轮真实可验证阶段进度（Wave 3 本地候选，见下文）；无匹配或非本人返回 404 `NOT_FOUND` |
 | GET | `/brain/conversations` | 200，`schemaVersion=1` 和 `conversations`。本人最近更新的 20 条有效会话，各含 `id,title,updatedAt,turnCount` |
 | GET | `/brain/conversations/:id` | 200，`schemaVersion=1`、`conversation` 与按写入顺序排列的 `turns`。每条含 `id,requestId,role,content,createdAt,payload`，助手轮次保留原结构化响应，用户轮次的 payload 为 null |
 | DELETE | `/brain/conversations/:id` | 200，`{"ok":true,"deleted":true}`，仅删除本会话、轮次和请求 |
@@ -71,6 +72,14 @@
 - 渠道授权统一经 `channel-auth.mjs` 四类模型管理（`web_boss`、`daily_brief`、`feishu_dm_readonly`、预留且本期拒绝的 `feishu_directive`）。飞书私聊严格按 `(feishuTenant, feishuAppId, feishuOpenId)` 三元组精确匹配在职显式老板并实时核验 `sales_epoch`、`boss:board(ALL)`、`sales:board:read(ALL)` 与 `customers:read`，严禁降级到 `union_id`/`user_id`。
 - 消息经 `feishu_boss_dm_tasks` 异步入队并快速 ACK，推理与回复独立于普通机器人事件流；仅开放只读工具（名录、客户检索带姓名指纹，枚举与执行双重拒绝 `directives.draft.v1`）。回复以 Card 2.0 卡片发送，经营数字仅由程序依据已核实工具结果拼装，含数字的模型自由文本会被服务端兜底替换；发前实时复验资格、映射与租约，超时且有本轮真数时按降级卡片回复，未知回执或回复租约过期转 `unknown` 停止自动重发。
 - 会话历史按 `(channel='feishu_dm', channel_app_id, channel_chat_id)` 与网页会话隔离，仅续接同业务日最近 6 条；与网页大脑共享按 `(tenant_key, person_id)` 的单并发租约与每日默认 120 次提问额度，并通过 `brain_budget_charges` 账本防止跨进程重启接管同一 `request_id` 时重复扣费。离职、停用、移出销售、换任期、换租户或删人触发器同步清理并阻断待处理私聊任务。
+- **飞书私聊交办预览卡与短锁本人确认（Wave 3 本地候选，默认关闭）**：独立开关 `DSH_FEISHU_BOSS_DIRECTIVES=1` 且本人同时命中 `DSH_FEISHU_BOSS_BRAIN` 与 `DSH_BOSS_DIRECTIVES` 名单时开放 `feishu_directive` 渠道与私聊拟稿。拟稿回复以 Card 2.0 预览卡发送（禁止转发，30 分钟有效，确认与取消按钮各持独立随机令牌，库内仅存哈希）；全面勿扰客户预览卡不渲染确认按钮，仅引导回网页端二次确认，伪造确认由服务端 `DIRECTIVE_DND_ACK_REQUIRED` 拒绝。
+- 卡片点击回调在 `feishu-card-events.mjs` 最外层事件事务显式使用 `busyTimeoutMs=800` 短锁，严格保持 HTTP（验签+AES 加密+Token）与 WS 信任隔离；逐项核对 `tenantKey + appId + operatorOpenId + issuerPersonId + issuerEpoch + openMessageId + directiveId + expectedVersion + action + expiresAt` 十项绑定并经专用草稿接口 `confirmDraftFromCard` / `cancelDraftFromCard` 断言 `status='draft' AND confirmed_at IS NULL`（绝不误撤已下发或已接单交办）。回调内零网络 I/O 并立即返回 Toast；预览卡终态刷新由独立 5 秒轮询 `feishu-boss-draft-patch` 异步 PATCH（最多重试 3 次，失败绝不重跑确认或重发销售个人卡），离职触发器同步阻断待确认预览卡。
+
+## 可验证真实阶段进度（Wave 3 本地候选）
+
+- `/brain/meta` 返回 `turnProgressEnabled` 布尔字段。网页端仅在明确为 `true` 时于 `POST /brain/chat` 附带可选预关联标识 `clientRequestId`（8 至 128 位字母、数字、下划线或连字符，不参与幂等哈希，绝不作为授权凭证）并轮询 `GET /brain/progress/:clientRequestId`（无查询参数，响应 `private, no-store`）。
+- 进度查询走完整老板大脑鉴权（`touch=false` 不续期不写库）并在读取前后双复验 `reverify()`，不调用模型、不消耗每日 120 次额度。仅按进程内真实编排埋点返回封闭枚举阶段（`verifying_scope`、`planning`、`calling_tools`、`synthesizing`）与注册表工具标题（`toolId, department, title, status`），严禁定时器伪造或透出提问原文、模型推理、原始工具参数、客户信息、经营数字或未确认草稿。
+- 失权、切日、换 `contextId`、中止或查他人/已清理 ID 时返回 401/403/404；前端遇 404 绝不清空当前正常会话，取消或切换会话时立即中止轮询并丢弃迟到响应。
 
 ## 对话与幂等
 

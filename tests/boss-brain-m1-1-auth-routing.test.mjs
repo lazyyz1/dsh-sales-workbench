@@ -99,7 +99,7 @@ test('Core 专属代理与员工双验，动态会话、指令路径与 16 KiB �
   const {quickPrompts, tools, contextId, ...fields} = data;
   assert.match(contextId, /^[a-f0-9]{64}$/);
   assert.deepEqual(fields, {schemaVersion:1, enabled:true, directivesEnabled:false, scopeLevel:'ALL', modelConfigured:false,
-    voiceInputEnabled:false, departments:['sales']});
+    voiceInputEnabled:false, turnProgressEnabled:true, departments:['sales']});
   assert.deepEqual(tools.map(tool => tool.id), ['sales.summary.v1','sales.focusCustomers.v1',
     'sales.workItems.v1','sales.roster.v1','sales.customers.search.v1']);
   assert.ok(Array.isArray(quickPrompts) && quickPrompts.length && quickPrompts.every(item => typeof item === 'string'));
