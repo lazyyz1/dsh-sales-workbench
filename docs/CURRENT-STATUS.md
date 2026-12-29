@@ -1,13 +1,13 @@
 # 线上现状
 
 > 开发、排查或上线前先读这份。线上状态以这里记录的部署为准。每次部署或切换开关后都要更新。
-> 2026-12-29 11:34 复核。主工作台运行 `b05778d`，独立进线运行 `92f417f`。两套程序独立发布，夜间备份使用单独的服务覆盖配置。
+> 2026-12-29 12:11 复核。主工作台运行 `c59e257`，独立进线运行 `92f417f`。两套程序独立发布，夜间备份使用单独的服务覆盖配置。
 
 ## 一、线上版本与服务
 
 | 服务 | 目录 / 单元 | 线上版本 | 说明 |
 |---|---|---|---|
-| 主工作台（电脑、手机 H5、企微侧栏、老板看板与 AI 公司大脑、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`、`dsh-office-gateway.service` | **`b05778d`**（2026-12-29 11:33，上线豆包极速版双端语音输入、老板大脑重复行修复、老板看板 v2 多级可收缩目录/可收缩交办栏/纯白滑动条/语义分色卡片，及夜间合入的 S1-A 逾期提醒引擎与 S2-A/E2/E3 只读工具；现有 `core.json`、`core.env`、`Caddyfile` 与全部生产开关逐字节未改动） | 在 `9a15d54` 基础上复用线上既有 `DSH_SALES_DOUBAO_ASR_KEY` 默认启用豆包极速版语音输入（老板 AI 公司大脑 + 销售电脑/手机 H5/企微侧栏双专区），修复 React 18 同级 key 碰撞导致的回答首段重复渲染，落地老板看板 v2 前端视觉与多级目录改版；交办逾期自动飞书提醒（`DSH_BOSS_DIRECTIVES_OVERDUE_REMINDER`）保持默认关闭。 |
+| 主工作台（电脑、手机 H5、企微侧栏、老板看板与 AI 公司大脑、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`、`dsh-office-gateway.service` | **`c59e257`**（2026-12-29 12:09，上线 AI 军师「聊单回复助手」无客户直接上传/粘贴临时截图分析与回复草稿，覆盖电脑端与手机 H5；既有 `core.json`、`core.env`、`Caddyfile` 与全部生产开关逐字节未改动） | 在 `b05778d` 基础上新增 `POST /sales/m-api/coach/screenshot-ocr`（仅内存识别、零落盘、不写入客户档案/证据/日报，限 6 MiB & 12 次/分，在途撤权即丢弃）与 `POST /sales/m-api/coach/chat` 的 `mode: 'reply' \| 'knowledge'`，双端聊单回复助手不再强制先选客户，前端自动压缩截图至 `< 900 KB` 适配双域网关。 |
 | 夜间备份 | `dsh-sales-backup.timer` 和 `dsh-sales-backup.service` | 12 月 23 日起使用[只报告模式](../deploy/linux/backup/README.md) | 独立保留历史归档，观察期暂停自动到期删除。 |
 | 独立企微进线（M1） | `/opt/dsh-sales-intake` · `dsh-sales-intake.service`（`127.0.0.1:8091`） | `92f417f`（2026-12-18 切表） | 负责企微客户联系轮询、接待核验和进线事件供给。发布目标与发布权已切至新客户总表（`XTgub7EhgaV1UNsmOxbcC4qlnFe` / `tblZCYUw01caeJ7P`） |
 | Work Pulse | `plugins/dsh-work-pulse/` · `dsh-work-pulse-core.service` 等 | `da3cca2`（**2026-12-22 12:36 已停用**） | 员工工作脉搏与日报。近期不使用，已停止并取消开机自启，数据和配置保留。恢复前先看下方停用记录 |
@@ -16,7 +16,7 @@
 
 ### 集成版本与分阶段启用范围
 
-本次先部署已验收提交，再同步 GitHub。`main` 对齐主工作台实装提交 `b05778d`，`integration/sales-rebuild` 另含发布记录更新。运行版本以主机实际程序、开关和部署记录为准。独立 M1 保持 `92f417f`，事件消费开关独立管理。
+本次先部署已验收提交，再同步 GitHub。`main` 对齐主工作台实装提交 `c59e257`，`integration/sales-rebuild` 另含发布记录更新。运行版本以主机实际程序、开关和部署记录为准。独立 M1 保持 `92f417f`，事件消费开关独立管理。
 
 | 范围 | 当前能力 | 下一步核对 |
 |---|---|---|
@@ -26,6 +26,18 @@
 | 登录与媒体 | 保留移动端同页回跳和大录音上传 | 在手机及电脑的已登录会话核对上传、重复提交、外部转写、回放和撤权 |
 
 ## 二、上线记录
+
+### 2026-12-29 12:09 · 主工作台 c59e257，上线 AI 军师无客户直接上传截图出话术（电脑端 + 手机 H5）
+
+- **版本与内容**：生产程序由 `b05778d` 切至 `c59e257`（合入 `d1c936b` + `c59e257`），既有 `core.json`、`core.env`、`Caddyfile` 与全部生产 drop-in 开关逐字节未改动：
+  - **临时聊天截图识别端点（`d1c936b`）**：新增 `POST /sales/m-api/coach/screenshot-ocr`，双网关（办公网关与独立销售网关）均透传并执行完整魔数校验（PNG/JPEG/WebP）、6 MiB 流式限额、按租户与员工 12 次/分钟限频、解析前后令牌与资格复核及在途撤权丢弃、全缓冲 `buffer.fill(0)` 清零，零 SQLite/客户档案/证据/日报/磁盘写入；新增 `POST /sales/m-api/coach/chat` 可选 `mode: 'knowledge' | 'reply'`，未绑客户聊单模式自动召回官方知识库 + 实战打法库并保持 `[待核价]` 与跨模式会话隔离。
+  - **双端免选客聊单与直传截图交互（`c59e257`）**：电脑端与手机 H5 点击「AI 军师 → 聊单回复助手」直接进入对话与输入区（不再强制先选客户），支持直接上传或 `Ctrl+V` 粘贴最多 4 张聊天截图（共享模块自动缩放压缩至 `< 900 KB` JPEG 以兼容双域上限）、与豆包语音/粘贴文本组合提问，并保留「关联已有客户（可选）」与最近客户快捷条。
+- **维护窗口与备份恢复点**：北京时间 12:09:02 停网关与 Core 并执行官方 `dsh-sales-backup.service` 全量快照校验（恢复点 `/backup/dsh-sales/20261229-120902`），12:09:24 完成原子切服与恢复（总维护窗口 **22.08 秒**；M1 `92f417f` 与 Caddy 未重启；前序程序保留于 `/opt/dsh-sales-workbench-prev-b05778d-c59e257`，发布包留档于 `/backup/sales-release-c59e257/release.bundle`）。
+- **预检与上线后实况验收（2026-12-29 12:11 复核）**：
+  - **云端 Linux Node 24.18.0（候选目录、`dsh-sales`）**：3 项构建 `--check`、`verify.mjs --checks` 与 11 套回归测试 **297/297 全绿（0 失败，0 跳过）**；
+  - **公网与运行稳态**：4 服务（`dsh-sales-core`、`dsh-office-gateway`、`dsh-sales-intake`、`caddy`）全 `active`；Core 存储 `ready`、调度运行 25 项定时任务、`inFlight=0`、豆包语音 `volc.seedasr.auc`、飞书机器人 `connected`（`failures=0`）、`model.configured=true`；切服后 Core 与网关错误日志均为 **0**；
+  - **公网 HTTPS 探活**：`office.ipcontenthub.com` 与 `sales.ipcontenthub.com` 上 `/sales/m-api/coach/screenshot-ocr` 裸 POST 返回 `403`（均带 `cache-control: private, no-store` 与 `x-content-type-options: nosniff`），`/sales/m/` 下发新产物 `app-0db74085.js` 与 `app-2a433c7d.css`。
+- **回退方式**：停 `dsh-office-gateway` 与 `dsh-sales-core`，另取当前库快照（严禁覆盖发布后业务数据），换回 `/opt/dsh-sales-workbench-prev-b05778d-c59e257` 并重启两项服务。
 
 ### 2026-12-29 11:33 · 主工作台 b05778d，上线豆包极速版双端语音输入、老板大脑重复行修复与老板看板 v2 改版
 
