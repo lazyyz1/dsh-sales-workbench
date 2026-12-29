@@ -1,13 +1,13 @@
 # 线上现状
 
 > 开发、排查或上线前先读这份。线上状态以这里记录的部署为准。每次部署或切换开关后都要更新。
-> 2026-12-29 12:11 复核。主工作台运行 `c59e257`，独立进线运行 `92f417f`。两套程序独立发布，夜间备份使用单独的服务覆盖配置。
+> 2026-12-29 14:52 复核。主工作台运行 `d713030`，独立进线运行 `92f417f`。两套程序独立发布，夜间备份使用单独的服务覆盖配置。
 
 ## 一、线上版本与服务
 
 | 服务 | 目录 / 单元 | 线上版本 | 说明 |
 |---|---|---|---|
-| 主工作台（电脑、手机 H5、企微侧栏、老板看板与 AI 公司大脑、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`、`dsh-office-gateway.service` | **`c59e257`**（2026-12-29 12:09，上线 AI 军师「聊单回复助手」无客户直接上传/粘贴临时截图分析与回复草稿，覆盖电脑端与手机 H5；既有 `core.json`、`core.env`、`Caddyfile` 与全部生产开关逐字节未改动） | 在 `b05778d` 基础上新增 `POST /sales/m-api/coach/screenshot-ocr`（仅内存识别、零落盘、不写入客户档案/证据/日报，限 6 MiB & 12 次/分，在途撤权即丢弃）与 `POST /sales/m-api/coach/chat` 的 `mode: 'reply' \| 'knowledge'`，双端聊单回复助手不再强制先选客户，前端自动压缩截图至 `< 900 KB` 适配双域网关。 |
+| 主工作台（电脑、手机 H5、企微侧栏、老板看板与 AI 公司大脑、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`、`dsh-office-gateway.service` | **`d713030`**（2026-12-29 14:48，上线全站前端视觉规范统一、上传驱动全量客资池（实盘 544 户）去伪逾期改造、AI 军师工具栏收敛与前后端接口闭环；既有 `core.json`、`core.env`、`Caddyfile` 与全部生产开关逐字节未改动） | 在 `c59e257` 基础上落地：① 后端老板看板 / 汇总 / AI 大脑 / 4B 对账全链路新增全量客资池 `customerPool` 三分账（`total = activePool + historicalHold + unclaimedOrFormer`）与四源去重上传分账，彻底清除旧版无真实计划支撑的 `v2:overdue` / 伪逾期与「急跟」干扰，仅保留显式 `a-followup-plans-v1` 逾期提醒并将 `new` 阶段改称「新客 · 待上传」；② 全站统一为白底 `#ffffff` + `#f8f9fb` + 1px `#eaecef` 细线 + 单一信任蓝 `#266df0` + 浅色白底滚动条；③ 电脑端与手机 H5 聊单回复助手移除中部重复按钮、将「关联已有客户」收敛至底部工具栏；④ 补齐桌面端团队历史队列（`team-cohort/history`）与手机 H5 无需上传处置/成交列表/撤销成交接口闭环。 |
 | 夜间备份 | `dsh-sales-backup.timer` 和 `dsh-sales-backup.service` | 12 月 23 日起使用[只报告模式](../deploy/linux/backup/README.md) | 独立保留历史归档，观察期暂停自动到期删除。 |
 | 独立企微进线（M1） | `/opt/dsh-sales-intake` · `dsh-sales-intake.service`（`127.0.0.1:8091`） | `92f417f`（2026-12-18 切表） | 负责企微客户联系轮询、接待核验和进线事件供给。发布目标与发布权已切至新客户总表（`XTgub7EhgaV1UNsmOxbcC4qlnFe` / `tblZCYUw01caeJ7P`） |
 | Work Pulse | `plugins/dsh-work-pulse/` · `dsh-work-pulse-core.service` 等 | `da3cca2`（**2026-12-22 12:36 已停用**） | 员工工作脉搏与日报。近期不使用，已停止并取消开机自启，数据和配置保留。恢复前先看下方停用记录 |
@@ -16,7 +16,7 @@
 
 ### 集成版本与分阶段启用范围
 
-本次先部署已验收提交，再同步 GitHub。`main` 对齐主工作台实装提交 `c59e257`，`integration/sales-rebuild` 另含发布记录更新。运行版本以主机实际程序、开关和部署记录为准。独立 M1 保持 `92f417f`，事件消费开关独立管理。
+本次先部署已验收提交，再同步 GitHub。`main` 对齐主工作台实装提交 `d713030`，`integration/sales-rebuild` 另含发布记录更新。运行版本以主机实际程序、开关和部署记录为准。独立 M1 保持 `92f417f`，事件消费开关独立管理。
 
 | 范围 | 当前能力 | 下一步核对 |
 |---|---|---|
@@ -26,6 +26,21 @@
 | 登录与媒体 | 保留移动端同页回跳和大录音上传 | 在手机及电脑的已登录会话核对上传、重复提交、外部转写、回放和撤权 |
 
 ## 二、上线记录
+
+### 2026-12-29 14:48 · 主工作台 d713030，上线全站前端视觉统一、上传驱动全量客资池（544 户）与前后端接口闭环
+
+- **版本与内容**：生产程序由 `c59e257` 切至 `d713030`（合入 `fd6d6d8` + `d713030`），既有 `core.json`、`core.env`、`Caddyfile` 与全部生产 drop-in 开关逐字节未改动：
+  - **上传驱动业务逻辑 + 真实全量客资池（`fd6d6d8`）**：在老板看板、汇总投影、AI 公司大脑（`sales.summary.v1`）与离线 4B 对账脚本中新增真实全量客资池 `customerPool`（`total = activePool + historicalHold + unclaimedOrFormer`，含四源去重上传拆分 `uploadedTotal` / `unuploadedTotal` / `uploadedActivePool` / `uploadRate` 及按销售/按企微号分账）；清除旧版非显式计划的伪逾期提醒（`v2:overdue`、`当前逾期跟进`、`急跟`），仅当存在显式非 legacy `a-followup-plans-v1` 逾期计划时触发 `v2:plan-overdue`；将 `new` 阶段展示文案统一为「新客 · 待上传」，并更新 `docs/sales-sop-rules.md`。
+  - **全站前端视觉规范统一（`fd6d6d8`）**：将办公主题（`office-theme.css`）、独立壳页（`standalone.css`）、登录大厅（`office-lobby.html`）、老板看板（电脑/手机）、销售电脑端（全铺三栏细线 V10、团队日报、红线处置、AI 军师）与手机 H5 统一为纯净白底 `#ffffff` + `#f8f9fb` 表面 + 1px `#eaecef` 细线 + 单一信任蓝 `#266df0` 主交互色（辅以 AI 靛蓝 `#4f46e5`、青绿 `#0d9488` 及 3px 语义色 KPI 顶条），并将浅色模式全局滚动条统一为纯白浅色轨道。
+  - **AI 军师未绑客户工具栏收敛（`d713030`）**：电脑端（`v2-ai.js`）与手机 H5（`coach-chat.js`）聊单回复助手在未绑定客户时移除页面中部重复的「上传聊天截图」和「关联已有客户（可选）」按钮，将「关联已有客户」与「上传聊天截图」「粘贴聊天文本」并排整合至底部输入框工具栏。
+  - **前后端接口闭环（`fd6d6d8`）**：桌面端团队日报接入 `GET /sales/m-api/team-cohort/history`（开关关闭返回 404 时静默隐藏）；手机 H5 客户详情接入 `POST /disposition`（本次无需上传/撤销）、`GET /deals` 与 `POST /deals/revoke`（撤销成交）及客户列表免上传标签；手机老板页同步接通 `customerPool` 全池与上传驱动指标。
+- **维护窗口与备份恢复点**：北京时间 14:48:12 确认 `inFlight=0` 后停网关与 Core，执行官方 `dsh-sales-backup.service` 全量快照与校验（恢复点 `/backup/dsh-sales/20261229-144813`，5 库 + 静态归档 `sales-static-1223-v1`，只报告模式 `deleted=0`，227.7 MB），14:48:34 完成原子切服与健康就绪（总维护窗口 **21.86 秒**；M1 `92f417f` 与 Caddy 未重启；前序程序保留于 `/opt/dsh-sales-workbench-prev-c59e257-d713030`，增量发布包留档于 `/backup/sales-release-d713030/release.bundle`）。
+- **预检与上线后实况验收（2026-12-29 14:52 复核）**：
+  - **云端 Linux Node 24.18.0（候选目录、`dsh-sales`）**：4 项前端构建 `--check`、`verify.mjs --checks` 与 18 套回归测试 **207/207 全绿（0 失败，0 跳过）**；
+  - **公网与运行稳态**：4 服务（`dsh-sales-core`、`dsh-office-gateway`、`dsh-sales-intake`、`caddy`）全 `active`（M1 自 12-18、Caddy 自 12-02 持续未中断）；Core 存储 `ready`、调度运行 25 项定时任务、`inFlight=0`、豆包语音 `volc.seedasr.auc`、飞书机器人 `connected`（`failures=0`）、`model.configured=true`；切服后 Core 与网关错误日志均为 **0**；
+  - **公网 HTTPS 探活与产物校验**：`office.ipcontenthub.com`（`/office-login` 200、`/?sales-entry=workbench` 302、`/boss-board` 401、`/sales/m-api/customers` 401、`/sales/m-api/team-cohort/history` 401、`/api/boss-board/v1/brain/meta` 401、`/healthz` 404）与 `sales.ipcontenthub.com`（`/sales/m/` 200 下发并实测 200 拉通新产物 `app-e7e41a91.js` 与 `app-6d462d88.css`、`/sales/m-api/customers` 401、`/sales/m-api/team-cohort/history` 404 开关关闭、`/api/boss-board/v1/brain/meta` 401、`/healthz` 404）均符合预期；
+  - **备份副本 4B 只读全池对账**：在 `/backup/dsh-sales/20261229-144813` 的 `VACUUM INTO` 独立只读副本上运行 `scripts/verify-sales-4b-tools.mjs --allow-readonly-copy --json`，**7 项不变量全为 `true`**（`summaryParity`、`cohortParity`、`focusParity`、`workItemsInvariants`、`zeroWrites`、`zeroModelCalls`、`privacySafe`），`fileUnchanged=true`、`fileHashUnchanged=true`、`forbiddenReads=0`；线上真实客资全池精准核算：**总客资 544 位** = 在池 408 + 历史留存 0 + 待认领/离职 136，四源去重已上传 12 位 / 未上传 532 位（在池已上传 12 / 未上传 396，上传率 2.2%），显式逾期计划 **0**。
+- **回退方式**：停 `dsh-office-gateway` 与 `dsh-sales-core`，另取当前库快照（严禁覆盖发布后业务数据），换回 `/opt/dsh-sales-workbench-prev-c59e257-d713030` 并重启两项服务。
 
 ### 2026-12-29 12:09 · 主工作台 c59e257，上线 AI 军师无客户直接上传截图出话术（电脑端 + 手机 H5）
 
