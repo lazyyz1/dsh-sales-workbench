@@ -48,9 +48,29 @@
       return at < end ? end : end + 86400000;
     }
 
+    const salesSections = [
+      ['overview', '经营总览与同批核对'],
+      ['team', '团队执行与企微号'],
+      ['focus', 'S/A 重点客与待决雷达'],
+    ];
+    const mobileDirectory = () => !!window.matchMedia?.('(max-width:760px)').matches;
+
     function BossBoardApp({ onNavigate, onSessionExpired }) {
       const [range, setRange] = useState('today');
       const [selectedTab, setSelectedTab] = useState('');
+      const [salesSection, setSalesSection] = useState('all');
+      const [navCollapsed, setNavCollapsed] = useState(mobileDirectory);
+      const [openGroups, setOpenGroups] = useState({});
+      const mainColumn = useRef(null);
+      useEffect(() => {
+        if (mainColumn.current) mainColumn.current.scrollTop = 0;
+      }, [selectedTab, salesSection]);
+      useEffect(() => {
+        const media = window.matchMedia?.('(max-width:760px)');
+        const closeDrawer = () => { if (media.matches) setNavCollapsed(true); };
+        media?.addEventListener?.('change', closeDrawer);
+        return () => media?.removeEventListener?.('change', closeDrawer);
+      }, []);
       const brain = useBossBrain(selectedTab, setSelectedTab, onSessionExpired);
       const [board, setBoard] = useState(null);
       const [healthList, setHealthList] = useState([]);
@@ -265,6 +285,36 @@
 
       const tabDotTone = status => status === 'ok' ? 'green' : status === 'delayed' ? 'orange' : '';
 
+      function selectView(id, section = 'all') {
+        setSelectedTab(id);
+        setSalesSection(section);
+        if (mobileDirectory()) setNavCollapsed(true);
+      }
+
+      function departmentGroup(dept) {
+        const { department:id, label, status } = dept;
+        const preview = ['unconfigured', 'disabled'].includes(status);
+        const isOpen = openGroups[id] ?? !preview;
+        const selected = selectedTab === id;
+        const children = preview ? [['all', '待接入 · 查看接入说明']]
+          : id === 'sales' && !board?.boardSummaryOnly ? salesSections : [['all', label + '看板']];
+        return h('div', { key:id, className:'bb-dept-group', 'data-open':isOpen ? 'true' : 'false' },
+          h('div', { className:'bb-dept-parent' },
+            h('button', { type:'button', role:'tab', className:'bb-dept-tab', 'aria-selected':selected,
+              title:label, 'aria-label':label, 'data-unconfigured':status === 'unconfigured' ? 'true' : undefined,
+              onClick:() => selectView(id) },
+              h(Icon, { name:id, size:17 }), h('span', null, label),
+              h('span', { className:'bb-dot', 'data-tone':tabDotTone(status) })),
+            h('button', { type:'button', className:'bb-dept-chev', 'aria-expanded':isOpen,
+              'aria-label':(isOpen ? '收起' : '展开') + label + '子菜单',
+              onClick:() => setOpenGroups(old => ({ ...old, [id]:!isOpen })) },
+              h(Icon, { name:'chevronRight', size:15 }))),
+          isOpen && h('div', { className:'bb-dept-children' },
+            ...children.map(([key, title]) => h('button', { key, type:'button', className:'bb-dept-sub',
+              'data-preview':preview || undefined, 'aria-current':selected && salesSection === key ? 'page' : undefined,
+              onClick:() => selectView(id, key) }, title))));
+      }
+
       if (accessDenied) {
         const isLogin = accessDenied.status === 401;
         return h('div', { className: 'bb-root', 'data-theme': themeAttr },
@@ -299,35 +349,35 @@
           + (board.asOf ? ' · ' + formatClock(board.asOf, timezone) : '')
         : '';
 
+      const sectionTitle = selectedTab === 'sales' && !board?.boardSummaryOnly &&
+        salesSections.find(([key]) => key === salesSection)?.[1];
+      const title = inBrain && showBrain ? 'AI 公司大脑' : activeDept?.label || '全公司总览';
+      const collapseLabel = navCollapsed ? '展开左侧目录' : '收起左侧目录';
       return h('div', { className: 'bb-root', 'data-theme': themeAttr },
         h('style', null, boardStyles),
         h('div', { className: 'bb-shell', 'data-brain':showBrain ? (inBrain ? 'open' : 'ready') : undefined },
-          h('header', { className: 'bb-topbar' },
-            h('div', { className: 'bb-top-left' },
+          h('aside', { className:'bb-nav-rail', 'data-collapsed':navCollapsed ? 'true' : 'false' },
+            h('header', { className:'bb-nav-head' },
               h('span', { className: 'bb-brand-title' }, h('span', { className: 'bb-brand-bars', 'aria-hidden': true }, h('i'), h('i'), h('i')), '老板看板'),
-              visibleDepts.length > 0 && h('span', { className: 'bb-vdiv', 'aria-hidden': true }),
-              (visibleDepts.length > 0 || showBrain) && h('nav', { className: 'bb-dept-nav', role: 'tablist', 'aria-label': '切换部门看板' },
-                ...visibleDepts.map(dept => h('button', {
-                  key: dept.department,
-                  type: 'button',
-                  role: 'tab',
-                  className: 'bb-dept-tab',
-                  'aria-selected': selectedTab === dept.department,
-                  'data-unconfigured': dept.status === 'unconfigured' ? 'true' : undefined,
-                  onClick: () => setSelectedTab(dept.department),
-                },
-                  h('span', { className: 'bb-dot', 'data-tone': tabDotTone(dept.status) }),
-                  h('span', null, dept.label))),
-                h('button', {
-                  type: 'button',
-                  role: 'tab',
-                  className: 'bb-dept-tab',
-                  'aria-selected': selectedTab === 'overview',
-                  onClick: () => setSelectedTab('overview'),
-                }, h('span', null, '全公司总览')),
-                showBrain && h('button', { type:'button', role:'tab', className:'bb-dept-tab bb-brain-tab',
-                  'aria-selected':inBrain, onClick:() => setSelectedTab('brain') },
-                  h(Icon, { name:'zap', size:14 }), 'AI 公司大脑'))),
+              h('button', { type:'button', className:'bb-nav-toggle', title:collapseLabel,
+                'aria-label':collapseLabel, 'aria-expanded':!navCollapsed, onClick:() => setNavCollapsed(v => !v) },
+                h(Icon, { name:navCollapsed ? 'panelRight' : 'panelLeft', size:18 }))),
+            h('nav', { className:'bb-dept-nav', role:'tablist', 'aria-label':'切换部门看板' },
+              h('div', { className:'bb-nav-label' }, '经营中枢'),
+              showBrain && h('button', { type:'button', role:'tab', className:'bb-dept-tab bb-brain-tab',
+                'aria-label':'AI 公司大脑', title:'AI 公司大脑', 'aria-selected':inBrain, onClick:() => selectView('brain') },
+                h(Icon, { name:'zap', size:17 }), h('span', null, 'AI 公司大脑')),
+              h('button', { type:'button', role:'tab', className:'bb-dept-tab', title:'全公司总览',
+                'aria-label':'全公司总览', 'aria-selected':selectedTab === 'overview', onClick:() => selectView('overview') },
+                h(Icon, { name:'overview', size:17 }), h('span', null, '全公司总览')),
+              visibleDepts.length > 0 && h('div', { className:'bb-nav-label' }, '业务部门'),
+              ...visibleDepts.map(departmentGroup))),
+          h('div', { className:'bb-main-col', ref:mainColumn },
+          h('header', { className: 'bb-topbar' },
+            h('div', { className:'bb-top-left' },
+              h('strong', null, board ? title : '老板看板'),
+              sectionTitle && h(Icon, { name:'chevronRight', size:14 }),
+              sectionTitle && h('span', null, sectionTitle)),
 
             h('div', { className: 'bb-controls' },
               !inBrain && receivedAt && h('span',{className:'bb-meta-line bb-num',role:'status'},loading ? '更新中…' : '读取于 ' + receivedAt),
@@ -392,10 +442,10 @@
                 board,
                 healthList,
                 timezone,
-                onSelectDepartment: id => setSelectedTab(id),
+                onSelectDepartment: selectView,
                 onNavigate: handleNavigate,
               })
-              : customDescriptor && !(customDescriptor.requiresSnapshot && ['unconfigured', 'disabled'].includes(activeDept?.status))
+              : customDescriptor && !['unconfigured', 'disabled'].includes(activeDept?.status)
                 ? h(DepartmentErrorBoundary, {
                   resetKey: selectedTab + ':' + range + ':' + tick,
                   label: activeDept?.label || selectedTab,
@@ -410,9 +460,11 @@
                   refresh: refreshBoard,
                   onNavigate: handleNavigate,
                 }))
-                : selectedTab === 'sales' && activeDept && !['unconfigured', 'forbidden'].includes(activeDept.status)
+                : selectedTab === 'sales' && activeDept && !['unconfigured', 'disabled', 'forbidden'].includes(activeDept.status)
                   ? h(SalesExecutiveView, {
                     dept: activeDept,
+                    section: board.boardSummaryOnly ? 'all' : salesSection,
+                    onSectionChange: setSalesSection,
                     range,
                     asOf: board?.asOf,
                     period: board.period,
@@ -424,7 +476,7 @@
                     healthItem: healthList.find(item => item.id === selectedTab),
                     timezone,
                     onNavigate: handleNavigate,
-                  }))),
+                  })))),
 
         canReadHealth && healthOpen && h(DepartmentHealthModal, {
           departments: healthList.length ? healthList : visibleDepts.map(d => ({

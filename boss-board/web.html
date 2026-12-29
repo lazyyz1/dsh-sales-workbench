@@ -5,6 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>老板看板 · DeepSeek Harness</title>
   <style>
+    html, body { color-scheme: light; scrollbar-color: #e2e8f0 #ffffff; scrollbar-width: thin; }
+    html::-webkit-scrollbar, body::-webkit-scrollbar { width: 8px; height: 8px; }
+    html::-webkit-scrollbar-track, body::-webkit-scrollbar-track { background: #ffffff; }
+    html::-webkit-scrollbar-thumb, body::-webkit-scrollbar-thumb {
+      background: #e2e8f0; border: 2px solid #ffffff; border-radius: 999px;
+    }
+    html::-webkit-scrollbar-thumb:hover, body::-webkit-scrollbar-thumb:hover { background: #cbd5e1; }
+    @supports selector(::-webkit-scrollbar) { html, body { scrollbar-width: auto; scrollbar-color: auto; } }
     body { margin: 0; font: 14px/1.55 system-ui, sans-serif; color: #34435c; }
     #bb-app > p, #bb-app > button { margin: 24px; }
     button, input, select { font: inherit; }

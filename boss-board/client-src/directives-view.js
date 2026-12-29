@@ -21,6 +21,12 @@
       return h('button', { className:'bb-btn' + (primary ? ' bb-brain-new' : ''), type:'button', disabled, onClick }, title);
     }
 
+    function directivePills({ draftCount, overdueCount }) {
+      return h(Fragment, null,
+        draftCount > 0 && h('span', { className:'bb-pill bb-num', 'data-tone':'indigo' }, '待确认 ' + draftCount),
+        overdueCount > 0 && h('span', { className:'bb-pill bb-num', 'data-tone':'red' }, '逾期 ' + overdueCount));
+    }
+
     function DirectiveComposer({ assignees, busy, submit }) {
       const [form, set] = useState({ assigneePersonId:'', actionType:'internal_check', title:'', instruction:'', due:'' });
       const select = key => ({ disabled:busy, value:form[key], onChange:e => set({ ...form, [key]:e.target.value }) });
@@ -60,7 +66,7 @@
       const query = '?customer=' + encodeURIComponent(contextId || '');
       const link = { target:'sales.customer', ref:contextId, label:item.contextLabel || '查看客户档案',
         webHref:'/sales/team' + query, harnessHash:'#sales-mine' + query };
-      return h('article', { className:'bb-directive' },
+      return h('article', { className:'bb-directive', 'data-status':status, 'data-overdue':item.overdue ? 'true' : undefined },
         h('div', { className:'bb-brain-row' },
           h('strong', null, directiveStates[status]),
           item.deliveryStatus === 'unmapped' && h('span', null, '站内已达，飞书未绑定'),
@@ -159,16 +165,24 @@
       const card = item => h(DirectiveCard, { key:item.id + ':' + item.version, item, busy, save, onNavigate });
       const visible = items.filter(item => filter === '全部' || (filter === '待确认草稿' && item.status === 'draft') ||
         (filter === '进行中' && ['dispatched','accepted'].includes(item.status)) || (filter === '已完成' && item.status === 'completed'));
+      const draftCount = items.filter(i => i.status === 'draft').length;
+      const overdueCount = items.filter(i => i.overdue && ['dispatched','accepted'].includes(i.status)).length;
+      const directiveStats = { total:items.length, draftCount, overdueCount };
+      const toggleDirectives = () => setExpanded(v => !v);
       return {
+        directivesOpen:expanded, toggleDirectives,
+        directiveStats,
         renderDirective(ref) {
           const item = items.find(d => d.id === (ref?.id || ref));
           return item && card(item);
         },
         panel:h('aside', { className:'bb-directives', 'data-expanded':expanded },
           h('button', { type:'button', className:'bb-directive-toggle', 'aria-expanded':expanded,
-            onClick:() => setExpanded(!expanded) }, '我下发的交办', h('span', null, expanded ? '收起' : '展开')),
+            onClick:toggleDirectives }, '我下发的交办', directivePills(directiveStats), h('span', null, expanded ? '收起' : '展开')),
           h('div', { className:'bb-directive-list' },
-            h('strong', { className:'bb-directive-heading' }, '我下发的交办'),
+            h('div', { className:'bb-directive-head' },
+              h('strong', { className:'bb-directive-heading' }, '我下发的交办'),
+              directiveButton('收起', toggleDirectives, false)),
             h('div', { className:'bb-brain-row' },
               h('select', { 'aria-label':'交办状态', value:filter, onChange:e => setFilter(e.target.value) },
                 ...['全部','待确认草稿','进行中','已完成'].map(value => h('option', { key:value }, value))),

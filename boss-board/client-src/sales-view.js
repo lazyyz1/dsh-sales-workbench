@@ -276,8 +276,8 @@
     }
 
     const cohortBuckets = [
-      ['followed', '有跟进依据'], ['timePending', '时间待核'],
-      ['attemptOnly', '仅尝试联系'], ['noEvidence', '暂无跟进依据'],
+      ['followed', '有跟进依据', 'green'], ['timePending', '时间待核', 'blue'],
+      ['attemptOnly', '仅尝试联系', 'orange'], ['noEvidence', '暂无跟进依据', 'red'],
     ];
     const cohortDetails = [
       ['first', '首次新客'], ['unknownFirst', '首获待核'], ['transferred', '已转交'],
@@ -304,6 +304,17 @@
         (version && c.actionableRuleVersion === 'legacy-v1' && count(c.shadowActionable, c.actionable));
     }
 
+    function cohortStack(c) {
+      if (!Number.isFinite(c?.total) || c.total <= 0) return null;
+      return h('div', { className:'bb-cohort-stack', 'aria-hidden':true },
+        ...cohortBuckets.map(([key, label, tone]) => {
+          const value = c[key];
+          const known = Number.isFinite(value) && value >= 0 && value <= c.total;
+          return h('span', { key, 'data-tone':tone, title:known ? label + ' ' + value + ' 位' : undefined,
+            style:{ width:known ? (value / c.total * 100) + '%' : '0%' } });
+        }));
+    }
+
     function cohortCard(c, range, asOf) {
       if (range !== 'today' || c === undefined) return null;
       if (!validCohort(c, asOf)) return h('p', { className: 'bb-cohort', role: 'status' },
@@ -319,14 +330,18 @@
           h('h2', null, '上个业务日进线 · ', c.total, ' 位'),
           c.status === 'partial' && h('span', { className: 'bb-pill', 'data-tone': 'orange' }, '数据不全，仅供参考'),
           h('span', null, time(c.window.start), ' 至 ', time(c.window.end), ' · 跟进截至 ', time(asOf), '（北京时间）')),
-        h('dl', null, ...[...cohortBuckets, ['actionable', '可复核']].map(([key, label]) =>
-          h('div', { key }, h('dt', null, label), h('dd', { className: 'bb-num' }, c[key], ' 位')))),
+        cohortStack(c),
+        h('dl', null, ...[...cohortBuckets, ['actionable', '可复核', c.actionable > 0 ? 'red' : 'green']].map(([key, label, tone]) =>
+          h('div', { key, 'data-tone':tone },
+            h('dt', null, label), h('dd', { className: 'bb-num' }, c[key], ' 位')))),
         h('div', { className: 'bb-cohort-notes' },
           ...details.map(([key, label]) => h('span', { key }, label, ' ', c[key], ' 位')),
           h('span', null, '可复核人数已包含在仅尝试和暂无依据中。补充状态可重叠，暂无依据不代表未联系。')));
     }
 
-    function SalesExecutiveView({ dept, period, range, asOf, timezone, onNavigate }) {
+    function SalesExecutiveView({ dept, period, range, asOf, timezone, onNavigate, section = 'all', onSectionChange }) {
+      const showOverview = section === 'all' || section === 'overview';
+      const showTeam = section === 'all' || section === 'team';
       const [alertFilter, setAlertFilter] = useState('all');
       const [focusGrade, setFocusGrade] = useState('all');
       const [matrixQuery, setMatrixQuery] = useState('');
@@ -498,9 +513,14 @@
       }
 
       // Right Action Rail Tab: defaults to 'radar' when active alerts exist, otherwise 'focus'
-      const [railTab, setRailTab] = useState(() => (rawAlerts.some(a => !a.handled) ? 'radar' : 'focus'));
-      const unknownAccount = account && (railTab === 'radar' ? rawAlerts : dept.focus || [])
-        .some(row => !accountKey(row) && !row.wecomAccount);
+      const [selectedRail, setRailTab] = useState(() => (rawAlerts.some(a => !a.handled) ? 'radar' : 'focus'));
+      function selectAttention(tab) {
+        clearScope();
+        setRailTab(tab);
+        if (tab === 'focus') setFocusGrade('all');
+        else setAlertFilter('all');
+        if (section === 'overview') onSectionChange?.('focus');
+      }
 
       const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
       const sa = count(v2Summary.saPipeline ?? getMetric('v2_sa_pipeline')?.value);
@@ -515,7 +535,7 @@
       const uploadSug = count(v2Summary.uploadSuggested ?? getMetric('v2_upload_suggested')?.value);
       const risk = count(v2Summary.riskyAccounts ?? getMetric('v2_risky_accounts')?.value);
       function metricCell(title, value, unit, hint, pct, tone, activate) {
-        return h(activate ? 'button' : 'div', { className: 'bb-kpi-cell',
+        return h(activate ? 'button' : 'div', { className: 'bb-kpi-cell', 'data-tone': tone || 'blue',
           ...(activate && { type: 'button', onClick: activate }) },
           h('div', { className: 'bb-kpi-main' },
             h('div', { className: 'bb-kpi-eyebrow' }, title),
@@ -571,18 +591,19 @@
 
       return h(Fragment, null,
         // ROW 1: Full-Bleed 4-Col Hairline KPI Strip with Embedded Micro-Visuals
-        h('section', { className: 'bb-kpi-band', 'aria-label': '核心经营指标' },
+        showOverview && h('section', { className: 'bb-kpi-band', 'aria-label': '核心经营指标' },
           progress != null
             ? metricCell('今日跟进进度', done, '/ ' + due + ' 位', '剩余 ' + (due - done) + ' 位', progress)
             : metricCell('当前逾期跟进', overdue, '位', '需立即处理 ' + (urgent ?? '—') + ' 位', null, overdue ? 'orange' : ''),
           metricCell('S/A 重点客户', sa, '位', sa === 0 ? '暂无重点客户' : health == null ? '重点逾期数待核对' : '老师 ' + count(v2Summary.saTeachers ?? 0) + ' 位 · 逾期 ' + late + ' 位 · 未逾期 ' + health + '%',
-            health, 'green', () => { clearScope(); setRailTab('focus'); setFocusGrade('all'); }),
-          metricCell('本周传图与企微健康', uploadDone, '位已传', '建议补充 ' + (uploadSug ?? '—') + ' 位 · 风险号 ' + (risk ?? '—') + ' 个'),
+            health, 'green', () => selectAttention('focus')),
+          metricCell('本周传图与企微健康', uploadDone, '位已传', '建议补充 ' + (uploadSug ?? '—') + ' 位 · 风险号 ' + (risk ?? '—') + ' 个',
+            null, risk > 0 ? 'orange' : 'teal'),
           metricCell('待决雷达', teamAlerts.length, '条', '客户 ' + teamAlerts.filter(a => a.category === 'customer').length + ' 条 · 仅统计待处理提醒',
-            null, teamAlerts.length ? 'red' : '', () => { clearScope(); setRailTab('radar'); setAlertFilter('all'); })),
+            null, teamAlerts.length ? 'red' : 'green', () => selectAttention('radar'))),
 
-        !dept.boardSummaryOnly && cohortCard(dept.cohort, range, asOf),
-        h('div', { className: 'bb-grid-row bb-row-analytics' },
+        showOverview && !dept.boardSummaryOnly && cohortCard(dept.cohort, range, asOf),
+        showOverview && h('div', { className: 'bb-grid-row bb-row-analytics' },
           h('section', { className: 'bb-pane', 'aria-label': '本期业务量' },
             h('div', { className: 'bb-pane-head' }, h('div', { className: 'bb-pane-title' }, h('h2', null, '本期业务量')),
               h('span', { className: 'bb-meta-line' }, '各项独立统计，含老客户')),
@@ -629,7 +650,7 @@
               h('span', null, '休眠 ' + (closedCounts.sleeping ?? 0) + ' 位 · 流失 ' + (closedCounts.lost ?? 0) + ' 位')))),
 
         // ROW 3: 62% Team Execution Matrix + Diverging Chart | 38% Tabbed Attention Rail
-        h('div', { className: 'bb-grid-row bb-row-exec' },
+        showTeam && h('div', { className: 'bb-grid-row bb-row-exec', 'data-section':section },
           h('section', { className: 'bb-pane', 'aria-label': '团队执行矩阵' },
             h('div', { className: 'bb-pane-head' },
               h('div', { className: 'bb-pane-title' },
@@ -753,7 +774,7 @@
                         return h('tr', {
                           key: row.personId,
                           className: 'bb-row-clickable' + (isPicked ? ' is-selected' : ''),
-                          title: '点击联动筛选右侧该成员的预警与 S/A 重点客户',
+                          title: '点击筛选该成员的预警与 S/A 重点客户',
                           ...rowEvents(row.personId, setSelectedPersonId),
                         },
                           h('td', null,
@@ -797,10 +818,32 @@
                         h('td', null, h('span', { className: 'bb-pill', 'data-tone': dailyTone(row.daily) }, row.daily || '—')))))))
                   : h('div', { className: 'bb-empty-muted' }, '暂无销售团队数据'))),
 
-          // Right 38% Rail: Balanced Tab Switcher [待决雷达 | S/A 重点]
-          h('section', { className: 'bb-pane', 'aria-label': '需要你关注' },
+          section === 'all' && attentionPane(selectedRail)),
+        section === 'focus' && h('div', { className:'bb-grid-row bb-row-focus' },
+          attentionPane('focus'), attentionPane('radar')),
+
+        pendingMark && h(BoardConfirm, {
+          text: '确认将当前筛选的 ' + pendingMark.length + ' 条提醒标记为已处理？',
+          onCancel: () => setPendingMark(null), onConfirm: confirmMark,
+        }),
+        drawerCustomer && h(ReadOnlyCustomerDrawer, {
+          key: drawerCustomer.id, target: drawerCustomer,
+          onClose: () => setDrawerCustomer(null),
+          onNavigate,
+        }));
+
+      function attentionPane(railTab) {
+        const radar = railTab === 'radar';
+        const title = radar ? '待决雷达' : 'S/A 重点客户';
+        const unknownAccount = account && (radar ? rawAlerts : dept.focus || [])
+          .some(row => !accountKey(row) && !row.wecomAccount);
+        return h('section', { className: 'bb-pane', 'aria-label': section === 'focus' ? title : '需要你关注' },
             h('div', { className: 'bb-pane-head' },
-              h('div', { className: 'bb-rail-tabs', role: 'tablist', 'aria-label': '切换雷达或重点客户' },
+              section === 'focus' ? h('div', { className:'bb-pane-title' },
+                h('h2', null, title),
+                h('span', { className:'bb-pill bb-num', 'data-tone':radar ? 'orange' : 'blue' },
+                  radar ? alerts.length : focusRows.length))
+              : h('div', { className: 'bb-rail-tabs', role: 'tablist', 'aria-label': '切换雷达或重点客户' },
                 h('button', {
                   type: 'button',
                   role: 'tab',
@@ -913,15 +956,6 @@
                           h('span', { className: 'bb-pill bb-num', 'data-tone': plan.tone }, plan.text),
                           h(Icon, { name: 'chevronRight', size: 13 })));
                     }))
-                  : h('div', { className: 'bb-empty-muted' }, '当前暂无 ' + (focusGrade === 'all' ? 'S/A' : focusGrade + ' 级') + ' 重点客户')))),
-
-        pendingMark && h(BoardConfirm, {
-          text: '确认将当前筛选的 ' + pendingMark.length + ' 条提醒标记为已处理？',
-          onCancel: () => setPendingMark(null), onConfirm: confirmMark,
-        }),
-        drawerCustomer && h(ReadOnlyCustomerDrawer, {
-          key: drawerCustomer.id, target: drawerCustomer,
-          onClose: () => setDrawerCustomer(null),
-          onNavigate,
-        }));
+                  : h('div', { className: 'bb-empty-muted' }, '当前暂无 ' + (focusGrade === 'all' ? 'S/A' : focusGrade + ' 级') + ' 重点客户')));
+      }
     }

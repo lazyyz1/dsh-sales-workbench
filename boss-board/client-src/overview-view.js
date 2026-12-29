@@ -40,10 +40,10 @@
           ...activeDepts.map(dept => {
             const st = statusMeta[dept.status] || statusMeta.delayed;
             const topMetrics = (dept.metrics || []).filter(m => !m.metricId.includes('.funnel.') || m.metricId.endsWith('.sales')).slice(0, 4);
-            return h('section', { key: dept.department, className: 'bb-card' },
+            return h('section', { key: dept.department, className: 'bb-card bb-overview-dept' },
               h('div', { className: 'bb-card-head' },
                 h('div', { className: 'bb-card-title' },
-                  h('span', { className: 'bb-dot', 'data-tone': st.tone }),
+                  h(Icon, { name:dept.department, size:18 }),
                   h('h2', null, dept.label),
                   h('span', { className: 'bb-pill', 'data-tone': st.tone }, st.label)),
                 h('button', {
@@ -56,7 +56,7 @@
                   h('span', null, m.label),
                   h('strong', { className: 'bb-num' }, m.value === null ? '—' : m.value + (m.unit ? ' ' + m.unit : '')),
                   m.note && h('small', null, m.note)))),
-              h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11.5px', color: 'var(--bb-subtle)' } },
+              h('div', { className:'bb-overview-foot' },
                 h('span', { className: 'bb-num' }, (dept.members?.length || 0) + ' 位成员 · ' + (dept.alerts || []).filter(a => !a.handled).length + ' 项提醒'),
                 dept.watermark && h('span', { className: 'bb-num' }, '截至 ' + formatClock(dept.watermark, timezone))));
           }),

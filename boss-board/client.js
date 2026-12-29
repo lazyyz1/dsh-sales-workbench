@@ -7,20 +7,27 @@ const bundle = {
     const panelId = 'boss-board';
 
     const boardStyles = `
-      /* Keep changes to the shared navigation gated by brain metadata. */
-      .bb-brain-tab svg,.bb-dept-tab.bb-brain-tab[aria-selected="true"] { color:var(--bb-blue); }
-      .bb-shell[data-brain="open"] { height:100%; min-height:420px; }
-      .bb-shell[data-brain="open"] > .bb-body { min-height:0; }
-      .bb-brain { flex:1; min-height:0; display:grid; grid-template-columns:232px minmax(0,1fr);
+      .bb-shell[data-brain="open"] .bb-body { min-height:0; }
+      .bb-brain { flex:1; min-height:0; display:grid; grid-template-columns:208px minmax(0,1fr);
         grid-template-rows:minmax(0,1fr); font-size:14px; line-height:1.6; overflow-wrap:anywhere; }
       .bb-brain-mobile { display:none; }
-      .bb-with-directives { grid-template-columns:200px minmax(0,1fr) clamp(330px,29vw,430px); }
+      @media (min-width:1101px) {
+        .bb-brain.bb-with-directives[data-directives-open="false"] { grid-template-columns:208px minmax(0, 1fr); }
+        .bb-brain.bb-with-directives[data-directives-open="true"] {
+          grid-template-columns:clamp(156px,17%,208px) minmax(0,1fr) clamp(318px,32%,420px); }
+        .bb-directives[data-expanded="false"] { display:none; }
+      }
+      .bb-directive-head { display:flex; justify-content:space-between; align-items:center; }
+      .bb-brain .bb-directives-btn { margin-left:auto; color:var(--bb-blue); border-color:var(--bb-blue-stroke); flex-wrap:wrap; }
+      .bb-brain .bb-directives-btn[aria-expanded="true"] { background:var(--bb-blue-fill); }
       .bb-directives { min-height:0; display:flex; flex-direction:column; border-left:1px solid var(--bb-line); }
       .bb-directive-list { display:grid; align-content:start; grid-template-columns:minmax(0,1fr); gap:14px;
         overflow:auto; overscroll-behavior:contain; padding:16px; }
       .bb-directive-toggle { display:none; }
       .bb-directive { display:grid; grid-template-columns:minmax(0,1fr); gap:10px; padding:14px;
         background:var(--bb-bg); border:1px solid var(--bb-line); border-radius:12px; font-size:13px; }
+      .bb-directive[data-status] { border-left:3px solid var(--bb-accent,var(--bb-line-strong)); }
+      .bb-directive[data-overdue="true"] { border-left-color:var(--bb-red); }
       .bb-directive label { display:grid; gap:4px; }
       .bb-directive label.bb-directive-ack { display:flex; align-items:center; color:var(--bb-red); }
       .bb-directive input:not([type="checkbox"]),.bb-directive textarea,.bb-brain select {
@@ -35,9 +42,10 @@ const bundle = {
         .bb-brain.bb-with-directives { position:relative; grid-template-columns:190px minmax(0,1fr);
           grid-template-rows:minmax(0,1fr) auto; }
         .bb-directives { grid-column:1/-1; border-left:0; background:var(--bb-bg); }
-        .bb-directive-heading,.bb-directives[data-expanded="false"] .bb-directive-list { display:none; }
-        .bb-directive-toggle { display:flex; justify-content:space-between; padding:12px 16px; color:var(--bb-blue);
+        .bb-directive-head,.bb-directives[data-expanded="false"] .bb-directive-list { display:none; }
+        .bb-directive-toggle { display:flex; align-items:center; flex-wrap:wrap; gap:6px; padding:12px 16px; color:var(--bb-blue);
           font:inherit; cursor:pointer; border:0; border-top:1px solid var(--bb-line); background:var(--bb-surface); }
+        .bb-directive-toggle > span:last-child { margin-left:auto; }
         .bb-directives[data-expanded="true"] { position:absolute; inset:0; z-index:3; }
         .bb-directive-list { padding-bottom:max(16px,env(safe-area-inset-bottom)); }
       }
@@ -70,38 +78,50 @@ const bundle = {
         display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
       .bb-brain-sockets div { margin-top:6px; justify-content:space-between; color:var(--bb-muted); }
       .bb-brain-sockets span,.bb-brain-sockets svg,.bb-brain-links .bb-btn { color:var(--bb-blue); }
-      .bb-brain-main { --gutter:clamp(18px,4vw,56px); }
+      .bb-brain-main { --gutter:clamp(14px,3cqi,44px); }
       .bb-brain-main header { padding:16px var(--gutter) 10px; gap:12px; font-size:16px; }
       .bb-brain-prompts { padding:0 var(--gutter) 14px; border-bottom:1px solid var(--bb-line); }
       .bb-brain-prompts .bb-btn { border-radius:24px; color:var(--bb-blue); border-color:var(--bb-blue-stroke); }
-      .bb-brain-log { position:relative; flex:1; min-height:0; overflow:auto; padding:18px var(--gutter);
+      .bb-brain-log { position:relative; flex:1; min-height:0; overflow:auto; padding:18px var(--gutter); background:var(--bb-surface);
         overscroll-behavior:contain; }
       .bb-brain-empty { text-align:center; color:var(--bb-muted); padding:clamp(24px,12vh,140px) 0 12px; font-size:13px; }
       .bb-brain-empty svg { color:var(--bb-blue); }
       .bb-brain-empty h2 { font-size:20px; color:var(--bb-heading); margin:10px 0 4px; }
       .bb-brain-user { margin:0 0 14px auto; padding:10px 15px; width:fit-content; max-width:85%;
         white-space:pre-wrap; background:var(--bb-blue-fill); border-radius:14px 14px 3px 14px; }
-      .bb-brain-answer { border:1px solid var(--bb-line-strong); border-radius:12px; padding:16px 18px; margin-bottom:22px; }
+      .bb-brain-answer { border:1px solid var(--bb-line); border-radius:14px; padding:clamp(14px,2cqi,26px);
+        background:var(--bb-card); box-shadow:var(--bb-card-shadow); margin-bottom:22px; }
       .bb-brain-answer h3,.bb-brain-answer h4,.bb-brain-answer p { margin:6px 0; }
       .bb-brain-answer h3 { font-size:16px; }
       .bb-brain-answer ul,.bb-brain-answer ol { margin:6px 0; padding-left:21px; }
       .bb-brain-trace { color:var(--bb-muted); padding-bottom:12px; margin-bottom:12px;
         border-bottom:1px solid var(--bb-line); font-size:12px; }
       .bb-brain-trace time { margin-left:auto; font-variant-numeric:tabular-nums; }
-      .bb-brain-row > span,.bb-brain-row > strong { font-size:12px; padding:2px 7px; background:var(--bb-well); border-radius:5px; }
+      .bb-brain-row > span:not(.bb-pill),.bb-brain-row > strong { font-size:12px; padding:2px 7px; background:var(--bb-well); border-radius:5px; }
+      .bb-brain-trace > span[data-dept]:not(.bb-pill) { border-radius:999px; padding:2px 9px;
+        color:var(--bb-accent); background:var(--bb-tint); border:1px solid var(--bb-stroke); }
       .bb-brain-row > strong { background:var(--bb-blue-fill); color:var(--bb-blue); }
       .bb-brain-warning { padding:9px 12px; color:var(--bb-heading); background:var(--bb-blue-fill);
         border-left:3px solid var(--bb-blue); font-size:13px; font-weight:600; }
-      .bb-brain-card { margin:16px 0 10px; font-size:13px; }
-      .bb-brain-card dl { display:grid; grid-template-columns:repeat(auto-fit,minmax(108px,1fr)); gap:6px; margin:8px 0; }
-      .bb-brain-card dl div { background:var(--bb-surface); border-radius:8px; padding:10px 12px; }
-      .bb-brain-card dt { color:var(--bb-muted); font-size:12px; }
-      .bb-brain-card dd { margin:0; font-size:21px; font-weight:600; }
-      .bb-brain-table { width:100%; border-collapse:collapse; text-align:left; table-layout:fixed; }
-      .bb-brain-table :is(th,td) { padding:9px 6px; border-bottom:1px solid var(--bb-line); }
-      .bb-brain-table th { font-size:12px; font-weight:500; color:var(--bb-muted); background:var(--bb-surface); }
-      .bb-brain-table th:nth-child(2) { width:12%; }
-      .bb-brain-table th:last-child { width:40%; }
+      .bb-brain-card { margin:16px 0 10px; padding:14px; font-size:13px; border:1px solid var(--bb-line);
+        border-radius:var(--bb-radius); overflow-x:auto; }
+      .bb-brain-card h4 { display:flex; align-items:center; gap:8px; margin:0 0 12px; font-size:14px; color:var(--bb-heading); }
+      .bb-brain-card dl { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(106px,100%),1fr)); gap:8px; margin:0; }
+      .bb-brain-card dl + .bb-pill { margin-top:10px; }
+      .bb-brain-card dl div,.bb-cohort dl div { background:var(--bb-tint); border-radius:8px; padding:10px 12px;
+        border-top:3px solid var(--bb-accent); }
+      .bb-brain-card dt,.bb-cohort dt { color:var(--bb-muted); font-size:12px; font-weight:500; }
+      .bb-brain-card dd { margin:2px 0 0; font-size:24px; line-height:1.3; font-weight:650; color:var(--bb-accent); }
+      .bb-brain-table { width:100%; min-width:410px; border-collapse:separate; border-spacing:0 6px; text-align:left; table-layout:fixed; }
+      .bb-brain-table :is(th,td) { padding:10px 7px; }
+      .bb-brain-table th { font-size:12px; font-weight:500; color:var(--bb-muted); padding-block:4px; }
+      .bb-brain-table th:nth-child(2) { width:15%; }
+      .bb-brain-table th:last-child { width:36%; }
+      .bb-brain-table td { background:var(--bb-surface); border-block:1px solid var(--bb-line); }
+      .bb-brain-table td:first-child { border-left:1px solid var(--bb-line); border-radius:8px 0 0 8px; padding-left:12px; }
+      .bb-brain-table td:last-child { border-right:1px solid var(--bb-line); border-radius:0 8px 8px 0; }
+      .bb-brain-table tr:hover td { background:var(--bb-surface-hover); }
+      .bb-brain-table .bb-pill[data-status] { white-space:normal; height:auto; padding-block:2px; }
       .bb-brain-links { border-top:1px solid var(--bb-line); margin-top:12px; padding-top:12px; }
       .bb-brain-links .bb-btn { white-space:normal; overflow-wrap:anywhere; max-width:100%; }
       .bb-brain-compose { display:flex; align-items:flex-end; gap:10px; border:1px solid var(--bb-line-strong);
@@ -118,15 +138,6 @@ const bundle = {
       .bb-brain-compose .bb-brain-mic[data-recording="true"] { color:var(--bb-red);
         background:var(--bb-red-fill); border-color:var(--bb-red-stroke); }
       @media (max-width:760px) {
-        .bb-shell[data-brain] .bb-top-left { width:100%; gap:4px; }
-        .bb-shell[data-brain] .bb-dept-nav { flex-wrap:nowrap; overflow-x:auto; width:100%; }
-        .bb-shell[data-brain] .bb-vdiv { display:none; }
-        .bb-shell[data-brain] .bb-brain-tab { order:-1; }
-        .bb-shell[data-brain="open"] .bb-topbar { display:grid; grid-template-columns:max-content minmax(0,1fr);
-          gap:4px; padding:8px 10px 0; }
-        .bb-shell[data-brain="open"] .bb-top-left { display:contents; }
-        .bb-shell[data-brain="open"] .bb-controls { grid-area:1/2; justify-content:flex-end; }
-        .bb-shell[data-brain="open"] .bb-dept-nav { grid-area:2/1/3/-1; }
         .bb-brain { position:relative; grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr); }
         .bb-brain-mobile { display:flex; justify-content:space-between; padding:8px 12px; }
         .bb-brain-side { display:none; position:absolute; inset:52px 0 0; z-index:2; border-top:1px solid var(--bb-line); }
@@ -136,6 +147,7 @@ const bundle = {
         .bb-brain-main { --gutter:12px; }
         .bb-brain-prompts { flex-wrap:nowrap; overflow:auto; padding-bottom:8px; }
         .bb-brain-answer { padding:12px; }
+        .bb-brain-card { padding:10px; }
         .bb-brain-trace time { margin:0; width:100%; }
         .bb-brain-table th:nth-child(2) { width:16%; }
         .bb-brain-table th:last-child { width:34%; }
@@ -149,12 +161,12 @@ const bundle = {
       .bb-cohort-head,.bb-cohort-notes { display:flex; align-items:center; flex-wrap:wrap; gap:4px 16px; }
       .bb-cohort h2 { margin:0; font-size:15px; color:var(--bb-heading); font-weight:600; }
       .bb-cohort dl { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:10px; margin:12px 0; }
-      .bb-cohort dd { color:var(--bb-heading); font-size:20px; margin:0; font-weight:600; }
-      .bb-cohort dl div:last-child { padding-left:16px; border-left:1px solid var(--bb-line); }
-      .bb-cohort dl div:last-child dd { color:var(--bb-blue); }
-      @media(max-width:660px) {
+      .bb-cohort dd { color:var(--bb-accent); font-size:20px; margin:0; font-weight:600; }
+      .bb-cohort-stack { display:flex; height:8px; border-radius:999px; background:var(--bb-track); overflow:hidden; margin:14px 0; }
+      .bb-cohort-stack span { background:var(--bb-accent); }
+      @container (max-width:660px) {
         .bb-cohort dl { grid-template-columns:repeat(2,minmax(0,1fr)); }
-        .bb-cohort dl div:last-child { grid-column:1/-1; padding:0; border:0; }
+        .bb-cohort dl div:last-child { grid-column:1/-1; }
       }
       .bb-acq { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); margin:12px 0; padding:16px 0 0;
         background:var(--bb-surface); border:1px solid var(--bb-line); border-radius:13px; }
@@ -165,9 +177,20 @@ const bundle = {
       .bb-acq small:first-child { display:block; margin-bottom:5px; }
       .bb-acq small,.bb-acq p { color:var(--bb-muted); font-size:12px; }
       .bb-acq p { grid-column:1/-1; margin:14px 18px 0; padding-block:10px; border-top:1px solid var(--bb-line); line-height:1.6; }
-      @media(max-width:620px){.bb-acq{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:10px}}
+      @container (max-width:620px){.bb-acq{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:10px}}
       /* Attio / Linear Modern Light Precision CRM — Full-Bleed Architectural Hairline Grid */
       .bb-root {
+        color-scheme: light;
+        --bb-scroll-track: #ffffff;
+        --bb-scroll-thumb: #e2e8f0;
+        --bb-scroll-thumb-hover: #cbd5e1;
+        --bb-card-shadow: 0 3px 14px rgba(26, 43, 73, 0.05), 0 1px 2px rgba(26, 43, 73, 0.03);
+        --bb-teal: #0d9488;
+        --bb-teal-fill: rgba(13, 148, 136, 0.08);
+        --bb-teal-stroke: rgba(13, 148, 136, 0.24);
+        --bb-indigo: #4f46e5;
+        --bb-indigo-fill: rgba(79, 70, 229, 0.08);
+        --bb-indigo-stroke: rgba(79, 70, 229, 0.24);
         --bb-bg: #ffffff;
         --bb-surface: #f8f9fb;
         --bb-surface-hover: #f3f5f8;
@@ -212,7 +235,7 @@ const bundle = {
         color: var(--bb-text);
         background: var(--bb-bg);
         height: 100%;
-        min-height: 100dvh;
+        min-height: 420px;
         overflow-y: auto;
         box-sizing: border-box;
         -webkit-font-smoothing: antialiased;
@@ -221,6 +244,17 @@ const bundle = {
 
       /* Optional Clean Neutral Charcoal Dark Mode (Zero Neon Glow, Zero Muddy Blue-Purple) */
       .bb-root[data-theme="dark"] {
+        color-scheme: dark;
+        --bb-scroll-track: #111317;
+        --bb-scroll-thumb: #394150;
+        --bb-scroll-thumb-hover: #536074;
+        --bb-card-shadow: 0 3px 12px rgba(0, 0, 0, 0.22);
+        --bb-teal: #5eead4;
+        --bb-teal-fill: rgba(94, 234, 212, 0.12);
+        --bb-teal-stroke: rgba(94, 234, 212, 0.28);
+        --bb-indigo: #a5b4fc;
+        --bb-indigo-fill: rgba(165, 180, 252, 0.12);
+        --bb-indigo-stroke: rgba(165, 180, 252, 0.28);
         --bb-bg: #0b0c0e;
         --bb-surface: #111317;
         --bb-surface-hover: #17191f;
@@ -262,98 +296,90 @@ const bundle = {
       }
 
       .bb-root *, .bb-root *::before, .bb-root *::after { box-sizing: border-box; }
+      .bb-root, .bb-root * { scrollbar-color:var(--bb-scroll-thumb) var(--bb-scroll-track); scrollbar-width:thin; }
+      @supports selector(::-webkit-scrollbar) {
+        .bb-root, .bb-root * { scrollbar-width:auto; scrollbar-color:auto; }
+      }
+      .bb-root::-webkit-scrollbar, .bb-root *::-webkit-scrollbar { width: 8px; height: 8px; }
+      .bb-root::-webkit-scrollbar-track, .bb-root *::-webkit-scrollbar-track,
+      .bb-root::-webkit-scrollbar-corner, .bb-root *::-webkit-scrollbar-corner { background:var(--bb-scroll-track); }
+      .bb-root::-webkit-scrollbar-thumb, .bb-root *::-webkit-scrollbar-thumb {
+        background:var(--bb-scroll-thumb); border: 2px solid var(--bb-scroll-track); border-radius: 999px;
+      }
+      .bb-root::-webkit-scrollbar-thumb:hover, .bb-root *::-webkit-scrollbar-thumb:hover { background:var(--bb-scroll-thumb-hover); }
+
+      .bb-root :is([data-tone="blue"],[data-dept="sales"],[data-status="dispatched"],[data-status="accepted"]) {
+        --bb-accent:var(--bb-blue); --bb-tint:var(--bb-blue-fill); --bb-stroke:var(--bb-blue-stroke); }
+      .bb-root :is([data-tone="indigo"],[data-dept="directives"],[data-status="draft"]) {
+        --bb-accent:var(--bb-indigo); --bb-tint:var(--bb-indigo-fill); --bb-stroke:var(--bb-indigo-stroke); }
+      .bb-root :is([data-tone="green"],[data-status="completed"]) {
+        --bb-accent:var(--bb-green); --bb-tint:var(--bb-green-fill); --bb-stroke:var(--bb-green-stroke); }
+      .bb-root [data-tone="teal"] { --bb-accent:var(--bb-teal); --bb-tint:var(--bb-teal-fill); --bb-stroke:var(--bb-teal-stroke); }
+      .bb-root [data-tone="orange"] { --bb-accent:var(--bb-orange); --bb-tint:var(--bb-orange-fill); --bb-stroke:var(--bb-orange-stroke); }
+      .bb-root [data-tone="red"] { --bb-accent:var(--bb-red); --bb-tint:var(--bb-red-fill); --bb-stroke:var(--bb-red-stroke); }
       .bb-num { font-variant-numeric: tabular-nums; }
 
-      /* Full-bleed architectural canvas — blends seamlessly next to Harness left sidebar */
-      .bb-shell {
-        width: 100%;
-        min-height: 100%;
-        display: flex;
-        flex-direction: column;
-        background: var(--bb-bg);
-      }
-
-      /* Single-Row 48px Attio Sticky Command Topbar */
+      .bb-shell { display:flex; width:100%; height:100%; background:var(--bb-bg); }
+      .bb-main-col { flex:1; min-width:0; min-height:0; display:flex; flex-direction:column; overflow:auto; container-type:inline-size; }
       .bb-topbar {
-        position: sticky;
-        top: 0;
-        z-index: 25;
-        min-height: 48px;
-        padding: 0 20px;
-        background: var(--bb-bg);
-        border-bottom: 1px solid var(--bb-line);
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 12px;
-        flex-wrap: wrap;
+        position:sticky; top:0; z-index:25; flex:none; min-height:56px; padding:10px 20px;
+        background:var(--bb-bg); border-bottom:1px solid var(--bb-line); display:flex;
+        align-items:center; justify-content:space-between; gap:8px 14px; flex-wrap:wrap;
       }
-      .bb-top-left {
-        display: flex;
-        align-items: center;
-        gap: 14px;
-        min-width: 0;
-        flex-wrap: wrap;
+      .bb-top-left { display:flex; align-items:center; gap:8px; min-width:0; color:var(--bb-muted); font-size:13px; }
+      .bb-top-left strong { color:var(--bb-heading); font-size:15px; }
+      .bb-nav-rail {
+        width:224px; flex:none; border-right:1px solid var(--bb-line); background:var(--bb-card);
+        display:flex; flex-direction:column; min-height:0;
       }
-      .bb-brand-bars { display: inline-flex; align-items: flex-end; justify-content: center; gap: 2px; width: 24px; height: 24px; padding-bottom: 6px; margin-right: 8px; vertical-align: middle; border-radius: 6px; background: var(--bb-text); }
-      .bb-brand-bars i { width: 2px; height: 10px; background: var(--bb-bg); border-radius: 2px; }
-      .bb-brand-bars i:nth-child(2) { height: 14px; }
-      .bb-brand-bars i:nth-child(3) { height: 7px; }
-      .bb-brand-title {
-        display: inline-flex;
-        align-items: center;
-        gap: 7px;
-        font-size: 13.5px;
-        font-weight: 600;
-        color: var(--bb-text);
-        letter-spacing: -0.015em;
-        white-space: nowrap;
+      .bb-nav-head { display:flex; flex:none; height:56px; padding:0 12px 0 18px;
+        align-items:center; justify-content:space-between; border-bottom:1px solid var(--bb-line); }
+      .bb-brand-bars { display:inline-flex; align-items:flex-end; justify-content:center; gap:3px;
+        width:26px; height:26px; padding-bottom:6px; border-radius:7px; background:var(--bb-blue); }
+      .bb-brand-bars i { width:2px; height:10px; background:var(--bb-bg); border-radius:2px; }
+      .bb-brand-bars i:nth-child(2) { height:14px; }
+      .bb-brand-bars i:nth-child(3) { height:7px; }
+      .bb-brand-title { display:inline-flex; align-items:center; gap:9px; font-size:15px; font-weight:650; white-space:nowrap; }
+      .bb-dept-nav { display:flex; flex-direction:column; gap:4px; padding:14px 10px; overflow:auto; }
+      .bb-nav-label { margin:6px 10px 4px; color:var(--bb-muted); font-size:11.5px; font-weight:500; }
+      .bb-nav-label:not(:first-child) { padding-top:18px; margin-top:12px; border-top:1px solid var(--bb-line); }
+      .bb-nav-rail button {
+        flex:none; font:inherit; font-size:13px; border:0; display:flex; align-items:center; gap:10px;
+        background:transparent; color:var(--bb-muted); cursor:pointer; border-radius:var(--bb-radius-sm);
       }
-      .bb-vdiv {
-        width: 1px;
-        height: 16px;
-        background: var(--bb-line);
-        flex: none;
+      .bb-nav-rail button:hover { color:var(--bb-heading); background:var(--bb-surface-hover); }
+      .bb-nav-rail button:focus-visible { outline:2px solid var(--bb-blue); outline-offset:-2px; }
+      .bb-nav-toggle,.bb-dept-chev { width:30px; height:30px; justify-content:center; padding:0; }
+      .bb-dept-parent { display:flex; align-items:center; gap:2px; }
+      .bb-dept-parent .bb-dept-tab { flex:1; min-width:0; }
+      .bb-nav-rail .bb-dept-tab { height:38px; padding:0 10px; font-weight:500; color:var(--bb-heading); }
+      .bb-dept-tab span:first-of-type { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
+      .bb-dept-tab svg { flex:none; }
+      .bb-dept-tab .bb-dot { margin-left:auto; }
+      .bb-nav-rail .bb-dept-tab[data-unconfigured="true"],.bb-nav-rail .bb-dept-sub[data-preview] { color:var(--bb-muted); }
+      .bb-nav-rail .bb-dept-tab[aria-selected="true"],.bb-nav-rail .bb-dept-sub[aria-current] {
+        color:var(--bb-blue); background:var(--bb-blue-fill); font-weight:600;
       }
-      .bb-dept-nav {
-        display: flex;
-        align-items: center;
-        gap: 2px;
-        flex-wrap: wrap;
+      .bb-dept-group[data-open="true"] .bb-dept-chev svg { transform:rotate(90deg); }
+      .bb-dept-children { margin:4px 0 6px 18px; padding-left:9px; border-left:1px solid var(--bb-line); display:grid; gap:3px; }
+      .bb-nav-rail .bb-dept-sub { font-size:12.5px; min-height:34px; padding:6px 8px; text-align:left; }
+      .bb-nav-rail[data-collapsed="true"] { width:56px; }
+      .bb-nav-rail[data-collapsed="true"] .bb-nav-head { justify-content:center; padding:0; }
+      .bb-nav-rail[data-collapsed="true"] .bb-dept-nav { padding-inline:8px; }
+      .bb-nav-rail[data-collapsed="true"] :is(.bb-brand-title,.bb-nav-label,.bb-dept-children,.bb-dept-chev,.bb-dept-tab span) { display:none; }
+      .bb-nav-rail[data-collapsed="true"] .bb-dept-tab { justify-content:center; padding:0; width:38px; }
+      @media (max-width:760px) {
+        .bb-shell { flex-direction:column; position:relative; }
+        .bb-shell .bb-nav-rail { width:100%; height:48px; flex-direction:row; border-right:0; border-bottom:1px solid var(--bb-line); }
+        .bb-nav-head { height:100%; border:0; width:100%; }
+        .bb-nav-rail[data-collapsed="true"] .bb-nav-head { width:48px; }
+        .bb-nav-rail[data-collapsed="true"] .bb-dept-nav { flex-direction:row; padding:4px 6px; gap:6px; }
+        .bb-nav-rail[data-collapsed="false"] .bb-dept-nav { position:absolute; inset:48px 0 auto; z-index:30; max-height:calc(100% - 48px);
+          box-shadow:var(--bb-card-shadow); border-bottom:1px solid var(--bb-line); background:var(--bb-card); }
+        .bb-shell .bb-topbar { padding:8px 12px; min-height:44px; }
+        .bb-controls { gap:5px; }
+        .bb-controls .bb-meta-line { order:1; }
       }
-      .bb-dept-tab {
-        position: relative;
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        height: 48px;
-        padding: 0 10px;
-        border: 0;
-        background: transparent;
-        color: var(--bb-muted);
-        font: inherit;
-        font-size: 12.5px;
-        font-weight: 500;
-        cursor: pointer;
-        transition: color 120ms ease;
-        white-space: nowrap;
-      }
-      .bb-dept-tab:hover { color: var(--bb-text); }
-      .bb-dept-tab[aria-selected="true"] {
-        color: var(--bb-text);
-        font-weight: 600;
-      }
-      .bb-dept-tab[aria-selected="true"]::after {
-        content: "";
-        position: absolute;
-        left: 10px;
-        right: 10px;
-        bottom: 0;
-        height: 2px;
-        border-radius: 2px 2px 0 0;
-        background: var(--bb-text);
-      }
-      .bb-dept-tab[data-unconfigured="true"] { opacity: 0.45; }
 
       .bb-controls {
         display: flex;
@@ -457,7 +483,7 @@ const bundle = {
       .bb-spin { animation: bb-spin 0.9s linear infinite; }
       @keyframes bb-spin { to { transform: rotate(360deg); } }
 
-      .bb-progress { height: 2px; background: transparent; overflow: hidden; }
+      .bb-progress { flex:none; height: 2px; background: transparent; overflow: hidden; }
       .bb-progress[data-loading="true"] {
         background: linear-gradient(90deg, transparent, var(--bb-blue), transparent);
         background-size: 36% 100%;
@@ -486,6 +512,7 @@ const bundle = {
       .bb-dot[data-tone="orange"] { background: var(--bb-orange); }
       .bb-dot[data-tone="red"] { background: var(--bb-red); }
       .bb-dot[data-tone="blue"] { background: var(--bb-blue); }
+      .bb-dot[data-tone="indigo"] { background:var(--bb-indigo); }
       .bb-dot[data-tone="purple"] { background: var(--bb-purple); }
       .bb-dot[data-tone="cyan"] { background: var(--bb-cyan); }
 
@@ -503,13 +530,14 @@ const bundle = {
         border: 1px solid var(--bb-line);
         white-space: nowrap;
       }
-      .bb-pill[data-tone="green"] { background: var(--bb-green-fill); color: var(--bb-green); border-color: var(--bb-green-stroke); }
-      .bb-pill[data-tone="orange"] { background: var(--bb-orange-fill); color: var(--bb-orange); border-color: var(--bb-orange-stroke); }
-      .bb-pill[data-tone="red"] { background: var(--bb-red-fill); color: var(--bb-red); border-color: var(--bb-red-stroke); }
-      .bb-pill[data-tone="blue"] { background: var(--bb-blue-fill); color: var(--bb-blue); border-color: var(--bb-blue-stroke); }
+      .bb-pill:is([data-tone],[data-status]) { background:var(--bb-tint,var(--bb-surface));
+        color:var(--bb-accent,var(--bb-muted)); border-color:var(--bb-stroke,var(--bb-line)); }
       .bb-pill[data-tone="purple"] { background: var(--bb-purple-fill); color: var(--bb-purple); border-color: var(--bb-purple-stroke); }
       .bb-pill[data-grade="S"] { background: var(--bb-gold-fill); color: var(--bb-gold); border-color: var(--bb-gold-stroke); font-weight: 600; }
       .bb-pill[data-grade="A"] { background: var(--bb-red-fill); color: var(--bb-coral); border-color: var(--bb-red-stroke); font-weight: 600; }
+      .bb-brain-table .bb-pill[data-grade="A"] { background:var(--bb-indigo-fill); color:var(--bb-indigo); border-color:var(--bb-indigo-stroke); }
+      .bb-pill[data-grade="B"] { background:var(--bb-blue-fill); color:var(--bb-blue); border-color:var(--bb-blue-stroke); }
+      .bb-pill[data-grade="C"] { background:var(--bb-teal-fill); color:var(--bb-teal); border-color:var(--bb-teal-stroke); }
 
       /* ======================================================================
          ROW 1: Full-Bleed 4-Col Hairline KPI Strip with Embedded Micro-Visuals
@@ -521,6 +549,7 @@ const bundle = {
         background: var(--bb-bg);
       }
       .bb-kpi-cell {
+        box-shadow:inset 0 3px var(--bb-accent);
         padding: 15px 20px;
         border-left: 1px solid var(--bb-line);
         display: flex;
@@ -601,6 +630,8 @@ const bundle = {
       .bb-grid-row:last-child { border-bottom: 0; flex: 1; }
       .bb-row-analytics { grid-template-columns: minmax(0, 1.28fr) minmax(0, 1fr); }
       .bb-row-exec { grid-template-columns: minmax(0, 1.62fr) minmax(0, 1fr); }
+      .bb-row-exec[data-section="team"] { grid-template-columns:minmax(0,1fr); }
+      .bb-row-focus { grid-template-columns:repeat(2,minmax(0,1fr)); }
 
       .bb-pane {
         padding: 16px 20px;
@@ -1030,6 +1061,11 @@ const bundle = {
         min-width: 0;
       }
       .bb-card-dashed { border-style: dashed; border-color: var(--bb-line-strong); }
+      .bb-overview-dept { box-shadow:var(--bb-card-shadow); }
+      .bb-overview-dept .bb-card-title svg { color:var(--bb-blue); }
+      .bb-overview-dept .bb-mini-stat { background:var(--bb-surface); padding:10px 12px; border:0; border-radius:8px; }
+      .bb-overview-foot { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:4px;
+        color:var(--bb-muted); font-size:11.5px; }
       .bb-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
       .bb-card-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
       .bb-card-title h2, .bb-card-title h3 { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--bb-heading); }
@@ -1053,6 +1089,7 @@ const bundle = {
 
       /* Access Gate */
       .bb-access-gate {
+        align-self:flex-start;
         max-width: 440px;
         margin: 72px auto;
         padding: 28px 26px;
@@ -1170,17 +1207,19 @@ const bundle = {
         background: var(--bb-blue-fill); border: 1px solid var(--bb-blue-stroke);
       }
 
-      @media (max-width: 1060px) {
+      @container (max-width: 960px) {
         .bb-kpi-band { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         .bb-kpi-cell:nth-child(3) { border-left: 0; }
         .bb-kpi-cell:nth-child(3), .bb-kpi-cell:nth-child(4) { border-top: 1px solid var(--bb-line); }
-        .bb-row-analytics, .bb-row-exec, .bb-bento-2 { grid-template-columns: 1fr; }
-        .bb-pane + .bb-pane { border-left: 0; border-top: 1px solid var(--bb-line); }
+        .bb-row-analytics, .bb-row-exec, .bb-bento-2 { grid-template-columns:minmax(0,1fr); }
+        .bb-grid-row:not(.bb-row-focus) .bb-pane + .bb-pane { border-left:0; border-top:1px solid var(--bb-line); }
         .bb-stage-legend { grid-template-columns: repeat(3, minmax(0, 1fr)); }
       }
-      @media (max-width: 640px) {
-        .bb-topbar { padding: 8px 14px; }
-        .bb-dept-tab { height: 34px; }
+      @container (max-width: 700px) {
+        .bb-row-focus { grid-template-columns:minmax(0,1fr); }
+        .bb-row-focus .bb-pane + .bb-pane { border-left:0; border-top:1px solid var(--bb-line); }
+      }
+      @container (max-width: 540px) {
         .bb-kpi-band { grid-template-columns: 1fr; }
         .bb-kpi-cell { border-left: 0; border-top: 1px solid var(--bb-line); }
         .bb-kpi-cell:first-child { border-top: 0; }
@@ -1208,6 +1247,9 @@ const bundle = {
       arrowUpRight: 'M7 17 17 7M9 7h8v8',
       search: 'M17 11a6 6 0 1 1-12 0 6 6 0 0 1 12 0zm3 9-4-4',
       chevronRight: 'M9 6l6 6-6 6',
+      panelLeft: 'M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1ZM9 4v16m7-11-3 3 3 3',
+      panelRight: 'M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1ZM9 4v16m4-11 3 3-3 3',
+      checklist: 'M9 6h12M9 12h12M9 18h12M3 6l1 1 2-2M3 12l1 1 2-2M3 18l1 1 2-2',
       x: 'M18 6 6 18M6 6l12 12',
       shield: 'M12 3.5l7.5 3v5.5c0 4.5-3.2 7.6-7.5 8.5-4.3-.9-7.5-4-7.5-8.5V6.5zM9 12l2 2 4-4',
       lock: 'M6 11h12a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2zm2 0V8a4 4 0 1 1 8 0v3',
@@ -1626,8 +1668,8 @@ const bundle = {
     }
 
     const cohortBuckets = [
-      ['followed', '有跟进依据'], ['timePending', '时间待核'],
-      ['attemptOnly', '仅尝试联系'], ['noEvidence', '暂无跟进依据'],
+      ['followed', '有跟进依据', 'green'], ['timePending', '时间待核', 'blue'],
+      ['attemptOnly', '仅尝试联系', 'orange'], ['noEvidence', '暂无跟进依据', 'red'],
     ];
     const cohortDetails = [
       ['first', '首次新客'], ['unknownFirst', '首获待核'], ['transferred', '已转交'],
@@ -1654,6 +1696,17 @@ const bundle = {
         (version && c.actionableRuleVersion === 'legacy-v1' && count(c.shadowActionable, c.actionable));
     }
 
+    function cohortStack(c) {
+      if (!Number.isFinite(c?.total) || c.total <= 0) return null;
+      return h('div', { className:'bb-cohort-stack', 'aria-hidden':true },
+        ...cohortBuckets.map(([key, label, tone]) => {
+          const value = c[key];
+          const known = Number.isFinite(value) && value >= 0 && value <= c.total;
+          return h('span', { key, 'data-tone':tone, title:known ? label + ' ' + value + ' 位' : undefined,
+            style:{ width:known ? (value / c.total * 100) + '%' : '0%' } });
+        }));
+    }
+
     function cohortCard(c, range, asOf) {
       if (range !== 'today' || c === undefined) return null;
       if (!validCohort(c, asOf)) return h('p', { className: 'bb-cohort', role: 'status' },
@@ -1669,14 +1722,18 @@ const bundle = {
           h('h2', null, '上个业务日进线 · ', c.total, ' 位'),
           c.status === 'partial' && h('span', { className: 'bb-pill', 'data-tone': 'orange' }, '数据不全，仅供参考'),
           h('span', null, time(c.window.start), ' 至 ', time(c.window.end), ' · 跟进截至 ', time(asOf), '（北京时间）')),
-        h('dl', null, ...[...cohortBuckets, ['actionable', '可复核']].map(([key, label]) =>
-          h('div', { key }, h('dt', null, label), h('dd', { className: 'bb-num' }, c[key], ' 位')))),
+        cohortStack(c),
+        h('dl', null, ...[...cohortBuckets, ['actionable', '可复核', c.actionable > 0 ? 'red' : 'green']].map(([key, label, tone]) =>
+          h('div', { key, 'data-tone':tone },
+            h('dt', null, label), h('dd', { className: 'bb-num' }, c[key], ' 位')))),
         h('div', { className: 'bb-cohort-notes' },
           ...details.map(([key, label]) => h('span', { key }, label, ' ', c[key], ' 位')),
           h('span', null, '可复核人数已包含在仅尝试和暂无依据中。补充状态可重叠，暂无依据不代表未联系。')));
     }
 
-    function SalesExecutiveView({ dept, period, range, asOf, timezone, onNavigate }) {
+    function SalesExecutiveView({ dept, period, range, asOf, timezone, onNavigate, section = 'all', onSectionChange }) {
+      const showOverview = section === 'all' || section === 'overview';
+      const showTeam = section === 'all' || section === 'team';
       const [alertFilter, setAlertFilter] = useState('all');
       const [focusGrade, setFocusGrade] = useState('all');
       const [matrixQuery, setMatrixQuery] = useState('');
@@ -1848,9 +1905,14 @@ const bundle = {
       }
 
       // Right Action Rail Tab: defaults to 'radar' when active alerts exist, otherwise 'focus'
-      const [railTab, setRailTab] = useState(() => (rawAlerts.some(a => !a.handled) ? 'radar' : 'focus'));
-      const unknownAccount = account && (railTab === 'radar' ? rawAlerts : dept.focus || [])
-        .some(row => !accountKey(row) && !row.wecomAccount);
+      const [selectedRail, setRailTab] = useState(() => (rawAlerts.some(a => !a.handled) ? 'radar' : 'focus'));
+      function selectAttention(tab) {
+        clearScope();
+        setRailTab(tab);
+        if (tab === 'focus') setFocusGrade('all');
+        else setAlertFilter('all');
+        if (section === 'overview') onSectionChange?.('focus');
+      }
 
       const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
       const sa = count(v2Summary.saPipeline ?? getMetric('v2_sa_pipeline')?.value);
@@ -1865,7 +1927,7 @@ const bundle = {
       const uploadSug = count(v2Summary.uploadSuggested ?? getMetric('v2_upload_suggested')?.value);
       const risk = count(v2Summary.riskyAccounts ?? getMetric('v2_risky_accounts')?.value);
       function metricCell(title, value, unit, hint, pct, tone, activate) {
-        return h(activate ? 'button' : 'div', { className: 'bb-kpi-cell',
+        return h(activate ? 'button' : 'div', { className: 'bb-kpi-cell', 'data-tone': tone || 'blue',
           ...(activate && { type: 'button', onClick: activate }) },
           h('div', { className: 'bb-kpi-main' },
             h('div', { className: 'bb-kpi-eyebrow' }, title),
@@ -1921,18 +1983,19 @@ const bundle = {
 
       return h(Fragment, null,
         // ROW 1: Full-Bleed 4-Col Hairline KPI Strip with Embedded Micro-Visuals
-        h('section', { className: 'bb-kpi-band', 'aria-label': '核心经营指标' },
+        showOverview && h('section', { className: 'bb-kpi-band', 'aria-label': '核心经营指标' },
           progress != null
             ? metricCell('今日跟进进度', done, '/ ' + due + ' 位', '剩余 ' + (due - done) + ' 位', progress)
             : metricCell('当前逾期跟进', overdue, '位', '需立即处理 ' + (urgent ?? '—') + ' 位', null, overdue ? 'orange' : ''),
           metricCell('S/A 重点客户', sa, '位', sa === 0 ? '暂无重点客户' : health == null ? '重点逾期数待核对' : '老师 ' + count(v2Summary.saTeachers ?? 0) + ' 位 · 逾期 ' + late + ' 位 · 未逾期 ' + health + '%',
-            health, 'green', () => { clearScope(); setRailTab('focus'); setFocusGrade('all'); }),
-          metricCell('本周传图与企微健康', uploadDone, '位已传', '建议补充 ' + (uploadSug ?? '—') + ' 位 · 风险号 ' + (risk ?? '—') + ' 个'),
+            health, 'green', () => selectAttention('focus')),
+          metricCell('本周传图与企微健康', uploadDone, '位已传', '建议补充 ' + (uploadSug ?? '—') + ' 位 · 风险号 ' + (risk ?? '—') + ' 个',
+            null, risk > 0 ? 'orange' : 'teal'),
           metricCell('待决雷达', teamAlerts.length, '条', '客户 ' + teamAlerts.filter(a => a.category === 'customer').length + ' 条 · 仅统计待处理提醒',
-            null, teamAlerts.length ? 'red' : '', () => { clearScope(); setRailTab('radar'); setAlertFilter('all'); })),
+            null, teamAlerts.length ? 'red' : 'green', () => selectAttention('radar'))),
 
-        !dept.boardSummaryOnly && cohortCard(dept.cohort, range, asOf),
-        h('div', { className: 'bb-grid-row bb-row-analytics' },
+        showOverview && !dept.boardSummaryOnly && cohortCard(dept.cohort, range, asOf),
+        showOverview && h('div', { className: 'bb-grid-row bb-row-analytics' },
           h('section', { className: 'bb-pane', 'aria-label': '本期业务量' },
             h('div', { className: 'bb-pane-head' }, h('div', { className: 'bb-pane-title' }, h('h2', null, '本期业务量')),
               h('span', { className: 'bb-meta-line' }, '各项独立统计，含老客户')),
@@ -1979,7 +2042,7 @@ const bundle = {
               h('span', null, '休眠 ' + (closedCounts.sleeping ?? 0) + ' 位 · 流失 ' + (closedCounts.lost ?? 0) + ' 位')))),
 
         // ROW 3: 62% Team Execution Matrix + Diverging Chart | 38% Tabbed Attention Rail
-        h('div', { className: 'bb-grid-row bb-row-exec' },
+        showTeam && h('div', { className: 'bb-grid-row bb-row-exec', 'data-section':section },
           h('section', { className: 'bb-pane', 'aria-label': '团队执行矩阵' },
             h('div', { className: 'bb-pane-head' },
               h('div', { className: 'bb-pane-title' },
@@ -2103,7 +2166,7 @@ const bundle = {
                         return h('tr', {
                           key: row.personId,
                           className: 'bb-row-clickable' + (isPicked ? ' is-selected' : ''),
-                          title: '点击联动筛选右侧该成员的预警与 S/A 重点客户',
+                          title: '点击筛选该成员的预警与 S/A 重点客户',
                           ...rowEvents(row.personId, setSelectedPersonId),
                         },
                           h('td', null,
@@ -2147,10 +2210,32 @@ const bundle = {
                         h('td', null, h('span', { className: 'bb-pill', 'data-tone': dailyTone(row.daily) }, row.daily || '—')))))))
                   : h('div', { className: 'bb-empty-muted' }, '暂无销售团队数据'))),
 
-          // Right 38% Rail: Balanced Tab Switcher [待决雷达 | S/A 重点]
-          h('section', { className: 'bb-pane', 'aria-label': '需要你关注' },
+          section === 'all' && attentionPane(selectedRail)),
+        section === 'focus' && h('div', { className:'bb-grid-row bb-row-focus' },
+          attentionPane('focus'), attentionPane('radar')),
+
+        pendingMark && h(BoardConfirm, {
+          text: '确认将当前筛选的 ' + pendingMark.length + ' 条提醒标记为已处理？',
+          onCancel: () => setPendingMark(null), onConfirm: confirmMark,
+        }),
+        drawerCustomer && h(ReadOnlyCustomerDrawer, {
+          key: drawerCustomer.id, target: drawerCustomer,
+          onClose: () => setDrawerCustomer(null),
+          onNavigate,
+        }));
+
+      function attentionPane(railTab) {
+        const radar = railTab === 'radar';
+        const title = radar ? '待决雷达' : 'S/A 重点客户';
+        const unknownAccount = account && (radar ? rawAlerts : dept.focus || [])
+          .some(row => !accountKey(row) && !row.wecomAccount);
+        return h('section', { className: 'bb-pane', 'aria-label': section === 'focus' ? title : '需要你关注' },
             h('div', { className: 'bb-pane-head' },
-              h('div', { className: 'bb-rail-tabs', role: 'tablist', 'aria-label': '切换雷达或重点客户' },
+              section === 'focus' ? h('div', { className:'bb-pane-title' },
+                h('h2', null, title),
+                h('span', { className:'bb-pill bb-num', 'data-tone':radar ? 'orange' : 'blue' },
+                  radar ? alerts.length : focusRows.length))
+              : h('div', { className: 'bb-rail-tabs', role: 'tablist', 'aria-label': '切换雷达或重点客户' },
                 h('button', {
                   type: 'button',
                   role: 'tab',
@@ -2263,17 +2348,8 @@ const bundle = {
                           h('span', { className: 'bb-pill bb-num', 'data-tone': plan.tone }, plan.text),
                           h(Icon, { name: 'chevronRight', size: 13 })));
                     }))
-                  : h('div', { className: 'bb-empty-muted' }, '当前暂无 ' + (focusGrade === 'all' ? 'S/A' : focusGrade + ' 级') + ' 重点客户')))),
-
-        pendingMark && h(BoardConfirm, {
-          text: '确认将当前筛选的 ' + pendingMark.length + ' 条提醒标记为已处理？',
-          onCancel: () => setPendingMark(null), onConfirm: confirmMark,
-        }),
-        drawerCustomer && h(ReadOnlyCustomerDrawer, {
-          key: drawerCustomer.id, target: drawerCustomer,
-          onClose: () => setDrawerCustomer(null),
-          onNavigate,
-        }));
+                  : h('div', { className: 'bb-empty-muted' }, '当前暂无 ' + (focusGrade === 'all' ? 'S/A' : focusGrade + ' 级') + ' 重点客户')));
+      }
     }
 
     function DepartmentFallbackView({ dept, healthItem, timezone, onNavigate }) {
@@ -2403,10 +2479,10 @@ const bundle = {
           ...activeDepts.map(dept => {
             const st = statusMeta[dept.status] || statusMeta.delayed;
             const topMetrics = (dept.metrics || []).filter(m => !m.metricId.includes('.funnel.') || m.metricId.endsWith('.sales')).slice(0, 4);
-            return h('section', { key: dept.department, className: 'bb-card' },
+            return h('section', { key: dept.department, className: 'bb-card bb-overview-dept' },
               h('div', { className: 'bb-card-head' },
                 h('div', { className: 'bb-card-title' },
-                  h('span', { className: 'bb-dot', 'data-tone': st.tone }),
+                  h(Icon, { name:dept.department, size:18 }),
                   h('h2', null, dept.label),
                   h('span', { className: 'bb-pill', 'data-tone': st.tone }, st.label)),
                 h('button', {
@@ -2419,7 +2495,7 @@ const bundle = {
                   h('span', null, m.label),
                   h('strong', { className: 'bb-num' }, m.value === null ? '—' : m.value + (m.unit ? ' ' + m.unit : '')),
                   m.note && h('small', null, m.note)))),
-              h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11.5px', color: 'var(--bb-subtle)' } },
+              h('div', { className:'bb-overview-foot' },
                 h('span', { className: 'bb-num' }, (dept.members?.length || 0) + ' 位成员 · ' + (dept.alerts || []).filter(a => !a.handled).length + ' 项提醒'),
                 dept.watermark && h('span', { className: 'bb-num' }, '截至 ' + formatClock(dept.watermark, timezone))));
           }),
@@ -2533,6 +2609,12 @@ const bundle = {
       return h('button', { className:'bb-btn' + (primary ? ' bb-brain-new' : ''), type:'button', disabled, onClick }, title);
     }
 
+    function directivePills({ draftCount, overdueCount }) {
+      return h(Fragment, null,
+        draftCount > 0 && h('span', { className:'bb-pill bb-num', 'data-tone':'indigo' }, '待确认 ' + draftCount),
+        overdueCount > 0 && h('span', { className:'bb-pill bb-num', 'data-tone':'red' }, '逾期 ' + overdueCount));
+    }
+
     function DirectiveComposer({ assignees, busy, submit }) {
       const [form, set] = useState({ assigneePersonId:'', actionType:'internal_check', title:'', instruction:'', due:'' });
       const select = key => ({ disabled:busy, value:form[key], onChange:e => set({ ...form, [key]:e.target.value }) });
@@ -2572,7 +2654,7 @@ const bundle = {
       const query = '?customer=' + encodeURIComponent(contextId || '');
       const link = { target:'sales.customer', ref:contextId, label:item.contextLabel || '查看客户档案',
         webHref:'/sales/team' + query, harnessHash:'#sales-mine' + query };
-      return h('article', { className:'bb-directive' },
+      return h('article', { className:'bb-directive', 'data-status':status, 'data-overdue':item.overdue ? 'true' : undefined },
         h('div', { className:'bb-brain-row' },
           h('strong', null, directiveStates[status]),
           item.deliveryStatus === 'unmapped' && h('span', null, '站内已达，飞书未绑定'),
@@ -2671,16 +2753,24 @@ const bundle = {
       const card = item => h(DirectiveCard, { key:item.id + ':' + item.version, item, busy, save, onNavigate });
       const visible = items.filter(item => filter === '全部' || (filter === '待确认草稿' && item.status === 'draft') ||
         (filter === '进行中' && ['dispatched','accepted'].includes(item.status)) || (filter === '已完成' && item.status === 'completed'));
+      const draftCount = items.filter(i => i.status === 'draft').length;
+      const overdueCount = items.filter(i => i.overdue && ['dispatched','accepted'].includes(i.status)).length;
+      const directiveStats = { total:items.length, draftCount, overdueCount };
+      const toggleDirectives = () => setExpanded(v => !v);
       return {
+        directivesOpen:expanded, toggleDirectives,
+        directiveStats,
         renderDirective(ref) {
           const item = items.find(d => d.id === (ref?.id || ref));
           return item && card(item);
         },
         panel:h('aside', { className:'bb-directives', 'data-expanded':expanded },
           h('button', { type:'button', className:'bb-directive-toggle', 'aria-expanded':expanded,
-            onClick:() => setExpanded(!expanded) }, '我下发的交办', h('span', null, expanded ? '收起' : '展开')),
+            onClick:toggleDirectives }, '我下发的交办', directivePills(directiveStats), h('span', null, expanded ? '收起' : '展开')),
           h('div', { className:'bb-directive-list' },
-            h('strong', { className:'bb-directive-heading' }, '我下发的交办'),
+            h('div', { className:'bb-directive-head' },
+              h('strong', { className:'bb-directive-heading' }, '我下发的交办'),
+              directiveButton('收起', toggleDirectives, false)),
             h('div', { className:'bb-brain-row' },
               h('select', { 'aria-label':'交办状态', value:filter, onChange:e => setFilter(e.target.value) },
                 ...['全部','待确认草稿','进行中','已完成'].map(value => h('option', { key:value }, value))),
@@ -2988,7 +3078,7 @@ const bundle = {
         });
       }
       function remove(row) {
-        if (!interactive() || !window.confirm('确定删除问答「' + row.title + '」及全部消息？删除后无法恢复。')) return;
+        if (!interactive()) return;
         return perform('删除中', async () => {
           voice.cancel();
           const data = await request('/conversations/' + row.id, 'DELETE');
@@ -3052,24 +3142,31 @@ const bundle = {
 
     function brainMetrics(toolId, data) {
       const { flow, companyCohort:c } = data;
+      const risk = value => value > 0 ? 'red' : 'green';
+      const due = value => value > 0 ? 'orange' : 'teal';
       switch (toolId) {
         case 'directives.status.v1': {
           const c = data.counts || {};
           const open = Number.isFinite(c.dispatched) && Number.isFinite(c.accepted) ? c.dispatched + c.accepted : null;
-          return [['进行中', open], ['已完成', c.completed], ['已逾期', c.overdue], ['草稿', c.draft]];
+          return [['进行中', open, 'blue'], ['已完成', c.completed, 'green'],
+            ['已逾期', c.overdue, risk(c.overdue)], ['草稿', c.draft, 'indigo']];
         }
-        case 'sales.summary.v1': return [['新客', flow?.newCustomers], ['有效沟通', flow?.effectiveComm],
-          ['电话', flow?.phoneCalls], ['确认成交', flow?.dealsConfirmed]];
-        case 'sales.focusCustomers.v1': return [['S/A 在跟', data.totalPipeline], ['S 级', data.byGrade?.S],
-          ['A 级', data.byGrade?.A], ['已逾期', data.overduePipelineCount], ['七天截图提示', data.screenshotSuggested7d]];
-        case 'sales.cohort.v1': return [['同批新客', c?.total], ['有依据', c?.followed], ['时间待核', c?.timePending],
-          ['仅尝试', c?.attemptOnly], ['暂无依据', c?.noEvidence], ['可核对', c?.actionable]];
+        case 'sales.summary.v1': return [['新客', flow?.newCustomers, 'blue'], ['有效沟通', flow?.effectiveComm, 'green'],
+          ['电话', flow?.phoneCalls, 'teal'], ['确认成交', flow?.dealsConfirmed, 'indigo']];
+        case 'sales.focusCustomers.v1': return [['S/A 在跟', data.totalPipeline, 'blue'], ['S 级', data.byGrade?.S, 'orange'],
+          ['A 级', data.byGrade?.A, 'indigo'], ['已逾期', data.overduePipelineCount, risk(data.overduePipelineCount)],
+          ['七天截图提示', data.screenshotSuggested7d, 'teal']];
+        case 'sales.cohort.v1': return [['同批新客', c?.total, 'blue'], ['有依据', c?.followed, 'green'],
+          ['时间待核', c?.timePending, 'teal'], ['仅尝试', c?.attemptOnly, 'orange'],
+          ['暂无依据', c?.noEvidence, risk(c?.noEvidence)], ['可核对', c?.actionable, risk(c?.actionable)]];
         case 'sales.workItems.v1': return [
-          ['待核截图', data.materialPending?.pendingScreenshots], ['逾期计划', data.scheduledPlans?.overduePlans],
-          ['今日到期', data.scheduledPlans?.dueTodayPlans], ['同批待核', data.cohortReview?.actionableCount],
-          ['待认领', data.ownershipAndIntake?.unclaimedHeld], ['归属冲突', data.ownershipAndIntake?.conflictHeld],
-          ['红线未处置', data.complianceAndRisk?.redlineOpen]];
-        case 'sales.roster.v1': return [['在职销售', data.total]];
+          ['待核截图', data.materialPending?.pendingScreenshots, 'blue'],
+          ['逾期计划', data.scheduledPlans?.overduePlans, risk(data.scheduledPlans?.overduePlans)],
+          ['今日到期', data.scheduledPlans?.dueTodayPlans, due(data.scheduledPlans?.dueTodayPlans)],
+          ['同批待核', data.cohortReview?.actionableCount, due(data.cohortReview?.actionableCount)],
+          ['待认领', data.ownershipAndIntake?.unclaimedHeld, 'blue'], ['归属冲突', data.ownershipAndIntake?.conflictHeld, 'blue'],
+          ['红线未处置', data.complianceAndRisk?.redlineOpen, risk(data.complianceAndRisk?.redlineOpen)]];
+        case 'sales.roster.v1': return [['在职销售', data.total, 'blue']];
         default: return [];
       }
     }
@@ -3078,6 +3175,9 @@ const bundle = {
     const brainCount = n => Number.isFinite(n) ? n : '—';
     function customerTable({ totalMatched, returnedCount, truncated, items = [] }) {
       const uploads = { uploaded:'已上传', unuploaded:'未上传', waived:'已豁免', timePending:'时间待核' };
+      const uploadTones = { uploaded:'green', unuploaded:'orange', waived:'teal', timePending:'blue' };
+      const stageTones = { new:'blue', contacting:'teal', proposal:'indigo', appointed:'blue', won:'green' };
+      const pill = (label, tone) => h('span', { className:'bb-pill', 'data-tone':tone }, label);
       const stages = { new:'新客', contacting:'沟通中', proposal:'方案中', appointed:'已预约',
         won:'已成交', sleeping:'休眠', lost:'流失' };
       return h(Fragment, null,
@@ -3087,13 +3187,14 @@ const bundle = {
           h('thead', null, h('tr', null, ...['客户','评级','负责人','状态'].map(title => h('th', { key:title, scope:'col' }, title)))),
           h('tbody', null, ...items.map(row => h('tr', { key:row.customerId },
             h('td', null, h('strong', null, row.displayName), row.organization && h('small', null, row.organization)),
-            h('td', null, row.grade === 'pending' ? '待评' : row.grade || '—'),
+            h('td', null, h('span', { className:'bb-pill', 'data-grade':row.grade },
+              row.grade === 'pending' ? '待评' : row.grade || '—')),
             h('td', null, row.ownerName || '—'),
             h('td', null, h('div', { className:'bb-brain-row' },
-              stages[row.stage] && h('span', null, stages[row.stage]),
-              h('span', null, uploads[row.uploadStatus] || '上传未知'),
-              row.overdue && h('strong', null, '逾期'),
-              row.fullDnd ? h('strong', null, '勿扰') : row.contactRestricted && h('strong', null, '联系受限'))))))));
+              stages[row.stage] && pill(stages[row.stage], stageTones[row.stage]),
+              pill(uploads[row.uploadStatus] || '上传未知', uploadTones[row.uploadStatus]),
+              row.overdue && pill('逾期', 'red'),
+              row.fullDnd ? pill('勿扰', 'red') : row.contactRestricted && pill('联系受限', 'red'))))))));
     }
 
     function directiveTable({ totalMatched, returnedCount, truncated, items = [] }) {
@@ -3105,17 +3206,23 @@ const bundle = {
           h('tbody', null, ...items.map(row => h('tr', { key:row.id },
             h('td', null, row.title, row.contextLabel && h('small', null, row.contextLabel)),
             h('td', null, row.assigneeName || '—'),
-            h('td', null, directiveStates[row.status] || '—', row.overdue && h('strong', null, ' · 已逾期')),
-            h('td', null, row.receiptText || '—'))))));
+            h('td', null, h('span', { className:'bb-pill', 'data-status':row.status }, directiveStates[row.status] || '—'),
+              row.overdue && h('span', { className:'bb-pill', 'data-tone':'red' }, '已逾期')),
+            h('td', null, row.receiptText ? h('div', { className:'bb-directive-receipt' }, row.receiptText) : '—'))))));
     }
 
     function brainCard({ toolId, data, title, status }, key) {
+      const c = toolId === 'sales.cohort.v1' && data.companyCohort;
       const period = data.companyCohort?.date || (data.from && (data.from === data.to ? data.from : data.from + ' 至 ' + data.to));
       return h('section', { className:'bb-brain-card', key:'c-' + key },
-        h('h4', null, title, period && ' · ' + period, status === 'partial' && ' · 部分数据可用'),
+        h('h4', null, h('span', { className:'bb-dot', 'data-tone':toolId === 'directives.status.v1' ? 'indigo' : 'blue' }),
+          title, period && ' · ' + period, status === 'partial' && ' · 部分数据可用'),
+        c && cohortStack(c),
         toolId === 'sales.customers.search.v1' ? customerTable(data)
-          : h('dl', null, ...brainMetrics(toolId, data).map(([label, value]) =>
-            h('div', { key:label }, h('dt', null, label), h('dd', { className:'bb-num' }, brainCount(value))))),
+          : h('dl', null, ...brainMetrics(toolId, data).map(([label, value, tone]) =>
+            h('div', { key:label, 'data-tone':tone }, h('dt', null, label), h('dd', { className:'bb-num' }, brainCount(value))))),
+        Number.isFinite(c?.waived) && c.waived > 0 && h('span', { className:'bb-pill', 'data-tone':'teal' },
+          '本次无需上传 ' + c.waived + ' 位'),
         toolId === 'directives.status.v1' && directiveTable(data));
     }
 
@@ -3140,7 +3247,7 @@ const bundle = {
       return h('article', { className:'bb-brain-answer', key:turn.id },
         h('div', { className:'bb-brain-row bb-brain-trace', key:'trace' },
           h(Icon, { name:'plug', size:14 }), draftDirectives.length ? '本轮工具' : toolTraces.length ? '只读工具' : '未调用工具',
-          ...toolTraces.map((trace, i) => h('span', { key:i, title:trace.metricVersion },
+          ...toolTraces.map((trace, i) => h('span', { key:i, title:trace.metricVersion, 'data-dept':trace.department },
             trace.department && brainDepartment(trace.department) + ' · ', trace.title)),
           dataAsOf && h('time', { dateTime:dataAsOf }, '数据截至 ' + new Date(dataAsOf).toLocaleString('zh-CN',
             { timeZone:'Asia/Shanghai', hour12:false }) + ' 北京时间')),
@@ -3157,8 +3264,20 @@ const bundle = {
     function BrainView({ brain, onNavigate, board }) {
       const { chat, meta, voice, start, open, remove, edit, toggle, send } = brain;
       useEffect(() => () => voice?.cancel(), []);
-      const { panel, renderDirective } = useDirectives(brain, meta?.directivesEnabled === true && !board?.boardSummaryOnly, onNavigate);
+      const { panel, renderDirective, directivesOpen, toggleDirectives, directiveStats } =
+        useDirectives(brain, meta?.directivesEnabled === true && !board?.boardSummaryOnly, onNavigate);
       const { list, id, turns, draft, busy, pending, error, expanded } = chat;
+      const [removal, setRemoval] = useState(null);
+      function askRemoval(row) {
+        const text = '确定删除问答「' + row.title + '」及全部消息？删除后无法恢复。';
+        // Browser views always use the board dialog. A non-DOM host can supply its own confirmation.
+        const { confirm:hostConfirm } = window.document ? {} : window;
+        if (hostConfirm) {
+          if (hostConfirm(text) === true) remove(row);
+          return;
+        }
+        setRemoval({ row, text });
+      }
       const log = useRef(null);
       useEffect(() => {
         if (!log.current) return;
@@ -3170,7 +3289,7 @@ const bundle = {
       const sendLocked = locked || !!voice?.phase;
       const micLabel = recording ? '停止录音' : '语音输入';
       const newButton = h('button', { type:'button', className:'bb-btn bb-brain-new', disabled:locked, onClick:start }, '＋ 新建问答');
-      return h('div', { className:'bb-brain' + (panel ? ' bb-with-directives' : '') },
+      return h('div', { className:'bb-brain' + (panel ? ' bb-with-directives' : ''), 'data-directives-open':directivesOpen },
         h('div', { className:'bb-brain-mobile' },
           h('button', { type:'button', className:'bb-btn', 'aria-expanded':expanded, onClick:toggle },
             expanded ? '收起问答' : '最近问答', h(Icon, { name:'chevronRight', size:14 })), newButton),
@@ -3185,14 +3304,18 @@ const bundle = {
                 h('small', null, new Date(row.updatedAt).toLocaleDateString('zh-CN', { timeZone:'Asia/Shanghai' }),
                   ' · ', Math.floor(row.turnCount / 2), ' 轮')),
               h('button', { type:'button', title:'删除问答', 'aria-label':'删除问答 ' + row.title,
-                disabled:locked, onClick:() => remove(row) }, h(Icon, { name:'x', size:15 }))))),
+                disabled:locked, onClick:() => askRemoval(row) }, h(Icon, { name:'x', size:15 }))))),
           h('div', { className:'bb-brain-sockets' },
             h('strong', null, h(Icon, { name:'plug', size:14 }), '已挂载大脑插座'),
             h('div', null, (meta.departments || []).map(brainDepartment).join('、') || '暂无部门',
               h('span', null, (meta.tools || []).length, panel ? ' 个工具' : ' 个只读工具')))),
         h('section', { className:'bb-brain-main', 'aria-label':'AI 公司大脑' },
           h('header', null, h('strong', null, 'AI 公司大脑'), h('span', { className:'bb-brain-note' },
-            panel ? '经营问答 · 交办需确认下发' : '经营问答 · 只读查询')),
+            panel ? '经营问答 · 交办需确认下发' : '经营问答 · 只读查询'),
+            panel && h('button', { type:'button', className:'bb-btn bb-directives-btn',
+              'aria-expanded':directivesOpen, onClick:toggleDirectives },
+              h(Icon, { name:'checklist', size:16 }), directivesOpen ? '收起交办栏' : '我下发的交办',
+              directivePills(directiveStats))),
           h('div', { className:'bb-brain-prompts' },
             ...(meta.quickPrompts || []).map(prompt => h('button', { key:prompt, type:'button', disabled:sendLocked,
               className:'bb-btn', onClick:() => send(prompt) }, prompt))),
@@ -3224,7 +3347,9 @@ const bundle = {
               disabled:locked || (!!voice.phase && !recording), onClick:recording ? voice.stop : voice.begin },
               h(Icon, { name:recording ? 'stop' : 'mic', size:19 })),
             h('button', { type:'submit', className:'bb-btn', disabled:sendLocked || !draft.trim() },
-              pending ? '发送中…' : '发送'))), panel);
+              pending ? '发送中…' : '发送'))), panel,
+        removal && h(BoardConfirm, { text:removal.text, onCancel:() => setRemoval(null),
+          onConfirm:() => { setRemoval(null); remove(removal.row); } }));
     }
 
     async function fetchBoardJson(url, signal, options = {}) {
@@ -3277,9 +3402,29 @@ const bundle = {
       return at < end ? end : end + 86400000;
     }
 
+    const salesSections = [
+      ['overview', '经营总览与同批核对'],
+      ['team', '团队执行与企微号'],
+      ['focus', 'S/A 重点客与待决雷达'],
+    ];
+    const mobileDirectory = () => !!window.matchMedia?.('(max-width:760px)').matches;
+
     function BossBoardApp({ onNavigate, onSessionExpired }) {
       const [range, setRange] = useState('today');
       const [selectedTab, setSelectedTab] = useState('');
+      const [salesSection, setSalesSection] = useState('all');
+      const [navCollapsed, setNavCollapsed] = useState(mobileDirectory);
+      const [openGroups, setOpenGroups] = useState({});
+      const mainColumn = useRef(null);
+      useEffect(() => {
+        if (mainColumn.current) mainColumn.current.scrollTop = 0;
+      }, [selectedTab, salesSection]);
+      useEffect(() => {
+        const media = window.matchMedia?.('(max-width:760px)');
+        const closeDrawer = () => { if (media.matches) setNavCollapsed(true); };
+        media?.addEventListener?.('change', closeDrawer);
+        return () => media?.removeEventListener?.('change', closeDrawer);
+      }, []);
       const brain = useBossBrain(selectedTab, setSelectedTab, onSessionExpired);
       const [board, setBoard] = useState(null);
       const [healthList, setHealthList] = useState([]);
@@ -3494,6 +3639,36 @@ const bundle = {
 
       const tabDotTone = status => status === 'ok' ? 'green' : status === 'delayed' ? 'orange' : '';
 
+      function selectView(id, section = 'all') {
+        setSelectedTab(id);
+        setSalesSection(section);
+        if (mobileDirectory()) setNavCollapsed(true);
+      }
+
+      function departmentGroup(dept) {
+        const { department:id, label, status } = dept;
+        const preview = ['unconfigured', 'disabled'].includes(status);
+        const isOpen = openGroups[id] ?? !preview;
+        const selected = selectedTab === id;
+        const children = preview ? [['all', '待接入 · 查看接入说明']]
+          : id === 'sales' && !board?.boardSummaryOnly ? salesSections : [['all', label + '看板']];
+        return h('div', { key:id, className:'bb-dept-group', 'data-open':isOpen ? 'true' : 'false' },
+          h('div', { className:'bb-dept-parent' },
+            h('button', { type:'button', role:'tab', className:'bb-dept-tab', 'aria-selected':selected,
+              title:label, 'aria-label':label, 'data-unconfigured':status === 'unconfigured' ? 'true' : undefined,
+              onClick:() => selectView(id) },
+              h(Icon, { name:id, size:17 }), h('span', null, label),
+              h('span', { className:'bb-dot', 'data-tone':tabDotTone(status) })),
+            h('button', { type:'button', className:'bb-dept-chev', 'aria-expanded':isOpen,
+              'aria-label':(isOpen ? '收起' : '展开') + label + '子菜单',
+              onClick:() => setOpenGroups(old => ({ ...old, [id]:!isOpen })) },
+              h(Icon, { name:'chevronRight', size:15 }))),
+          isOpen && h('div', { className:'bb-dept-children' },
+            ...children.map(([key, title]) => h('button', { key, type:'button', className:'bb-dept-sub',
+              'data-preview':preview || undefined, 'aria-current':selected && salesSection === key ? 'page' : undefined,
+              onClick:() => selectView(id, key) }, title))));
+      }
+
       if (accessDenied) {
         const isLogin = accessDenied.status === 401;
         return h('div', { className: 'bb-root', 'data-theme': themeAttr },
@@ -3528,35 +3703,35 @@ const bundle = {
           + (board.asOf ? ' · ' + formatClock(board.asOf, timezone) : '')
         : '';
 
+      const sectionTitle = selectedTab === 'sales' && !board?.boardSummaryOnly &&
+        salesSections.find(([key]) => key === salesSection)?.[1];
+      const title = inBrain && showBrain ? 'AI 公司大脑' : activeDept?.label || '全公司总览';
+      const collapseLabel = navCollapsed ? '展开左侧目录' : '收起左侧目录';
       return h('div', { className: 'bb-root', 'data-theme': themeAttr },
         h('style', null, boardStyles),
         h('div', { className: 'bb-shell', 'data-brain':showBrain ? (inBrain ? 'open' : 'ready') : undefined },
-          h('header', { className: 'bb-topbar' },
-            h('div', { className: 'bb-top-left' },
+          h('aside', { className:'bb-nav-rail', 'data-collapsed':navCollapsed ? 'true' : 'false' },
+            h('header', { className:'bb-nav-head' },
               h('span', { className: 'bb-brand-title' }, h('span', { className: 'bb-brand-bars', 'aria-hidden': true }, h('i'), h('i'), h('i')), '老板看板'),
-              visibleDepts.length > 0 && h('span', { className: 'bb-vdiv', 'aria-hidden': true }),
-              (visibleDepts.length > 0 || showBrain) && h('nav', { className: 'bb-dept-nav', role: 'tablist', 'aria-label': '切换部门看板' },
-                ...visibleDepts.map(dept => h('button', {
-                  key: dept.department,
-                  type: 'button',
-                  role: 'tab',
-                  className: 'bb-dept-tab',
-                  'aria-selected': selectedTab === dept.department,
-                  'data-unconfigured': dept.status === 'unconfigured' ? 'true' : undefined,
-                  onClick: () => setSelectedTab(dept.department),
-                },
-                  h('span', { className: 'bb-dot', 'data-tone': tabDotTone(dept.status) }),
-                  h('span', null, dept.label))),
-                h('button', {
-                  type: 'button',
-                  role: 'tab',
-                  className: 'bb-dept-tab',
-                  'aria-selected': selectedTab === 'overview',
-                  onClick: () => setSelectedTab('overview'),
-                }, h('span', null, '全公司总览')),
-                showBrain && h('button', { type:'button', role:'tab', className:'bb-dept-tab bb-brain-tab',
-                  'aria-selected':inBrain, onClick:() => setSelectedTab('brain') },
-                  h(Icon, { name:'zap', size:14 }), 'AI 公司大脑'))),
+              h('button', { type:'button', className:'bb-nav-toggle', title:collapseLabel,
+                'aria-label':collapseLabel, 'aria-expanded':!navCollapsed, onClick:() => setNavCollapsed(v => !v) },
+                h(Icon, { name:navCollapsed ? 'panelRight' : 'panelLeft', size:18 }))),
+            h('nav', { className:'bb-dept-nav', role:'tablist', 'aria-label':'切换部门看板' },
+              h('div', { className:'bb-nav-label' }, '经营中枢'),
+              showBrain && h('button', { type:'button', role:'tab', className:'bb-dept-tab bb-brain-tab',
+                'aria-label':'AI 公司大脑', title:'AI 公司大脑', 'aria-selected':inBrain, onClick:() => selectView('brain') },
+                h(Icon, { name:'zap', size:17 }), h('span', null, 'AI 公司大脑')),
+              h('button', { type:'button', role:'tab', className:'bb-dept-tab', title:'全公司总览',
+                'aria-label':'全公司总览', 'aria-selected':selectedTab === 'overview', onClick:() => selectView('overview') },
+                h(Icon, { name:'overview', size:17 }), h('span', null, '全公司总览')),
+              visibleDepts.length > 0 && h('div', { className:'bb-nav-label' }, '业务部门'),
+              ...visibleDepts.map(departmentGroup))),
+          h('div', { className:'bb-main-col', ref:mainColumn },
+          h('header', { className: 'bb-topbar' },
+            h('div', { className:'bb-top-left' },
+              h('strong', null, board ? title : '老板看板'),
+              sectionTitle && h(Icon, { name:'chevronRight', size:14 }),
+              sectionTitle && h('span', null, sectionTitle)),
 
             h('div', { className: 'bb-controls' },
               !inBrain && receivedAt && h('span',{className:'bb-meta-line bb-num',role:'status'},loading ? '更新中…' : '读取于 ' + receivedAt),
@@ -3621,10 +3796,10 @@ const bundle = {
                 board,
                 healthList,
                 timezone,
-                onSelectDepartment: id => setSelectedTab(id),
+                onSelectDepartment: selectView,
                 onNavigate: handleNavigate,
               })
-              : customDescriptor && !(customDescriptor.requiresSnapshot && ['unconfigured', 'disabled'].includes(activeDept?.status))
+              : customDescriptor && !['unconfigured', 'disabled'].includes(activeDept?.status)
                 ? h(DepartmentErrorBoundary, {
                   resetKey: selectedTab + ':' + range + ':' + tick,
                   label: activeDept?.label || selectedTab,
@@ -3639,9 +3814,11 @@ const bundle = {
                   refresh: refreshBoard,
                   onNavigate: handleNavigate,
                 }))
-                : selectedTab === 'sales' && activeDept && !['unconfigured', 'forbidden'].includes(activeDept.status)
+                : selectedTab === 'sales' && activeDept && !['unconfigured', 'disabled', 'forbidden'].includes(activeDept.status)
                   ? h(SalesExecutiveView, {
                     dept: activeDept,
+                    section: board.boardSummaryOnly ? 'all' : salesSection,
+                    onSectionChange: setSalesSection,
                     range,
                     asOf: board?.asOf,
                     period: board.period,
@@ -3653,7 +3830,7 @@ const bundle = {
                     healthItem: healthList.find(item => item.id === selectedTab),
                     timezone,
                     onNavigate: handleNavigate,
-                  }))),
+                  })))),
 
         canReadHealth && healthOpen && h(DepartmentHealthModal, {
           departments: healthList.length ? healthList : visibleDepts.map(d => ({

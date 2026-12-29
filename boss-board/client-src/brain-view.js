@@ -128,7 +128,7 @@
         });
       }
       function remove(row) {
-        if (!interactive() || !window.confirm('确定删除问答「' + row.title + '」及全部消息？删除后无法恢复。')) return;
+        if (!interactive()) return;
         return perform('删除中', async () => {
           voice.cancel();
           const data = await request('/conversations/' + row.id, 'DELETE');
@@ -192,24 +192,31 @@
 
     function brainMetrics(toolId, data) {
       const { flow, companyCohort:c } = data;
+      const risk = value => value > 0 ? 'red' : 'green';
+      const due = value => value > 0 ? 'orange' : 'teal';
       switch (toolId) {
         case 'directives.status.v1': {
           const c = data.counts || {};
           const open = Number.isFinite(c.dispatched) && Number.isFinite(c.accepted) ? c.dispatched + c.accepted : null;
-          return [['进行中', open], ['已完成', c.completed], ['已逾期', c.overdue], ['草稿', c.draft]];
+          return [['进行中', open, 'blue'], ['已完成', c.completed, 'green'],
+            ['已逾期', c.overdue, risk(c.overdue)], ['草稿', c.draft, 'indigo']];
         }
-        case 'sales.summary.v1': return [['新客', flow?.newCustomers], ['有效沟通', flow?.effectiveComm],
-          ['电话', flow?.phoneCalls], ['确认成交', flow?.dealsConfirmed]];
-        case 'sales.focusCustomers.v1': return [['S/A 在跟', data.totalPipeline], ['S 级', data.byGrade?.S],
-          ['A 级', data.byGrade?.A], ['已逾期', data.overduePipelineCount], ['七天截图提示', data.screenshotSuggested7d]];
-        case 'sales.cohort.v1': return [['同批新客', c?.total], ['有依据', c?.followed], ['时间待核', c?.timePending],
-          ['仅尝试', c?.attemptOnly], ['暂无依据', c?.noEvidence], ['可核对', c?.actionable]];
+        case 'sales.summary.v1': return [['新客', flow?.newCustomers, 'blue'], ['有效沟通', flow?.effectiveComm, 'green'],
+          ['电话', flow?.phoneCalls, 'teal'], ['确认成交', flow?.dealsConfirmed, 'indigo']];
+        case 'sales.focusCustomers.v1': return [['S/A 在跟', data.totalPipeline, 'blue'], ['S 级', data.byGrade?.S, 'orange'],
+          ['A 级', data.byGrade?.A, 'indigo'], ['已逾期', data.overduePipelineCount, risk(data.overduePipelineCount)],
+          ['七天截图提示', data.screenshotSuggested7d, 'teal']];
+        case 'sales.cohort.v1': return [['同批新客', c?.total, 'blue'], ['有依据', c?.followed, 'green'],
+          ['时间待核', c?.timePending, 'teal'], ['仅尝试', c?.attemptOnly, 'orange'],
+          ['暂无依据', c?.noEvidence, risk(c?.noEvidence)], ['可核对', c?.actionable, risk(c?.actionable)]];
         case 'sales.workItems.v1': return [
-          ['待核截图', data.materialPending?.pendingScreenshots], ['逾期计划', data.scheduledPlans?.overduePlans],
-          ['今日到期', data.scheduledPlans?.dueTodayPlans], ['同批待核', data.cohortReview?.actionableCount],
-          ['待认领', data.ownershipAndIntake?.unclaimedHeld], ['归属冲突', data.ownershipAndIntake?.conflictHeld],
-          ['红线未处置', data.complianceAndRisk?.redlineOpen]];
-        case 'sales.roster.v1': return [['在职销售', data.total]];
+          ['待核截图', data.materialPending?.pendingScreenshots, 'blue'],
+          ['逾期计划', data.scheduledPlans?.overduePlans, risk(data.scheduledPlans?.overduePlans)],
+          ['今日到期', data.scheduledPlans?.dueTodayPlans, due(data.scheduledPlans?.dueTodayPlans)],
+          ['同批待核', data.cohortReview?.actionableCount, due(data.cohortReview?.actionableCount)],
+          ['待认领', data.ownershipAndIntake?.unclaimedHeld, 'blue'], ['归属冲突', data.ownershipAndIntake?.conflictHeld, 'blue'],
+          ['红线未处置', data.complianceAndRisk?.redlineOpen, risk(data.complianceAndRisk?.redlineOpen)]];
+        case 'sales.roster.v1': return [['在职销售', data.total, 'blue']];
         default: return [];
       }
     }
@@ -218,6 +225,9 @@
     const brainCount = n => Number.isFinite(n) ? n : '—';
     function customerTable({ totalMatched, returnedCount, truncated, items = [] }) {
       const uploads = { uploaded:'已上传', unuploaded:'未上传', waived:'已豁免', timePending:'时间待核' };
+      const uploadTones = { uploaded:'green', unuploaded:'orange', waived:'teal', timePending:'blue' };
+      const stageTones = { new:'blue', contacting:'teal', proposal:'indigo', appointed:'blue', won:'green' };
+      const pill = (label, tone) => h('span', { className:'bb-pill', 'data-tone':tone }, label);
       const stages = { new:'新客', contacting:'沟通中', proposal:'方案中', appointed:'已预约',
         won:'已成交', sleeping:'休眠', lost:'流失' };
       return h(Fragment, null,
@@ -227,13 +237,14 @@
           h('thead', null, h('tr', null, ...['客户','评级','负责人','状态'].map(title => h('th', { key:title, scope:'col' }, title)))),
           h('tbody', null, ...items.map(row => h('tr', { key:row.customerId },
             h('td', null, h('strong', null, row.displayName), row.organization && h('small', null, row.organization)),
-            h('td', null, row.grade === 'pending' ? '待评' : row.grade || '—'),
+            h('td', null, h('span', { className:'bb-pill', 'data-grade':row.grade },
+              row.grade === 'pending' ? '待评' : row.grade || '—')),
             h('td', null, row.ownerName || '—'),
             h('td', null, h('div', { className:'bb-brain-row' },
-              stages[row.stage] && h('span', null, stages[row.stage]),
-              h('span', null, uploads[row.uploadStatus] || '上传未知'),
-              row.overdue && h('strong', null, '逾期'),
-              row.fullDnd ? h('strong', null, '勿扰') : row.contactRestricted && h('strong', null, '联系受限'))))))));
+              stages[row.stage] && pill(stages[row.stage], stageTones[row.stage]),
+              pill(uploads[row.uploadStatus] || '上传未知', uploadTones[row.uploadStatus]),
+              row.overdue && pill('逾期', 'red'),
+              row.fullDnd ? pill('勿扰', 'red') : row.contactRestricted && pill('联系受限', 'red'))))))));
     }
 
     function directiveTable({ totalMatched, returnedCount, truncated, items = [] }) {
@@ -245,17 +256,23 @@
           h('tbody', null, ...items.map(row => h('tr', { key:row.id },
             h('td', null, row.title, row.contextLabel && h('small', null, row.contextLabel)),
             h('td', null, row.assigneeName || '—'),
-            h('td', null, directiveStates[row.status] || '—', row.overdue && h('strong', null, ' · 已逾期')),
-            h('td', null, row.receiptText || '—'))))));
+            h('td', null, h('span', { className:'bb-pill', 'data-status':row.status }, directiveStates[row.status] || '—'),
+              row.overdue && h('span', { className:'bb-pill', 'data-tone':'red' }, '已逾期')),
+            h('td', null, row.receiptText ? h('div', { className:'bb-directive-receipt' }, row.receiptText) : '—'))))));
     }
 
     function brainCard({ toolId, data, title, status }, key) {
+      const c = toolId === 'sales.cohort.v1' && data.companyCohort;
       const period = data.companyCohort?.date || (data.from && (data.from === data.to ? data.from : data.from + ' 至 ' + data.to));
       return h('section', { className:'bb-brain-card', key:'c-' + key },
-        h('h4', null, title, period && ' · ' + period, status === 'partial' && ' · 部分数据可用'),
+        h('h4', null, h('span', { className:'bb-dot', 'data-tone':toolId === 'directives.status.v1' ? 'indigo' : 'blue' }),
+          title, period && ' · ' + period, status === 'partial' && ' · 部分数据可用'),
+        c && cohortStack(c),
         toolId === 'sales.customers.search.v1' ? customerTable(data)
-          : h('dl', null, ...brainMetrics(toolId, data).map(([label, value]) =>
-            h('div', { key:label }, h('dt', null, label), h('dd', { className:'bb-num' }, brainCount(value))))),
+          : h('dl', null, ...brainMetrics(toolId, data).map(([label, value, tone]) =>
+            h('div', { key:label, 'data-tone':tone }, h('dt', null, label), h('dd', { className:'bb-num' }, brainCount(value))))),
+        Number.isFinite(c?.waived) && c.waived > 0 && h('span', { className:'bb-pill', 'data-tone':'teal' },
+          '本次无需上传 ' + c.waived + ' 位'),
         toolId === 'directives.status.v1' && directiveTable(data));
     }
 
@@ -280,7 +297,7 @@
       return h('article', { className:'bb-brain-answer', key:turn.id },
         h('div', { className:'bb-brain-row bb-brain-trace', key:'trace' },
           h(Icon, { name:'plug', size:14 }), draftDirectives.length ? '本轮工具' : toolTraces.length ? '只读工具' : '未调用工具',
-          ...toolTraces.map((trace, i) => h('span', { key:i, title:trace.metricVersion },
+          ...toolTraces.map((trace, i) => h('span', { key:i, title:trace.metricVersion, 'data-dept':trace.department },
             trace.department && brainDepartment(trace.department) + ' · ', trace.title)),
           dataAsOf && h('time', { dateTime:dataAsOf }, '数据截至 ' + new Date(dataAsOf).toLocaleString('zh-CN',
             { timeZone:'Asia/Shanghai', hour12:false }) + ' 北京时间')),
@@ -297,8 +314,20 @@
     function BrainView({ brain, onNavigate, board }) {
       const { chat, meta, voice, start, open, remove, edit, toggle, send } = brain;
       useEffect(() => () => voice?.cancel(), []);
-      const { panel, renderDirective } = useDirectives(brain, meta?.directivesEnabled === true && !board?.boardSummaryOnly, onNavigate);
+      const { panel, renderDirective, directivesOpen, toggleDirectives, directiveStats } =
+        useDirectives(brain, meta?.directivesEnabled === true && !board?.boardSummaryOnly, onNavigate);
       const { list, id, turns, draft, busy, pending, error, expanded } = chat;
+      const [removal, setRemoval] = useState(null);
+      function askRemoval(row) {
+        const text = '确定删除问答「' + row.title + '」及全部消息？删除后无法恢复。';
+        // Browser views always use the board dialog. A non-DOM host can supply its own confirmation.
+        const { confirm:hostConfirm } = window.document ? {} : window;
+        if (hostConfirm) {
+          if (hostConfirm(text) === true) remove(row);
+          return;
+        }
+        setRemoval({ row, text });
+      }
       const log = useRef(null);
       useEffect(() => {
         if (!log.current) return;
@@ -310,7 +339,7 @@
       const sendLocked = locked || !!voice?.phase;
       const micLabel = recording ? '停止录音' : '语音输入';
       const newButton = h('button', { type:'button', className:'bb-btn bb-brain-new', disabled:locked, onClick:start }, '＋ 新建问答');
-      return h('div', { className:'bb-brain' + (panel ? ' bb-with-directives' : '') },
+      return h('div', { className:'bb-brain' + (panel ? ' bb-with-directives' : ''), 'data-directives-open':directivesOpen },
         h('div', { className:'bb-brain-mobile' },
           h('button', { type:'button', className:'bb-btn', 'aria-expanded':expanded, onClick:toggle },
             expanded ? '收起问答' : '最近问答', h(Icon, { name:'chevronRight', size:14 })), newButton),
@@ -325,14 +354,18 @@
                 h('small', null, new Date(row.updatedAt).toLocaleDateString('zh-CN', { timeZone:'Asia/Shanghai' }),
                   ' · ', Math.floor(row.turnCount / 2), ' 轮')),
               h('button', { type:'button', title:'删除问答', 'aria-label':'删除问答 ' + row.title,
-                disabled:locked, onClick:() => remove(row) }, h(Icon, { name:'x', size:15 }))))),
+                disabled:locked, onClick:() => askRemoval(row) }, h(Icon, { name:'x', size:15 }))))),
           h('div', { className:'bb-brain-sockets' },
             h('strong', null, h(Icon, { name:'plug', size:14 }), '已挂载大脑插座'),
             h('div', null, (meta.departments || []).map(brainDepartment).join('、') || '暂无部门',
               h('span', null, (meta.tools || []).length, panel ? ' 个工具' : ' 个只读工具')))),
         h('section', { className:'bb-brain-main', 'aria-label':'AI 公司大脑' },
           h('header', null, h('strong', null, 'AI 公司大脑'), h('span', { className:'bb-brain-note' },
-            panel ? '经营问答 · 交办需确认下发' : '经营问答 · 只读查询')),
+            panel ? '经营问答 · 交办需确认下发' : '经营问答 · 只读查询'),
+            panel && h('button', { type:'button', className:'bb-btn bb-directives-btn',
+              'aria-expanded':directivesOpen, onClick:toggleDirectives },
+              h(Icon, { name:'checklist', size:16 }), directivesOpen ? '收起交办栏' : '我下发的交办',
+              directivePills(directiveStats))),
           h('div', { className:'bb-brain-prompts' },
             ...(meta.quickPrompts || []).map(prompt => h('button', { key:prompt, type:'button', disabled:sendLocked,
               className:'bb-btn', onClick:() => send(prompt) }, prompt))),
@@ -364,5 +397,7 @@
               disabled:locked || (!!voice.phase && !recording), onClick:recording ? voice.stop : voice.begin },
               h(Icon, { name:recording ? 'stop' : 'mic', size:19 })),
             h('button', { type:'submit', className:'bb-btn', disabled:sendLocked || !draft.trim() },
-              pending ? '发送中…' : '发送'))), panel);
+              pending ? '发送中…' : '发送'))), panel,
+        removal && h(BoardConfirm, { text:removal.text, onCancel:() => setRemoval(null),
+          onConfirm:() => { setRemoval(null); remove(removal.row); } }));
     }
