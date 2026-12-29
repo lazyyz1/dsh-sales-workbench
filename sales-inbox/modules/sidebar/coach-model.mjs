@@ -21,9 +21,16 @@ const strategyRules = [
     instruction: '客户有异议：认同 → 反问 → 算账/换路径 → 给二选一的具体动作。算账只用已核实的信息。' },
 ];
 
+// OCR timestamps and titles are presentation metadata, never customer signals.
+export function unlinkedNotes(text) {
+  return (text ?? '').split(/\r?\n/).map(line => line.replace(/^\s*\[[^\]]*\]\s*/, ''))
+    .filter(line => !/^\s*(?:我方|销售|方向未知|方向不明)\s*[:：]/.test(line)).join('\n');
+}
+
 export function matchingStrategies(context) {
   const incoming = (context.messages ?? []).filter(row => row.direction === 'incoming' && row.text?.trim());
-  const notes = [context.pastedText, ...(context.screenshots ?? []), context.latestCall?.summary]
+  const pasted = context.replyMode && !context.customer ? unlinkedNotes(context.pastedText) : context.pastedText;
+  const notes = [pasted, ...(context.screenshots ?? []), context.latestCall?.summary]
     .filter(Boolean).flatMap(text => text.split(/\r?\n/))
     .filter(line => !/^\s*(?:我方|销售|方向未知)\s*[:：]/.test(line));
   const evidence = [...incoming.map(row => row.text), ...notes,
@@ -273,6 +280,7 @@ function chatParser(context, send, pricing) {
   let drafts = [];
   const previous=intent.shorten && context.turns?.at(-1)?.drafts;
   const detailed=intent.all || intent.products?.length>1 || /全部|各款|分别|详细|展开|逐项|清单|有哪些产品/.test(context.question);
+  const needsDraft = intent.required || (context.replyMode && !context.customer && intent.draft);
   const maxBody=intent.required ? 110 : detailed ? Infinity : 400;
   let sentences=0,ended=false;
   let buffer = '', answer = '', chars = 0, blockedText = false;
@@ -392,13 +400,13 @@ function chatParser(context, send, pricing) {
         const item=screenDraft(d.text,d.refs);
         return item && {...item,...(d.label && {label:d.label})};
       }).filter(Boolean);
-      if (!answer.trim() && !blockedText && intent.required && drafts.length) {
+      if (!answer.trim() && !blockedText && needsDraft && drafts.length) {
         answer='可以这样回。';
         await send('delta',{text:answer});
       }
       if (!answer.trim()) throw blockedText ? blocked() : invalidOutput();
       if (previous) drafts=shortenDrafts(context,previous,drafts,screenDraft);
-      if (!drafts.length && intent.required) {
+      if (!drafts.length && needsDraft) {
         const fallback=screenDraft(fallbackMessage(context));
         if (fallback) drafts.push(fallback);
       }

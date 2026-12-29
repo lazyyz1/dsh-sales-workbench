@@ -26,7 +26,7 @@ async function listen(server) {
   return server.address().port;
 }
 
-async function setup(t, { team = false, overrides = {}, fetchImpl, sandbox, voiceInput, now = () => Date.parse('2026-12-28T04:00:00Z') } = {}) {
+async function setup(t, { team = false, overrides = {}, fetchImpl, sandbox, voiceInput, screenshotVlm, now = () => Date.parse('2026-12-28T04:00:00Z') } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'boss-brain-'));
   const storage = initializeWorkbench(dataDir);
   const office = {employeeRoles:{}};
@@ -51,7 +51,7 @@ async function setup(t, { team = false, overrides = {}, fetchImpl, sandbox, voic
   });
   service = await startWorkbenchServer({ dataDir, clock:{now, setInterval:() => 0, clearInterval() {}},
     fetch:fetchImpl ?? (() => { throw Error('offline'); }),
-    config:{env, office, proxyToken, gateway, sandbox, voiceInput, port:0, cloud:true, syncDaemon:false,
+    config:{env, office, proxyToken, gateway, sandbox, voiceInput, ...(screenshotVlm && {screenshotVlm,mobileAi:{enabled:true}}), port:0, cloud:true, syncDaemon:false,
       company:{tenantKey:'tenant'}, createFeishuLogin:() => ({ teamAppId:() => 'app' })} });
   const direct = (path, options = {}) => send(service.origin, path, cookie,
     { ...options, headers:{ ...serviceHeaders, ...options.headers } });

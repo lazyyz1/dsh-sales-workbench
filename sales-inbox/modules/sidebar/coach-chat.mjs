@@ -9,7 +9,7 @@ import { batchStampsCurrent, chatMaterials, materialsCurrent, referencesCurrent,
 import { createCustomerAccess } from '../mobile-api/customer-access.mjs';
 import { assertSalesTenant, boundedText, fields, invalid, missing, mobileTenantRoute, parameters, readSnapshot, wrongMethod } from '../mobile-api/shared.mjs';
 import { changed, fingerprint } from './coach-chat-scope.mjs';
-import { listChats, readChat } from './coach-chat-store.mjs';
+import { chatModeFor, listChats, readChat } from './coach-chat-store.mjs';
 import { canAnswerWithoutLookup, suggestions, resolveIntent, understandingContext } from './coach-chat-intent.mjs';
 import { isOfficialPricingSource, pricingOptions, projectKnowledge, scanUnauthorizedPromises, screenUnauthorizedPromises } from './pricing-source-guard.mjs';
 import { matchingStrategies, screensCoachStream } from './coach-model.mjs';
@@ -31,19 +31,21 @@ function customerKey(value) {
 }
 
 export function parseChat(body) {
-  fields(body, ['requestId','question','pastedText','conversationId','customerId','batchIds','contextBatchIds','suggestionId','generation']);
-  const { customerId, batchIds = [], contextBatchIds = [], suggestionId, generation, conversationId } = body;
+  fields(body, ['requestId','mode','question','pastedText','conversationId','customerId','batchIds','contextBatchIds','suggestionId','generation']);
+  const { mode, customerId, batchIds = [], contextBatchIds = [], suggestionId, generation, conversationId } = body;
   const requestId = boundedText(body.requestId, 256);
   const question = boundedText(body.question === undefined ? '' : body.question, 2000, true);
   const pastedText = boundedText(body.pastedText === undefined ? '' : body.pastedText, 6000, true);
   if (customerId !== undefined) customerKey(customerId);
+  if (mode !== undefined && mode !== 'knowledge' && mode !== 'reply') throw invalid();
+  if (customerId && mode === 'knowledge') throw invalid();
   if (suggestionId !== undefined) boundedText(suggestionId, 128);
   if (generation !== undefined && (!Number.isSafeInteger(generation) || generation < 0)) throw invalid();
   if (!Array.isArray(batchIds) || !Array.isArray(contextBatchIds)) throw invalid();
   const ids = [...batchIds,...contextBatchIds];
   if (ids.length && !customerId || !ids.length && !question && !pastedText) throw invalid();
   for (const id of ids) boundedText(id, 256);
-  return { requestId, question, pastedText, customerId, batchIds, contextBatchIds, suggestionId, generation,
+  return { requestId, question, pastedText, customerId, mode, batchIds, contextBatchIds, suggestionId, generation,
     conversationId:conversationId === undefined ? undefined : boundedText(conversationId,128) };
 }
 
@@ -110,6 +112,8 @@ export async function answerChat({ options, personId, pricing=pricingOptions(opt
   lead, onSelection }) {
   const { generate, loadKnowledge, readProfile, understandingMs = 4500, timeoutMs = 60000 } = options;
   const { question, pastedText, customerId, suggestionId, generation, requestId } = input;
+  const chatMode = chatModeFor(input.mode, customerId);
+  const replyMode = chatMode === 'reply';
   const { messages, screenshots, turns, invalidated, version } = prepared;
   const products = (loadKnowledge.catalog?.() ?? readProfile?.()?.products ?? [])
     .filter(item=>isOfficialPricingSource(item,pricing)).map(({name,productId,aliases})=>({name,productId,aliases}));
@@ -117,7 +121,7 @@ export async function answerChat({ options, personId, pricing=pricingOptions(opt
   // 没有任何客户材料时照常查知识库，提示模型不要因缺画像拒答，并附上参考话术。
   const noProfile = !!customerId && !messages.length && !screenshots.length && !pastedText && !prepared.latestCall &&
     !prepared.layers?.longTermFacts.length && !Object.values(prepared.portrait ?? {}).some(field => field.value);
-  Object.assign(context, { mode:'chat', products, suggestionId, pastedText, ...(noProfile && {noProfile}) });
+  Object.assign(context, { mode:'chat', replyMode, products, suggestionId, pastedText, ...(noProfile && {noProfile}) });
   const status = stage => send('status', { stage });
   await check();
   open();
@@ -131,10 +135,10 @@ export async function answerChat({ options, personId, pricing=pricingOptions(opt
     if (error instanceof RequestError && ['MODEL_LIMIT','MODEL_PAUSED','SANDBOX_BLOCKED'].includes(error.code)) throw error;
   }
   await check();
-  const intent = resolveIntent(context, model, !model && customerId ? matchingStrategies(context) : []);
+  const intent = resolveIntent(context, model, !model && replyMode ? matchingStrategies(context) : []);
   status('searching');
   const result = privateQuery ? {knowledge:[],knowledgeStatus:'no-match'} : await whileActive(signal, () => sidebarKnowledge(loadKnowledge, {
-    ...pricing, messages, question, pastedText, coach:{ turns, screenshots, suggestionId, intent,hasCustomer:!!customerId },
+    ...pricing, messages, question, pastedText, coach:{ turns, screenshots, suggestionId, intent, replyMode, hasCustomer:!!customerId },
   }));
   await check();
   const { knowledgeStatus, sync, differences } = result;
@@ -142,10 +146,10 @@ export async function answerChat({ options, personId, pricing=pricingOptions(opt
     intent:{ ...intent, products:result.products || [] } });
   const missingFact=result.hit===false && !customerId && !intent.required && !canAnswerWithoutLookup(context);
   const blocked=privateQuery || result.privateQuery || missingFact || differences?.length;
-  // 双专区共用 chat，只有明确带客户的聊单才召回内部案例和打法。
-  const selection = customerId && !blocked && selectCoachTactics(options,pricing,{...context,
+  // 只有聊单可召回内部打法，未关联客户的材料不能当作 CRM 事实。
+  const selection = replyMode && !blocked && selectCoachTactics(options,pricing,{...context,
     signalMessages:prepared.signalMessages,guard:prepared.guard,policy:prepared.policy,
-    intent:{...intent,products:result.products?.length ? result.products : intent.products}},lead,personId);
+    intent:{...intent,products:result.products?.length ? result.products : intent.products}},lead ?? null,personId);
   if (selection) onSelection?.(selection);
   const modelContext = withCoachTactics(context,selection);
   const {knowledge} = modelContext;
@@ -207,7 +211,7 @@ export async function answerChat({ options, personId, pricing=pricingOptions(opt
     send('meta',meta);
   }
   const references = (result.stamps ?? []).filter(([ref]) => used.has(ref));
-  return { meta, user, answer:{ messageId:randomUUID(), ...answer }, excluded:prepared.excluded,
+  return { mode:chatMode, meta, user, answer:{ messageId:randomUUID(), ...answer }, excluded:prepared.excluded,
     ...(selection && {tacticStamps:selection.stamps}),
     ...(differences?.length && {conflict:true}),
     products:result.products, references, reports:customerAmounts(context,pricing),

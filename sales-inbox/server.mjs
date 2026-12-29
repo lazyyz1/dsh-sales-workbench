@@ -21,7 +21,7 @@ import { createFollowupBridgeServer, followupBridgePath } from './followup-bridg
 import { audioBridgePath, createAudioBridgeServer } from './audio-bridge.mjs';
 import { createSiliconFlowTranscription } from './siliconflow-asr.mjs';
 import { createDoubaoAsr } from './doubao-asr.mjs';
-import { salesVoicePath } from './modules/voice-input/contract.mjs';
+import { coachUpload } from './modules/sidebar/coach-upload.mjs';
 import { withRequestPeer } from './core/trusted-web.mjs';
 import { createBossBoardPluginService, desktopOriginHeader, loadConfiguredHttpDepartments } from '../boss-board/service.mjs';
 import { bossBoardApiPaths, bossBoardApiPath, bossBoardSalesApiPath, bossBoardSummaryPath } from '../boss-board/board.mjs';
@@ -249,7 +249,7 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
         result.headers.set('X-Content-Type-Options', 'nosniff');
       }
       if (req.method === 'POST' && !req.complete &&
-          (path === recordingUploadPath || mobileRecordingUploadPath.test(path) || isBossVoicePath(path) || path === salesVoicePath)) {
+          (path === recordingUploadPath || mobileRecordingUploadPath.test(path) || isBossVoicePath(path) || coachUpload(path))) {
         await discardRecordingTail(req, res);
       }
       await writeResponse(res, result, req.method);

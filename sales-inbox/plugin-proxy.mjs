@@ -1,3 +1,4 @@
+import { salesCoachScreenshotPath } from './modules/sidebar/coach-upload.mjs';
 import { MOBILE_API_PREFIX, MOBILE_BEARER_PATTERN } from './modules/shared/contracts.mjs';
 import { bossSalesPath } from './platform/boss-board.mjs';
 import { gzipSync } from 'node:zlib';
@@ -42,6 +43,8 @@ export function createWorkbenchProxy(address, token, fetchImpl = fetch,
       const value = request?.headers.get(name);
       if (value) headers.set(name, value);
     }
+    if (incoming.pathname === salesCoachScreenshotPath && request?.headers.has('x-sales-employee-id'))
+      headers.set('x-sales-employee-id', request.headers.get('x-sales-employee-id'));
     const salesBoard = incoming.pathname === bossSalesPath;
     const authorization = request?.headers.get('authorization');
     if (!manager && authorization != null && (salesBoard || incoming.pathname.startsWith(MOBILE_API_PREFIX + '/'))) {

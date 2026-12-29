@@ -10,7 +10,7 @@ import { clientSignal, uploadStream } from './node-http.mjs';
 import { BOSS_BRAIN_AUTH_HEADER, BOSS_BRAIN_BODY_LIMIT, BOSS_VOICE_BODY_LIMIT, BRAIN_CONTEXT_HEADER, bossMethods,
   isBossBusinessApiPath, isBossVoicePath, isSalesDirectivesPath, isDirectCorePath, isJson, isWav } from './modules/brain/contract.mjs';
 import { employeeCookie } from './modules/brain/auth.mjs';
-import { salesVoicePath, VOICE_INPUT_MAX_BYTES } from './modules/voice-input/contract.mjs';
+import { coachUpload, salesCoachScreenshotPath } from './modules/sidebar/coach-upload.mjs';
 import { recordingPath, recordingUploadPath, recordingMediaPath, maxRecordingBytes } from './recording-media.mjs';
 import { asrSourcePath } from './doubao-asr.mjs';
 import { mobileRecordingUploadPath, mobileScreenshotPath } from './modules/mobile-api/recording-links.mjs';
@@ -482,8 +482,11 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       const spa = mobilePage(url.pathname) && ['GET', 'HEAD'].includes(req.method);
       const teamHistory = url.pathname === TEAM_COHORT_HISTORY_PATH;
       const directives = isSalesDirectivesPath(url.pathname);
-      const voice = url.pathname === salesVoicePath;
-      if ((directives || voice) && ((req.method !== 'GET' && req.headersDistinct.origin?.length !== 1) ||
+      const binary = coachUpload(url.pathname);
+      const coachScreenshot = url.pathname === salesCoachScreenshotPath;
+      if (coachScreenshot && req.method !== 'POST') return reply(res,405,'仅支持提交','METHOD_NOT_ALLOWED');
+      if (coachScreenshot && url.search) return reply(res,400,'不接收查询参数','INVALID_ARGUMENT');
+      if ((directives || binary) && ((req.method !== 'GET' && req.headersDistinct.origin?.length !== 1) ||
           req.headers['sec-fetch-site']?.split(',').some(s => s.trim().toLowerCase() === 'cross-site')))
         return reply(res,403,'请在当前工作台内操作','FORBIDDEN_SCOPE');
       if (directives && req.method === 'GET' && (Number(req.headers['content-length']) || req.headers['transfer-encoding']))
@@ -540,7 +543,7 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
         if (req.headers['if-none-match']) requestHeaders.set('if-none-match', req.headers['if-none-match']);
       }
       const browserCookies = (req.headers.cookie || '').split(';').map(value => value.trim());
-      if ((readTools || directives || voice) && browserCookies.filter(value => /^sales_workbench\s*(?:=|$)/.test(value)).length > 1)
+      if ((readTools || directives || binary) && browserCookies.filter(value => /^sales_workbench\s*(?:=|$)/.test(value)).length > 1)
         return reply(res,403,'请使用唯一的电脑登录会话','FORBIDDEN_SCOPE');
       const sessions = browserCookies.filter(value => /^(sales_workbench|sales_feishu_flow)=[A-Za-z0-9_-]{32}$/.test(value) ||
           oauthProvider && /^sales_mobile_oauth=[A-Za-z0-9_-]{1,256}$/.test(value) ||
@@ -571,14 +574,18 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       const media = screenshotMedia || url.pathname === recordingMediaPath || mobileRoute?.path === MOBILE_API_PREFIX + '/customers/:id/recording-media';
       if (media && req.headers.range) requestHeaders.set('range', req.headers.range);
       let body;
-      if (voice) {
-        if (!isWav(req.headers['content-type'])) return reply(res, 415, '请提交 WAV 语音', 'UNSUPPORTED_MEDIA_TYPE');
-        if (Number(req.headers['content-length']) > VOICE_INPUT_MAX_BYTES) {
+      if (binary) {
+        if (coachScreenshot && !mobileBearer) return reply(res,401,'请重新登录','MOBILE_SESSION_INVALID');
+        if (coachScreenshot && req.headers['x-sales-employee-id'] !== undefined)
+          requestHeaders.set('x-sales-employee-id', req.headers['x-sales-employee-id']);
+        const mime = binary.mime(req.headers['content-type']);
+        if (!mime) return reply(res, 415, binary.unsupported, 'UNSUPPORTED_MEDIA_TYPE');
+        if (Number(req.headers['content-length']) > binary.limit) {
           await discardRecordingTail(req, res);
           res.shouldKeepAlive = false;
-          return reply(res, 413, '语音文件过大', 'VOICE_TOO_LARGE');
+          return reply(res, 413, binary.sizeMessage, binary.tooLarge);
         }
-        requestHeaders.set('content-type', 'audio/wav');
+        requestHeaders.set('content-type', mime);
         requestHeaders.set('origin', upstream);
       } else if (screenshot) {
         if (!/^multipart\/form-data(?:\s*;|$)/i.test(req.headers['content-type'] || '')) return reply(res, 415, '提交格式有误');
@@ -624,18 +631,18 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       const controller = new AbortController();
       res.on('close', () => { if (!res.writableEnded) controller.abort(); });
       if (res.destroyed) return;
-      const timeout = coach ? DEFAULT_LIMITS.sseTimeoutMs : upload ? 600000 : screenshot ? 150000 : 90000;
+      const timeout = binary?.timeout ?? (coach ? DEFAULT_LIMITS.sseTimeoutMs : upload ? 600000 : screenshot ? 150000 : 90000);
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(timeout)]);
       const forward = requestBody => fetchImpl(upstream + path, {
         method: req.method === 'HEAD' && !media && !spa ? 'GET' : req.method, headers: requestHeaders, body: requestBody,
-        ...((upload || screenshot || voice) && { duplex: 'half' }),
+        ...((upload || screenshot || binary) && { duplex: 'half' }),
         redirect: 'manual', signal,
       }, { peer: ip, publicUrl: url });
-      const result = screenshot || voice ? await forwardLimitedUpload(req, controller, signal, forward,
-        voice ? VOICE_INPUT_MAX_BYTES : DEFAULT_LIMITS.screenshotRequestMaxBytes) : await forward(body);
-      if (!result && (screenshot || voice)) {
+      const result = screenshot || binary ? await forwardLimitedUpload(req, controller, signal, forward,
+        binary?.limit ?? DEFAULT_LIMITS.screenshotRequestMaxBytes) : await forward(body);
+      if (!result && (screenshot || binary)) {
         res.shouldKeepAlive = false;
-        return reply(res, 413, '提交内容过长', voice ? 'VOICE_TOO_LARGE' : 'BODY_TOO_LARGE');
+        return reply(res, 413, binary?.sizeMessage ?? '提交内容过长', binary?.tooLarge ?? 'BODY_TOO_LARGE');
       }
       if (upload && !req.complete) await discardRecordingTail(req, res);
       if (isWecomReturn && result.status === 303) {

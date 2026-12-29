@@ -1,4 +1,5 @@
-import { salesVoicePath, VOICE_INPUT_MAX_BYTES, isWavContentType } from '../voice-input/contract.mjs';
+import { coachUpload } from '../sidebar/coach-upload.mjs';
+import { VOICE_INPUT_MAX_BYTES, isWavContentType } from '../voice-input/contract.mjs';
 
 export const BOSS_BRAIN_BODY_LIMIT = 16 * 1024;
 export const BOSS_VOICE_BODY_LIMIT = VOICE_INPUT_MAX_BYTES;
@@ -18,7 +19,7 @@ export const isBossBusinessApiPath = path => isBossBrainPath(path) || isBossDire
 export const salesDirectivesRoot = '/sales/m-api/directives';
 export const isSalesDirectivesPath = path => under(path, salesDirectivesRoot);
 // Only the boss namespace uses the dedicated Cookie proxy.
-export const isDirectCorePath = path => isBossBusinessApiPath(path) || isSalesDirectivesPath(path) || path === salesVoicePath;
+export const isDirectCorePath = path => isBossBusinessApiPath(path) || isSalesDirectivesPath(path) || Boolean(coachUpload(path));
 
 export function conflictsWithProxyToken(token, env, ...otherTokens) {
   return Boolean(token && [...otherTokens, env.DSH_SALES_CORE_PROXY_TOKEN, env.DSH_SALES_ASR_BRIDGE_TOKEN,

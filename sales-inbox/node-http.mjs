@@ -78,7 +78,7 @@ export function localRequest(request, protocol = 'http:', trustedOrigins = [], r
   }
   return withRequestPeer(new Request(origin + request.url, {
     method, headers: sanitizedHeaders(headers), signal: response ? clientSignal(request, response) : undefined,
-    // Direct Core paths include both WAV endpoints. Keep the socket open for a byte-limit rejection.
+    // Direct Core paths include WAV and ephemeral screenshot uploads. Keep the socket open for a byte-limit rejection.
     ...(!['GET', 'HEAD'].includes(method) ? { body: isDirectCorePath(path) || path === recordingUploadPath || mobileRecordingUploadPath.test(path)
       ? uploadStream(request) : Readable.toWeb(request), duplex: 'half' } : {}),
   }), socket.remoteAddress);

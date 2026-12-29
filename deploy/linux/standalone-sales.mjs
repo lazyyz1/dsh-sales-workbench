@@ -10,7 +10,7 @@ import { createWorkbenchProxy } from '../../sales-inbox/plugin-proxy.mjs';
 import { DEFAULT_LIMITS, MATERIAL_FOCUS_PATH, OVERNIGHT_CARD_PATH, PRIVATE_REVIEW_PATTERN, MOBILE_BEARER_PATTERN } from '../../sales-inbox/modules/shared/contracts.mjs';
 import { directiveParam, salesWorkbenchPath } from '../../sales-inbox/core/team.mjs';
 import { uploadStream } from '../../sales-inbox/node-http.mjs';
-import { salesVoicePath, VOICE_INPUT_MAX_BYTES, isWavContentType } from '../../sales-inbox/modules/voice-input/contract.mjs';
+import { coachUpload, salesCoachScreenshotPath } from '../../sales-inbox/modules/sidebar/coach-upload.mjs';
 
 const files = new Map([
   ['/', ['index.html', 'text/html']],
@@ -41,8 +41,10 @@ export function createStandaloneSales({ coreUrl, coreProxyToken, fetchImpl, chec
     const { pathname:path, searchParams:params } = url;
     const method = req.method;
     const directives = isSalesDirectivesPath(path);
-    const voice = path === salesVoicePath;
-    if ((directives || voice) && ((method !== 'GET' && req.headersDistinct.origin?.length !== 1) ||
+    const binary = coachUpload(path);
+    if (path === salesCoachScreenshotPath && method !== 'POST') return fail(res,405,'METHOD_NOT_ALLOWED','仅支持提交');
+    if (path === salesCoachScreenshotPath && url.search) return fail(res,400,'INVALID_ARGUMENT','不接收查询参数');
+    if ((directives || binary) && ((method !== 'GET' && req.headersDistinct.origin?.length !== 1) ||
         req.headers['sec-fetch-site']?.split(',').some(s => s.trim().toLowerCase() === 'cross-site') ||
         (req.headers.cookie || '').split(';').filter(c => /^\s*sales_workbench\s*(?:=|$)/.test(c)).length > 1))
       return fail(res,403,'FORBIDDEN_SCOPE','请在当前工作台内操作');
@@ -120,15 +122,16 @@ export function createStandaloneSales({ coreUrl, coreProxyToken, fetchImpl, chec
       'sec-fetch-site','content-encoding','x-sales-recording-metadata']) {
       if (req.headers[key]) headers.set(key,req.headers[key]);
     }
-    if (voice) {
-      if (!isWavContentType(req.headers['content-type']))
-        return fail(res,415,'UNSUPPORTED_MEDIA_TYPE','请提交 WAV 语音');
-      if (Number(req.headers['content-length']) > VOICE_INPUT_MAX_BYTES) {
+    if (binary) {
+      const mime = binary.mime(req.headers['content-type']);
+      if (!mime) return fail(res,415,'UNSUPPORTED_MEDIA_TYPE',binary.unsupported);
+      if (Number(req.headers['content-length']) > binary.limit) {
         await discardRecordingTail(req, res);
         res.shouldKeepAlive = false;
-        return fail(res,413,'VOICE_TOO_LARGE','语音文件过大');
+        return fail(res,413,binary.tooLarge,binary.sizeMessage);
       }
-      headers.set('content-type','audio/wav');
+      headers.set('content-type',mime);
+      if (path === salesCoachScreenshotPath) headers.set('x-sales-employee-id',identity.personId);
     } else if (withBody && !route.upload) {
       const type = req.headers['content-type'] || '';
       if (!(route.screenshot ? /^multipart\/form-data\s*;/i : /^application\/json(?:\s*;|$)/i).test(type))
@@ -143,15 +146,16 @@ export function createStandaloneSales({ coreUrl, coreProxyToken, fetchImpl, chec
       return fail(res,413,'BODY_TOO_LARGE','提交内容过长');
     }
     // Never pass a Harness service credential or privileged request mode to the business API.
+    const signal = binary?.timeout ? AbortSignal.any([controller.signal, AbortSignal.timeout(binary.timeout)]) : controller.signal;
     const send = bytes => forward({ path,access:'team' },new Request(url, {
-      method:frame ? 'GET' : method, headers, signal:controller.signal,
+      method:frame ? 'GET' : method, headers, signal,
       ...(withBody && {body:bytes ?? uploadStream(req),duplex:'half'}),
     }),false);
-    const upstream = voice ? await forwardLimitedUpload(req, controller, controller.signal, send, VOICE_INPUT_MAX_BYTES)
+    const upstream = binary ? await forwardLimitedUpload(req, controller, signal, send, binary.limit)
       : await send(body);
-    if (voice && !upstream) {
+    if (binary && !upstream) {
       res.shouldKeepAlive = false;
-      return fail(res,413,'VOICE_TOO_LARGE','语音文件过大');
+      return fail(res,413,binary.tooLarge,binary.sizeMessage);
     }
     if (route.upload && !req.complete) await discardRecordingTail(req, res);
     else if (!req.complete) req.resume();

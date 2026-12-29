@@ -20,7 +20,8 @@ export function evidenceActor({ actor, person, session, ownerTenantFor, customer
 
 export function createMobileEvidence({ enqueuePrivateReview, storage, folder, tenantKey, env, screenshotVlm, uploadFeedback, mobileAi, modelOptions, ai, sandbox, fetchImpl, now,
   queueDossier, reconcileAutoStage, onRedlineAlert, onRedlineResolve, reviewOwnerForCard, resolveSalesTask }) {
-  const { requireVlm, parse } = createScreenshotVlm({ screenshotVlm, mobileAi, modelOptions, fetchImpl, ai, sandbox });
+  const screenshotParser = createScreenshotVlm({ screenshotVlm, mobileAi, modelOptions, fetchImpl, ai, sandbox });
+  const { requireVlm, parse } = screenshotParser;
   let pool;
   const byConnection = new WeakMap();
   const pending = new Set();
@@ -131,7 +132,7 @@ export function createMobileEvidence({ enqueuePrivateReview, storage, folder, te
     submittedMessages: (lead,since) => forLead(lead, (db,...args) =>
       decorateCalls(db,...args,readChatMessages(db,...args,since)), []),
     lastScreenshotAt: lead => forLead(lead, lastScreenshotCommit, null),
-    services, snapshot, confirmedBatch, assertCanWrite, requireVlm, screenshot,
+    services, snapshot, confirmedBatch, assertCanWrite, requireVlm, screenshot, screenshotParser,
     start() {
       const { redline, jobs } = services();
       if (lifetime.signal.aborted) lifetime = new AbortController();

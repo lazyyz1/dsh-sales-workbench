@@ -8,6 +8,14 @@
 
 与老板入口共用每人每 60 秒 12 次限制。错误为 400 `VOICE_INVALID_AUDIO`、413 `VOICE_TOO_LARGE`、415 `UNSUPPORTED_MEDIA_TYPE`、422 `VOICE_EMPTY`、429 `RATE_LIMITED`、503 `VOICE_UNAVAILABLE`（含沙箱和暂停）或 `VOICE_ASR_UNAVAILABLE`。
 
+## 临时聊天截图识别（阶段 1 本地候选）
+
+`POST /sales/m-api/coach/screenshot-ocr` 仅接受电脑、企微侧栏及飞书手机销售 Bearer，电脑端还须匹配父登录 Cookie。模型调用前后复核票据、租户、本人及销售资格，途中失权返回 403 `MOBILE_SCOPE_FORBIDDEN`。无查询参数。直接发送一张 PNG、JPEG 或 WebP 的二进制内容，最多 6 MiB。支持 `image/png`、`image/jpeg`、`image/jpg`、`image/webp`，校验文件头。每租户每人共用 60 秒滑动窗口，最多 12 次。
+
+成功返回 200 JSON `{schemaVersion:1,title,messageCount,text,messages:[{direction,text,time?}]}`，响应为 `private, no-store`。文字最多 6,000 个 Unicode 码点，含可选聊天对象标题、时间和客户、我方或方向不明的标识。图片仅在内存处理，调用截图模型后清零缓冲，不建批次、不写数据库或磁盘、不计有效沟通或电话。临时识别用量仅在当前进程内计入模型日限额。另行提交文字到对话接口时沿用军师历史保留规则。
+
+格式或文件头无效返回 400 `COACH_SCREENSHOT_INVALID_IMAGE`，过大返回 413 `COACH_SCREENSHOT_TOO_LARGE`，媒体类型不支持返回 415 `UNSUPPORTED_MEDIA_TYPE`，未识别到聊天文字返回 422 `COACH_SCREENSHOT_EMPTY`，请求过频返回 429 `RATE_LIMITED`。
+
 ## 对话式军师
 
 四个接口均使用手机 Bearer，允许销售岗位有效的 `sales_pc`、`sales_wecom` 及一人一号试点的 `sales_feishu` 会话，禁止老板会话。每次按当前租户、员工、会话类型、绑定及授权版本隔离。带客户时经 `customer-access.mjs` 重判负责人、客户状态与勿扰。登录过期、撤权、转交、删除或勿扰时中断回答。军师仅提供建议，不写客户、跟进或发送记录。
@@ -26,10 +34,13 @@
 |---|---|
 | `requestId` | 必填非空字符串，至多 256 码点。同一轮重试保持请求体不变 |
 | `question`、`pastedText` | 可选字符串，分别最多 2,000、6,000 个 Unicode 码点。问题、粘贴文本、批次至少一项非空 |
-| `customerId` | 可选，传正式客户 ID。无客户时省略，禁止带入截图批次。通用模式只用本会话、当轮粘贴资料和业务知识 |
+| `mode` | 可选，仅 `knowledge` 或 `reply`。省略时有客户为回复，无客户为知识问答。绑定客户禁止指定知识问答 |
+| `customerId` | 可选，传正式客户 ID。无客户时省略，禁止带入截图批次。知识问答只用本会话、当轮粘贴资料和业务知识 |
 | `batchIds`、`contextBatchIds` | 可选数组，按下方客户军师的确认回执、绑定、撤销规则校验并合并 |
-| `conversationId` | 首轮省略，此后带回。首轮确定客户或通用模式，后续每轮保持一致。切客须新建 |
+| `conversationId` | 首轮省略，此后带回。首轮确定客户和模式，后续每轮保持一致。换客或切换模式须新建，否则返回 409 `COACH_CONVERSATION_MISMATCH` |
 | `suggestionId`、`generation` | 可选，推荐问题 ID 仅作场景提示，仍需提交问题或材料。非负安全整数 generation 原样回传 |
+
+阶段 1 本地候选允许无客户时显式传 `mode:"reply"`，续聊每轮都要传。将识别结果的 `text` 作为 `pastedText` 提交，可省略问题。按原授权和开关检索官方知识及内部打法，结合本次对话分析并拟写 1–3 条微信回复。无产品命中仍可分析材料，禁止查客户档案、泄露内部案例或以其核价。未核实的报价替换为 `［待核价］`。知识问答不召回内部打法，带客户仍须核对本人权限和勿扰。
 
 | 事件 | 内容 |
 |---|---|
@@ -51,7 +62,7 @@
 
 销售自己查价可查看有依据的标准价格。对客报价的时机和条件按当前知识库销售原则执行。未破冰、高客单和定制标签只作背景，不能据此一律遮掉草稿中有依据的官方报价。正文可解释禁语，不可建议销售作违规承诺。
 
-正文先给结论，一般约 200 字以内。列全部产品、逐项比较或明确要求详述时可以分段展开。事实回答可无草稿。未选客户，或所选客户还没有画像、聊天、录音和本轮补充材料时，照常检索知识库作答，并可附 1–2 条参考话术，没有引用本轮知识原文的话术会被丢弃。寒暄、改写上文或销售说明不要话术时不附。明确要求“怎么回”“帮我写”等话术时，正文只给一两句思路，`answer.drafts` 提供 1–3 条可发送的短消息，每条至多 500 码点。限长时按完整句交付，分号和换行用于核价分段，不能把列表引子单独留在结尾。用下一句核实的起步报价与核定条件一并取舍。
+正文先给结论，一般约 200 字以内。列全部产品、逐项比较或明确要求详述时可以分段展开。事实回答可无草稿。知识问答，或所选客户还没有画像、聊天、录音和本轮补充材料时，照常检索知识库作答，并可附 1–2 条参考话术，没有引用本轮知识原文的话术会被丢弃。寒暄、改写上文或销售说明不要话术时不附。明确要求“怎么回”“帮我写”等话术时，正文只给一两句思路，`answer.drafts` 提供 1–3 条可发送的短消息，每条至多 500 码点。限长时按完整句交付，分号和换行用于核价分段，不能把列表引子单独留在结尾。用下一句核实的起步报价与核定条件一并取舍。
 
 改短上一轮草稿时按原条数和总长度分配篇幅，目标总长不超过原来的 65%，每条至多 100 字。可以合并，但应保留各条要点。正文不预报最终条数，实际内容以 `answer.drafts` 为准。改短涉及原稿中的报价时按产品重新查现行价。漏写草稿时服务端本地补写，不追加模型调用。明确不要草稿、查受限档案或知识报价冲突时不给草稿。
 
@@ -85,11 +96,11 @@ Markdown 标题中的序号只用于排版。标题、上下文、倒装、列�
 
 ### GET /sales/m-api/coach/conversations
 
-可选查询 `customerId`、`cursor`、`limit`。空客户筛选表示所有本人可访问的会话。默认 20 条，最多 50 条，按更新时间倒序，下一页沿用同一筛选并原样传回 cursor。返回 `{items:[{conversationId,title,customerId,customerName,updatedAt}],nextCursor}`，无客户时两个客户字段为 null，末页 nextCursor 为 null。时间为 ISO 8601。
+可选查询 `customerId`、`cursor`、`limit`。空客户筛选表示所有本人可访问的会话。默认 20 条，最多 50 条，按更新时间倒序，下一页沿用同一筛选并原样传回 cursor。返回 `{items:[{conversationId,mode,title,customerId,customerName,updatedAt}],nextCursor}`，无客户时两个客户字段为 null，末页 nextCursor 为 null。时间为 ISO 8601。
 
 ### GET /sales/m-api/coach/conversations/:id
 
-不存在或不再可访问统一 404。返回 `{conversationId,title,customerId,customerName,messages}`，消息由早到晚排列。
+不存在或不再可访问统一 404。返回 `{conversationId,mode,title,customerId,customerName,messages}`，消息由早到晚排列。列表和详情均返回模式，历史记录缺少模式时，有客户推断为 `reply`，无客户推断为 `knowledge`。
 
 - 提问为 `{messageId,role:"user",text,attachments:{pastedChars,screenshotCount},at}`。粘贴只记码点数，截图记录当轮去重后的批次数。历史不存粘贴和截图原文。
 - 回答为 `{messageId,role:"assistant",text,refs,knowledge,priceVerification,quotes?,nextStep?,drafts,at,stale?}`。该轮材料或引用失效标记 `stale:true`，只读，草稿返回空数组，禁止复制或发送。受影响的问答不进入下一轮理解、检索或回答。幂等重放仍须复核原轮依据。

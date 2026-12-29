@@ -33,11 +33,14 @@ export function previousTurns(rows) {
   return history;
 }
 
+export const chatModeFor = (mode, customerId) => mode || (customerId ? 'reply' : 'knowledge');
+
 export function beginChat(storage, now, identity, input) {
   const scope = owner(identity);
   const key = fingerprint([scope, input.requestId]);
   const hash = fingerprint(input);
   const customerId = input.customerId ?? null;
+  const chatMode = chatModeFor(input.mode, customerId);
   const lease = randomUUID();
   const write = fn => storage.transaction(() => storage.read(fn));
   return write(db => {
@@ -51,10 +54,12 @@ export function beginChat(storage, now, identity, input) {
     if (request?.lease) throw busy();
     const conversationId = request?.conversation_id ?? input.conversationId ?? randomUUID();
     // 先核对归属，禁止无客户请求加载另一模式的任何正文。
-    const head = db.prepare(`SELECT customer_id,lease FROM coach_chat_turns WHERE scope=? AND conversation_id=?
+    const head = db.prepare(`SELECT customer_id,lease,json_extract(body, '$.mode') AS mode FROM coach_chat_turns WHERE scope=? AND conversation_id=?
       ORDER BY id DESC LIMIT 1`).get(scope, conversationId);
     if (input.conversationId && (!head || head.customer_id !== customerId)) throw mismatch();
+    // A leased row has no body yet. Never infer its mode from a null customer.
     if (head?.lease) throw busy();
+    if (input.conversationId && chatModeFor(head.mode, head.customer_id) !== chatMode) throw mismatch();
     if (request) {
       const saved = unpack(db.prepare('SELECT body,at FROM coach_chat_turns WHERE request_key=?').get(key));
       return { conversationId, saved, release() {} };
@@ -100,14 +105,14 @@ export function listChats(db, now, identity, { customerId, cursor, limit }, visi
     SELECT conversation_id, customer_id, min(id) first, max(id) last FROM coach_chat_turns
     WHERE scope=? AND at>? AND body IS NOT NULL AND (? IS NULL OR customer_id=?)
     GROUP BY conversation_id
-  ) SELECT g.conversation_id,g.customer_id,g.last,t.at,json_extract(f.body,'$.user.text') question
+  ) SELECT g.conversation_id,g.customer_id,g.last,t.at,json_extract(t.body,'$.mode') AS mode,json_extract(f.body,'$.user.text') question
     FROM groups g JOIN coach_chat_turns f ON f.id=g.first JOIN coach_chat_turns t ON t.id=g.last
     WHERE (t.at,t.id)<(?,?) ORDER BY t.at DESC,t.id DESC`);
   for (const row of rows.iterate(owner(identity), now-retention, customerId || null, customerId || null, time, id)) {
     const lead = row.customer_id ? visible(row.customer_id) : null;
     if (row.customer_id && !lead) continue;
     if (items.length === count) return { items, nextCursor:last };
-    items.push({ conversationId:row.conversation_id, title:titleOf(row.question), customerId:row.customer_id,
+    items.push({ conversationId:row.conversation_id, mode:chatModeFor(row.mode, row.customer_id), title:titleOf(row.question), customerId:row.customer_id,
       customerName:lead?.name ?? null, updatedAt:new Date(row.at).toISOString() });
     last = row.at + '-' + row.last;
   }
@@ -116,7 +121,7 @@ export function listChats(db, now, identity, { customerId, cursor, limit }, visi
 
 export function readChat(db, now, identity, conversationId, visible) {
   const scope = owner(identity);
-  const head = db.prepare(`SELECT customer_id FROM coach_chat_turns WHERE scope=? AND conversation_id=?
+  const head = db.prepare(`SELECT customer_id,json_extract(body, '$.mode') AS mode FROM coach_chat_turns WHERE scope=? AND conversation_id=?
     AND body IS NOT NULL AND at>? LIMIT 1`).get(scope,conversationId,now-retention);
   if (!head) throw missing();
   const customerId = head.customer_id;
@@ -124,5 +129,5 @@ export function readChat(db, now, identity, conversationId, visible) {
   if (customerId && !lead) throw missing();
   const rows = db.prepare(`SELECT at,body FROM coach_chat_turns WHERE scope=? AND conversation_id=?
     AND body IS NOT NULL AND at>? ORDER BY id`).all(scope,conversationId,now-retention).map(unpack);
-  return { conversationId, title:titleOf(rows[0].user.text), customerId, customerName:lead?.name ?? null, rows, lead };
+  return { conversationId, mode:chatModeFor(head.mode, customerId), title:titleOf(rows[0].user.text), customerId, customerName:lead?.name ?? null, rows, lead };
 }

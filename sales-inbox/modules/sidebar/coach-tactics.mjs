@@ -5,17 +5,22 @@ import { isPlaybookDocFresh } from '../playbook/feishu-sync.mjs';
 import { futurePlans } from '../private-review/access.mjs';
 import { tacticLinksCurrent } from '../tactics/index.mjs';
 import { changed, fingerprint } from './coach-chat-scope.mjs';
-import { matchingStrategies } from './coach-model.mjs';
+import { matchingStrategies, unlinkedNotes } from './coach-model.mjs';
 import { enforceContact } from './coach-facts.mjs';
 import { tacticOutputAllowed } from './pricing-source-guard.mjs';
 
 const isPlaybook=stamp=>stamp.startsWith('pb:');
 
-export function selectCoachTactics(options,pricing,context,lead,personId) {
+export function selectCoachTactics(options,pricing,context,customer,personId) {
   const {storage,sourceEnv,ratingFor,now=Date.now}=options;
   const {tenantKey}=pricing;
   const useLegacy=coachTacticsEnabled(sourceEnv), usePlaybook=coachPlaybookEnabled(sourceEnv,personId);
   if (!pricing.pricingSourceGuard || !pricingSourceGuardEnabled(sourceEnv) || !tenantKey || !(useLegacy || usePlaybook)) return;
+  // Projection helpers use their no-lead defaults. Pasted chat is a search hint only.
+  const lead = customer ?? undefined;
+  const hints = !lead && context.replyMode
+    ? {...context,question:[context.question,unlinkedNotes(context.pastedText)].filter(Boolean).join('\n')}
+    : context;
   const rating=lead && ratingFor?.(lead);
   const strategies=matchingStrategies(context);
   return storage.read(db=>{
@@ -28,10 +33,10 @@ export function selectCoachTactics(options,pricing,context,lead,personId) {
         reviewSource:{layers:{messages},guard:context.guard,policy:context.policy},
         futurePlansByPurchase:lead?.id ? futurePlans(db,tenantKey,lead,rating,at) : []});
       enforceContact({guard:contactProjection});
-      signals=extractVerifiedCustomerSignals({...context,messages,lead,rating,strategies,now:at,allowQuestionFallback:!lead});
+      signals=extractVerifiedCustomerSignals({...hints,messages,lead,rating,strategies,now:at,allowQuestionFallback:!lead});
     }
     const selection=selectMergedInternalGuidance({db,sourceEnv,tenantKey,personId,consumer:'coach',
-      context:{...context,strategies},lead,rating,contactProjection,signals,pricingUnavailable,now:at});
+      context:{...hints,strategies},lead,rating,contactProjection,signals,pricingUnavailable,now:at});
     if (selection.parts.internalTactics.length) {
       if (options.restrictionPolicy) selection.policyStamp=policyStamp(options);
       return selection;

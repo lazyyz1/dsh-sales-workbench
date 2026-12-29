@@ -85,6 +85,12 @@
 			}
 			import sales_recording_gateway
 		}
+		handle /sales/m-api/coach/screenshot-ocr {
+			request_body {
+				max_size 6291456
+			}
+			import sales_gateway
+		}
 		handle /sales/m-api/customers/*/screenshots {
 			request_body {
 				max_size 67108864

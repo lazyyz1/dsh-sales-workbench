@@ -17,7 +17,7 @@ import { COHORT_REVIEW_PATH, MATERIAL_FOCUS_PATH, OVERNIGHT_CARD_PATH, PRIVATE_R
 import { isReadToolsPath } from '../../sales-inbox/modules/read-tools/registry.mjs';
 import { forwardBossBusiness, inReadToolsNamespace, readToolRequestError } from '../../sales-inbox/sales-team-gateway.mjs';
 import { conflictsWithProxyToken, isBossBusinessApiPath, isSalesDirectivesPath, isDirectCorePath } from '../../sales-inbox/modules/brain/contract.mjs';
-import { salesVoicePath } from '../../sales-inbox/modules/voice-input/contract.mjs';
+import { coachUpload } from '../../sales-inbox/modules/sidebar/coach-upload.mjs';
 import { directiveParam, salesWorkbenchPath } from '../../sales-inbox/core/team.mjs';
 import { createRequire } from 'node:module';
 
@@ -872,7 +872,7 @@ export function createOfficeGateway({
       if (inReadToolsNamespace(rawPath) && !isReadToolsPath(rawPath))
         return errorReply(res,404,'NOT_FOUND','找不到此操作');
       const path = publicPath(req.url);
-      if (isSalesDirectivesPath(rawPath) || rawPath === salesVoicePath) {
+      if (isSalesDirectivesPath(rawPath) || coachUpload(rawPath)) {
         if (!path || path !== rawPath) return errorReply(res,404,'NOT_FOUND','找不到此操作');
         if (!coreParsed || !brainOrigin || !brainOrigin.startsWith('https://'))
           return errorReply(res,503,'UPSTREAM_UNAVAILABLE','暂时无法核对销售资格');

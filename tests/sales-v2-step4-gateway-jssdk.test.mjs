@@ -95,6 +95,7 @@ test('gateway enforces the mobile method/path contracts, SPA CSP and bearer scop
   async function check(path, method, status, auth = bearer, cookie) {
     const before = calls.length;
     const res = await send(path, { method, headers: { authorization: auth, ...(cookie && {cookie}), ...(method === 'DELETE' && { origin: origin.origin }),
+      ...(path === api + '/coach/screenshot-ocr' && { 'content-type':'image/png' }),
       ...(path === api + '/coach/voice-transcribe' && { 'content-type':'audio/wav' }),
       ...(path.endsWith('/screenshots') && { 'content-type': 'multipart/form-data; boundary=a' }) }, body: method === 'POST' ? '{}' : undefined });
     res.resume();
@@ -610,6 +611,7 @@ test('Caddy preserves streaming, separates screenshot limits and sends WeCom cal
   }
   assert.doesNotMatch(caddy, /flush_interval\s+-1/);
   assert.match(caddy, /handle \/sales\/m-api\/customers\/\*\/screenshots \{\s+request_body \{\s+max_size 67108864\s+\}\s+import sales_gateway/);
+  assert.match(caddy, /handle \/sales\/m-api\/coach\/screenshot-ocr \{\s+request_body \{\s+max_size 6291456\s+\}\s+import sales_gateway/);
   assert.ok(caddy.indexOf('/screenshots {') < caddy.indexOf('@sales path'));
   assert.match(caddy, /@wecom_callback path \/sales\/callback\/wecom \/sales\/callback\/wecom\/\*\s+handle @wecom_callback \{\s+request_body \{\s+max_size 65536\s+\}\s+import sales_proxy \{\$DSH_SALES_INTAKE_UPSTREAM:127\.0\.0\.1:3443\}/);
   assert.ok(caddy.indexOf('handle @wecom_callback') < caddy.indexOf('handle /sales/callback/*'));

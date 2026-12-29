@@ -7,6 +7,8 @@ import { batchStampsCurrent, chatMaterials, coachTimeline, latestTranscript, mat
   referencesCurrent, reviewReferences } from './coach-chat-sources.mjs';
 import { RequestError } from '../../core/request-error.mjs';
 import { reply } from '../../core/http.mjs';
+import { salesCoachScreenshotPath, COACH_SCREENSHOT_MAX_BYTES } from './coach-upload.mjs';
+import { withScreenshotBody, screenshotTranscript } from './coach-screenshot.mjs';
 import { withVoiceBody, salesVoicePath, transcribeVoice, VOICE_INPUT_MAX_BYTES } from '../voice-input/index.mjs';
 import { createCustomerAccess } from '../mobile-api/customer-access.mjs';
 import { validWeComId, weComCustomerId } from '../../wecom-leads.mjs';
@@ -27,39 +29,77 @@ import { assertSalesTenant, boundedText, fields, invalid, jsonBody, missing, mob
 export const coachRouteSpec = { path: '/sales/m-api/sidebar/coach', kind: 'exact', transport: 'web', access: 'team', bodyLimit: 64 * 1024 };
 export const generalCoachRouteSpec = { ...coachRouteSpec, path: '/sales/m-api/coach/general' };
 export const voiceRouteSpec = { ...coachRouteSpec, path:salesVoicePath, bodyLimit:VOICE_INPUT_MAX_BYTES };
+export const coachScreenshotRouteSpec = { ...coachRouteSpec, path:salesCoachScreenshotPath, bodyLimit:COACH_SCREENSHOT_MAX_BYTES };
 
-export function createVoiceRoute({ mobileAuth, matchesDesktopLogin, voiceInput }) {
+function coachUploadRoute({ mobileAuth, matchesDesktopLogin }, processUpload) {
   const denied = () => new RequestError(403, '请重新核对销售登录身份', { code:'MOBILE_SCOPE_FORBIDDEN' });
   function authenticate(request) {
     const current = mobileAuth(request);
     const { session } = current;
     if (!['sales_pc','sales_wecom','sales_feishu'].includes(session.sessionKind) ||
-        (session.origin === 'pc' && !matchesDesktopLogin(request.headers.get('cookie'), session))) throw denied();
+        ((session.sessionKind === 'sales_pc' || session.origin === 'pc') && !matchesDesktopLogin(request.headers.get('cookie'), session))) throw denied();
     return current;
   }
   const handle = mobileTenantRoute(authenticate, async (request, identity, url) => {
     if (request.method !== 'POST') throw wrongMethod();
     parameters(url.searchParams, []);
     const personId = identity.person.id, tenantKey = identity.actor.tenantId;
+    const { tokenHash, sessionKind } = identity.session;
     function reverify() {
       const current = authenticate(request);
       assertSalesTenant(current, denied);
       if (current.person.id !== personId || current.actor.tenantId !== tenantKey ||
-          current.session.tokenHash !== identity.session.tokenHash) throw denied();
+          current.session.tokenHash !== tokenHash || current.session.sessionKind !== sessionKind) throw denied();
       identity.actor.assertCurrent();
     }
-    return withVoiceBody(request, voiceRouteSpec.bodyLimit, async buffer => {
-      reverify();
-      const result = await transcribeVoice(voiceInput, buffer, { personId, tenantKey }, request.signal);
-      reverify();
-      return reply(200, result);
-    });
+    return processUpload(request, { personId, tenantKey }, reverify, denied);
   });
   return async request => {
     const response = await handle(request);
     response.headers.set('cache-control','private, no-store');
     return response;
   };
+}
+
+export function createVoiceRoute(options) {
+  return coachUploadRoute(options, (request, owner, reverify) =>
+    withVoiceBody(request, voiceRouteSpec.bodyLimit, async buffer => {
+      reverify();
+      const result = await transcribeVoice(options.voiceInput, buffer, owner, request.signal);
+      reverify();
+      return reply(200, result);
+    }));
+}
+
+export function createCoachScreenshotRoute(options) {
+  const { screenshotVlm, now = Date.now } = options;
+  const windows = new Map();
+  return coachUploadRoute(options, async (request, { tenantKey, personId }, reverify, denied) => {
+    const employee = request.headers.get('x-sales-employee-id');
+    if (employee !== null && employee !== personId) throw denied();
+    const key = JSON.stringify([tenantKey, personId]);
+    const at = now(), cutoff = at - 60_000;
+    for (const [id, times] of windows) if (times.at(-1) <= cutoff) windows.delete(id);
+    const recent = (windows.get(key) ?? []).filter(time => time > cutoff);
+    if (recent.length >= 12) throw new RequestError(429, '截图识别过于频繁，请稍后重试', { code:'RATE_LIMITED' });
+    windows.set(key, [...recent, at]);
+
+    function verifyActive() {
+      try { reverify(); } catch { throw denied(); }
+    }
+    return withScreenshotBody(request, async image => {
+      verifyActive();
+      if (options.available && !options.available())
+        throw new RequestError(503, '截图识别暂不可用', { code:'AI_DISABLED' });
+      let parsed;
+      try {
+        parsed = await screenshotVlm.parse(image, request.signal, { kind:'coach-ephemeral' });
+      } finally {
+        verifyActive();
+      }
+      return reply(200, screenshotTranscript(parsed));
+    });
+  });
 }
 
 const batchUnavailable = () => new RequestError(409, '截图批次尚未确认', { code: 'BATCH_NOT_CONFIRMED' });

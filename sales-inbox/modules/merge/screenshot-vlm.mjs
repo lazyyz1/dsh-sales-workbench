@@ -49,7 +49,8 @@ export function createScreenshotVlm({ screenshotVlm = {}, mobileAi, modelOptions
     sandbox.check('model', false, '识别聊天截图', { count: 1 });
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
     const screenshot = { ...metrics, imageCount: 1, imageBytes: buffer.length };
-    const task = ai.admit(provider, undefined, { screenshot });
+    const ephemeral = metrics?.kind === 'coach-ephemeral';
+    const task = ephemeral ? ai.admitEphemeral() : ai.admit(provider, undefined, { screenshot });
     const receipt = { success: false, model: displayModel(model, apiKey), screenshot };
     const started = performance.now();
     let retryAfter, responseReceived = false;
@@ -99,7 +100,7 @@ export function createScreenshotVlm({ screenshotVlm = {}, mobileAi, modelOptions
       throw fault;
     } finally {
       screenshot.durationMs = Math.round(performance.now() - started);
-      ai.settle(task, receipt);
+      if (!ephemeral) ai.settle(task, receipt);
     }
   }
   return { requireVlm, parse };

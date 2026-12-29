@@ -16,7 +16,7 @@ export const understandingInstructions = [
 
 export const tacticInstruction = 'internalTactics 仅为内部沟通思路参考，绝不可充当报价、优惠、赠课、特批或效果承诺依据，也不得写入 refs（refs 仅限本轮 knowledge 的 K 编号）。不得透露案例或复述内部材料。';
 
-export function chatInstructions({ intent, customer, contactPolicy, noProfile, internalTactics }) {
+export function chatInstructions({ intent, customer, replyMode, contactPolicy, noProfile, internalTactics }) {
   return [
     trust,
     internalTactics?.length && tacticInstruction,
@@ -25,6 +25,7 @@ export function chatInstructions({ intent, customer, contactPolicy, noProfile, i
     '先给结论。一般问题正文约 200 字内，分段或分点写，每点之间写换行。只有列全部产品、逐项比较或明确要求详细说明时才展开。不要输出 grade、pending、contacting 等字段或状态码，不说“本轮知识库”“本轮资料”。',
     noProfile ? '这位客户还没有画像和沟通记录。照常依据 knowledge 直接回答销售的疑问，不得因缺少画像而拒答或只反问，也不得编造客户情况。需要因人而异时，用一句话说明还要先了解什么。' :
     customer ? '根据画像和最近对话给出符合当前关系的建议，通话按位置理解，不推断缺失的约定。' :
+    replyMode ? '这是未关联客户的聊单回复分析，未加载 CRM 档案。根据 pastedText 与本次对话分析需求和顾虑，结合官方 knowledge 和可用的 internalTactics 给出建议。不透露内部案例，不编造客户事实或价格，未核实报价写［待核价］。需要草稿时在 drafts 提供 1–3 条自然的微信回复。' :
       '没有关联客户。只使用通用知识、销售本轮提供的材料及本对话。不得假设已读取客户资料。',
     '历史只帮助理解追问。价格只能取自本轮 knowledge 原文，合计按明确家数乘对应单价。每款写清产品全称、报价档位、单位和条件。每个金额所在行的 refs 都要包含对应原文。知识中的流水、算账示例须保留原意。客户的比价只能明确转述，不能据此报价或优惠。不要写 [K1] 等编号。没有依据请写［待核价］。',
     '寒暄自然回应。改写或展开只用本轮材料和有效的前文，不得自行添加事实。团队背景不证明讲师、创始人等身份，只有原文明示才能归属具体角色。',
@@ -59,7 +60,8 @@ export function parseUnderstanding(raw) {
 }
 
 // 没有新资料时，指向上文并不等于只需改写。例如“刚才说的项目多少钱”仍需事实依据。
-export function canAnswerWithoutLookup({question,turns=[],pastedText='',intent={}}) {
+export function canAnswerWithoutLookup({question,turns=[],pastedText='',intent={},replyMode,customer}) {
+  if (replyMode && !customer && pastedText && (intent.draft || /分析/.test(question))) return true;
   const text=question.normalize('NFKC').replace(/\s+/g,'');
   if (/^(?:军师[,，]?)?(?:你好|您好|嗨|在吗|早安|早上好|下午好|晚上好|哈[啰喽罗]|谢谢|多谢|辛苦了|hi|hello)(?:[,，]?军师)?[啊呀吗!.?。~]*$/i.test(text)) return true;
   const material=turns.length>0 || Boolean(pastedText);
@@ -119,15 +121,18 @@ export function suggestions(context) {
     });
 }
 
-export function resolveIntent(context, model, strategies) {
+export function resolveIntent(context, model, strategies = []) {
   const { question, suggestionId, customer } = context;
+  const replyMode = Boolean(customer) || context.replyMode === true;
   const explicitDraft = /(?:怎么|怎样|如何)回|帮我(?:写|回|拟)|拟[一条个]|代写|发给|怎么说|给我.{0,6}(?:话术|草稿)|开场白|写(?:一条|个)?(?:话术|草稿|回复)/.test(question);
   const noDraft = /(?:不要|不需要|无需|不用|别)(?:写|给|出|生成)?(?:话术|草稿|回复)/.test(question);
   const shorten=!noDraft && !!context.turns?.at(-1)?.drafts?.length &&
     /太长|短一|短点|短些|改短|压缩|缩短|简短|精简|像微信/.test(question);
-  const required=!noDraft && (explicitDraft || shorten);
-  const fallback = !!customer && !model;
-  const draft = required || !noDraft && (model?.draft ?? (/话术|草稿/.test(question) || !!customer && (!!suggestionId || !question)));
+  const suggested = replyMode
+    ? Boolean((!question && (context.pastedText || customer && !model)) || suggestionId || model?.draft || /话术|草稿|怎么回|分析/.test(question))
+    : model?.draft ?? /话术|草稿/.test(question);
+  const required = !noDraft && (explicitDraft || shorten);
+  const draft = !noDraft && (required || suggested);
   // 没选客户或客户还没有材料时，回答之外附参考话术。寒暄和改写上文不附。
   const tips = !draft && !noDraft && (!customer || !!context.noProfile) && !['social','rewrite'].includes(model?.purpose) &&
     !canAnswerWithoutLookup({question});
@@ -136,8 +141,8 @@ export function resolveIntent(context, model, strategies) {
     ...(model?.purpose && {purpose:model.purpose}),
     draft, ...(tips && {tips}),
     required,shorten,
-    custom:!!customer && (model?.custom ?? strategies.includes('custom')),
-    discovery:!!customer && (model?.discovery ?? strategies.includes('discovery')),
-    objection:!!customer && (model?.objection ?? (fallback && (strategies.includes('objection') || suggestionId === 'objection'))),
+    custom:replyMode && (model?.custom ?? strategies.includes('custom')),
+    discovery:replyMode && (model?.discovery ?? strategies.includes('discovery')),
+    objection:replyMode && (model?.objection ?? (!model && (strategies.includes('objection') || suggestionId === 'objection'))),
   };
 }

@@ -88,10 +88,11 @@ export function createAiShadow({ storage, now, limit = null, alert = async () =>
     'CREATE TABLE IF NOT EXISTS ai_judgments (kind TEXT, item TEXT, signature TEXT, epoch INTEGER, verdict TEXT, PRIMARY KEY (kind, item, signature, epoch))')));
   const today = () => dateFor(now());
   function view() {
+    const date = today();
     const until = quota().pausedUntil;
     const paused = until > now();
     const { mode, since, autoEnableThreshold, autoEnable } = state();
-    return { mode, since, autoEnableThreshold, autoEnable, stats: stats(), daily: { limit: capped ? limit : null, used: usable() ? calls.get(today()) || 0 : 0,
+    return { mode, since, autoEnableThreshold, autoEnable, stats: stats(), daily: { limit: capped ? limit : null, used: usable() ? (calls.get(date) || 0) + ephemeralUsed(date) : 0,
       paused, pausedUntil: paused ? new Date(until).toISOString() : null } };
   }
   function maybeEnable() {
@@ -139,15 +140,32 @@ export function createAiShadow({ storage, now, limit = null, alert = async () =>
     return current.mode === 'auto' && Boolean(date) && date > dateFor(current.since);
   }
 
+  // 临时截图与普通调用共用本进程的当日额度，不为临时输入写用量或任务回执。
+  let ephemeralDay, ephemeralCount = 0;
+  const ephemeralUsed = date => date === ephemeralDay ? ephemeralCount : 0;
+  function checkQuota(date) {
+    if (quota().pausedUntil > now()) throw Object.assign(new RequestError(503, '模型暂时暂停，请稍后再试'), { code: 'MODEL_PAUSED' });
+    const used = calls.get(date) || 0;
+    if (capped && used + ephemeralUsed(date) >= limit)
+      throw Object.assign(new RequestError(429, '已达到今日模型调用上限'), { code: 'MODEL_LIMIT' });
+    return used;
+  }
+  function admitEphemeral() {
+    if (storage.readOnly) throw storage.unavailable();
+    if (paused()) throw Object.assign(new RequestError(503, '模型调用已暂停'), { code: 'MODEL_PAUSED' });
+    const date = today();
+    checkQuota(date);
+    ephemeralCount = ephemeralUsed(date) + 1;
+    ephemeralDay = date;
+  }
+
   function admit(provider, id = randomUUID(), { screenshot } = {}) {
     if (storage.readOnly) throw storage.unavailable();
     if (paused()) throw Object.assign(new RequestError(503, '模型调用已暂停'), { code: 'MODEL_PAUSED' });
     const date = today();
     storage.transaction(() => {
       if (receipts.get(id)) throw new RequestError(409, '模型任务已领取');
-      if (quota().pausedUntil > now()) throw Object.assign(new RequestError(503, '模型暂时暂停，请稍后再试'), { code: 'MODEL_PAUSED' });
-      const used = calls.get(date) || 0;
-      if (capped && used >= limit) throw Object.assign(new RequestError(429, '已达到今日模型调用上限'), { code: 'MODEL_LIMIT' });
+      const used = checkQuota(date);
       calls.set(date, used + 1);
       receipts.set(id, { provider, date, startedAt: now(), state: 'running', ...(screenshot && { screenshot }) });
     });
@@ -239,6 +257,6 @@ export function createAiShadow({ storage, now, limit = null, alert = async () =>
     return (resource, init) => new URL(resource instanceof Request ? resource.url : resource).hostname === 'api.deepseek.com'
       ? modelFetch(fetchImpl, resource, init, options) : fetchImpl(resource, init);
   }
-  return { view, update, judge, confirm, canWrite, wrapModel, admit, settle, taskReceipt: id => receipts.get(id), mode: () => state().mode,
+  return { view, update, judge, confirm, canWrite, wrapModel, admit, admitEphemeral, settle, taskReceipt: id => receipts.get(id), mode: () => state().mode,
     isPaused: () => paused() || quota().pausedUntil > now() };
 }

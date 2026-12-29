@@ -97,7 +97,7 @@ import { materialFocusEnabled, overnightCardEnabled, privateReviewEnabled, priva
 import { createMobileAiBudget } from '../modules/mobile-api/ai-budget.mjs';
 import { createMomentsRoute, createMomentsScheduleRoutes, momentsRouteSpec } from '../modules/mobile-api/moments-routes.mjs';
 import { coachRouteSpec, createCoachRoute, generalCoachRouteSpec, createGeneralCoachRoute, createChatRoute,
-  voiceRouteSpec, createVoiceRoute } from '../modules/sidebar/coach-route.mjs';
+  voiceRouteSpec, createVoiceRoute, coachScreenshotRouteSpec, createCoachScreenshotRoute } from '../modules/sidebar/coach-route.mjs';
 import { createVoiceInputService } from '../modules/voice-input/index.mjs';
 import { chatSpec, chatReadRoutes } from '../modules/sidebar/coach-chat.mjs';
 import { pruneChat } from '../modules/sidebar/coach-chat-store.mjs';
@@ -1145,12 +1145,13 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       const api=feishuTransport.application();
       return api && createFollowupFeishuTransport(api,{accessTokenFor:feishuLogin.followupAccessToken});
     })});
+  const coachInputAvailable = () => !portraitAcceptance && !config.pauseAi && sourceEnv.DSH_SALES_PAUSE_AI !== '1' &&
+    sourceEnv.DSH_SALES_SANDBOX_LOCAL !== '1' && sourceEnv.DSH_SALES_SANDBOX !== '1' &&
+    !sandbox.settings().enabled && !ai.isPaused();
   const voiceInput = createVoiceInputService({
     apiKey:sourceEnv.DSH_SALES_DOUBAO_ASR_KEY, mode:sourceEnv.DSH_VOICE_INPUT_MODE, env:sourceEnv,
     fetchImpl:rawFetch, now, doubaoAsr:config.doubaoAsr, adapter:config.voiceInput,
-    available:() => !portraitAcceptance && !config.pauseAi && sourceEnv.DSH_SALES_PAUSE_AI !== '1' &&
-      sourceEnv.DSH_SALES_SANDBOX_LOCAL !== '1' && sourceEnv.DSH_SALES_SANDBOX !== '1' &&
-      !sandbox.settings().enabled && !ai.isPaused(),
+    available:coachInputAvailable,
   });
   const coachServices = { storage, sourceEnv, playbookService, restrictionPolicy:playbookService.restrictionPolicy,
     pricingSourceGuard:() => pricingSourceGuardEnabled(sourceEnv), mobileAuth: mobileLogin.mobileAuth, budget: mobileAiBudget, now,
@@ -1205,6 +1206,10 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       } }),
     [generalCoachRouteSpec.path, createGeneralCoachRoute(coachServices)],
     [coachRouteSpec.path, createCoachRoute(customerCoach)],
+    [coachScreenshotRouteSpec.path, createCoachScreenshotRoute({
+      mobileAuth:mobileLogin.mobileAuth, matchesDesktopLogin, now, screenshotVlm:mobileEvidence.screenshotParser,
+      available:coachInputAvailable,
+    })],
     [voiceRouteSpec.path, createVoiceRoute({ mobileAuth:mobileLogin.mobileAuth, matchesDesktopLogin, voiceInput })],
     [chatSpec.path, createChatRoute(customerCoach)],
     ...chatReadRoutes(customerCoach),
