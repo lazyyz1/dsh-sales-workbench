@@ -71,11 +71,11 @@
 
 ## 上级交办
 
-M2-2 本地候选在电脑端和手机客户首页静默查询本人交办。404 隐藏入口。投影增加脱敏的下发人 `issuerName`、执行人 `assigneeName`，缺失或已删除返回 null。电脑请求通过 `X-Sales-Employee-ID` 额外核对当前员工。内部核查或全面勿扰只允许内部办理。只有待处理的客户跟进且有匹配的 `actionLinks.customer` 才可打开原客户详情。
+M2-2 销售端已部署并启用（`9a15d54`）。电脑端和手机 H5 客户首页静默查询本人交办。404 隐藏入口。投影增加脱敏的下发人 `issuerName`、执行人 `assigneeName`，缺失或已删除返回 null。电脑请求通过 `X-Sales-Employee-ID` 额外核对当前员工。内部核查或全面勿扰只允许内部办理。只有待处理的客户跟进且有匹配的 `actionLinks.customer` 才可打开原客户详情。
 
 电脑使用 `/?directive=<id>` 或 `/sales/team?directive=<id>`，经登录和外壳转到销售工作区。H5 使用 `/sales/m/#directives` 或 `/sales/m/#directives/<id>`。直达仅接受单个符合 `^DIR-[0-9a-f]{24}$` 的编号，不附带客户资料或票据。打开后按当前会话重新获取本人列表，只定位其中的匹配项。接收或完成后重新拉取，办理回执不写浏览器存储。
 
-M2-1 本地候选，默认关闭。销售侧仅检查[交办总开关](boss-brain-api.md#认证与传输)，老板名单仅限制发起端。三条接口均须同租户、在职、当前任期的一线销售会话。办公入口使用唯一父 Cookie 和匹配的电脑 Bearer（sales_pc 或电脑派生的 sales_wecom），手机 H5 用 sales_wecom 或合格的 sales_feishu Bearer。拒绝 boss_feishu。办公入口直连 Core，不使用 Harness 宽限缓存。写入核验原始 Origin，JSON 上限 16 KiB。响应使用 `private, no-store` 和 `nosniff`。
+M2-1 交办接口代码默认关闭，`9a15d54` 已部署并对指定名单启用，限 4 位显式老板发起。销售侧仅检查[交办总开关](boss-brain-api.md#认证与传输)，老板名单仅限制发起端。三条接口均须同租户、在职、当前任期的一线销售会话。办公入口使用唯一父 Cookie 和匹配的电脑 Bearer（sales_pc 或电脑派生的 sales_wecom），手机 H5 用 sales_wecom 或合格的 sales_feishu Bearer。拒绝 boss_feishu。办公入口直连 Core，不使用 Harness 宽限缓存。写入核验原始 Origin，JSON 上限 16 KiB。响应使用 `private, no-store` 和 `nosniff`。
 
 | 接口 | 输入 | 成功响应 |
 | --- | --- | --- |
@@ -125,7 +125,9 @@ A 版顶部横卡只用于电脑客户档案，保留原到期提醒和“我的
 - `actionableRuleVersion` 为 `legacy-v1` 时保留原 actionable 与 items，同时给出 `shadowActionable`，即原名单去掉有效标记后的户数，介于 0 与 actionable 之间。
 - `actionableRuleVersion` 为 `disposition-v1` 时 actionable 和 items 已排除有效标记，省略 shadowActionable。两种版本均与老板同批汇总采用相同的逐户判定，名单不带处置原因或备注。
 
-## 4B 电脑管理只读工具（F1–F5 本地候选，默认关闭）
+## 4B 电脑管理只读工具（F1–F5 已部署并对指定名单启用）
+
+`3dc45be` 已部署四项工具，代码默认关闭。`9a15d54` 已为 4 位显式老板启用公司范围的四项工具。团队范围（`TEAM`）已部署，默认关闭，线上仍未启用。
 
 采用[电脑派生票与父会话双重核验](sales-v2-mobile-auth.md)。仅下列字面路径可用，均不接受 URL 参数。目录不接收请求体。调用使用 JSON 对象，最多 16384 字节，未声明字段一律拒绝。身份、租户、范围和观察时间由服务端确定。响应一律带 `Cache-Control: private, no-store` 和 `X-Content-Type-Options: nosniff`。
 
@@ -162,9 +164,9 @@ A 版顶部横卡只用于电脑客户档案，保留原到期提醒和“我的
 
 参数错误返回 400 `INVALID_ARGUMENT`，会话失效沿用原 401 或 403，越权或范围变化返回 403 `FORBIDDEN_SCOPE`，未放行或路径不存在返回 404，方法错误返回 405 `METHOD_NOT_ALLOWED`，超限返回 413 `BODY_TOO_LARGE`。授权或数据无法核验时返回脱敏 503。
 
-## 主管历史批次追踪（P2-E 本地候选）
+## 主管历史批次追踪（P2-E 已部署，默认关闭）
 
-`GET /sales/m-api/team-cohort/history` 使用工作台 Bearer，无请求体，响应 `Cache-Control: private, no-store`。默认关闭，放行与统计规则见[销售 SOP](sales-sop-rules.md)。独立于原老板汇总和本人名单。
+`GET /sales/m-api/team-cohort/history` 使用工作台 Bearer，无请求体，响应 `Cache-Control: private, no-store`。`0b13a4b` 已部署，`3dc45be` 仍保持关闭。放行与统计规则见[销售 SOP](sales-sop-rules.md)。独立于原老板汇总和本人名单。
 
 - 可选 `date=YYYY-MM-DD` 查单日，或成对传 `from` 和 `to` 查闭区间，最多 31 个业务日，起日不得晚于止日。两种写法互斥，省略时取上个已结束业务日。拒绝未结束业务日和未来日期。可选单个 `teamId`，限 1 至 64 位英文字母、数字、下划线或短横线。所有参数均不得重复。
 - 读前、返回前均核验同租户有效员工、会话、销售资格、显式角色及实时团队。主管 `sales_manager` 仅看当前显式授权团队，空或非法 `teamIds` 拒绝。具备销售资格的 `boss` 或 `admin` 仅看本公司有效团队。不传团队时取获准团队并集。个人销售视图、只读经营汇总、旧管理角色和普通销售均不可查。
@@ -174,7 +176,7 @@ A 版顶部横卡只用于电脑客户档案，保留原到期提醒和“我的
 - 获客按原进线获客人分组，另计 `unassigned`、换主责的 `transferredOut`、当前已不在该范围的 `transferredOutOfScope`。处理按现有效主责分组，另计原获客人不同的 `transferredIn` 和原获客人不在该范围的 `transferredInFromOutside`。组内转交也计换人。各组独立判断是否跨组。无公司总计、他组余数、个人或客户明细、私评、处置备注及下钻。
 - 关闭或名单未放行返回 404，非法、重复、未知参数或正文返回 400 `INVALID_ARGUMENT`，非 GET 返回 405 `METHOD_NOT_ALLOWED`。越权或范围变化返回 403 `FORBIDDEN_SCOPE`，失效会话和撤权沿用原 401 或 403 错误。目录或服务异常导致无法核验时返回 503，不带批次。
 
-## 手动客资（阶段 1 本地候选）
+## 手动客资（阶段 1 已部署并启用，`251d5e2`）
 
 | 接口 | 请求 | 成功响应 |
 |---|---|---|
@@ -217,7 +219,7 @@ A 版顶部横卡只用于电脑客户档案，保留原到期提醒和“我的
 
 ## 客户卡与详情
 
-列表与详情的 `Card` 增加三个只读字段（本地候选）。`stageSource` 取 `auto`（自动）、`manual`（人工）、`deal`（成交单）或 `system`（企微关系）。`stageBasis` 为简短中文依据，不包含客户原话、金额或内部签名。`stageAutoUpdatedAt` 为最近自动更新时间的 ISO 字符串，无记录为 `null`。历史卡按阶段补显示值，不因读取而写回。
+入档自动阶段推演已部署并启用（`0b13a4b`）。列表与详情的 `Card` 增加三个只读字段。`stageSource` 取 `auto`（自动）、`manual`（人工）、`deal`（成交单）或 `system`（企微关系）。`stageBasis` 为简短中文依据，不包含客户原话、金额或内部签名。`stageAutoUpdatedAt` 为最近自动更新时间的 ISO 字符串，无记录为 `null`。历史卡按阶段补显示值，不因读取而写回。
 
 V4 第三阶段在已授权的客户详情中增加可选字段 `customer.transfer` 和 `customer.archive`。转接标识为 review（接待关系待核）、waiting（等待企微）、assigned（工作台已交接）或 inherited（已确认接替）。档案返回状态及可选检查项 directory、document、moved、incoming、former，分别表示接手目录、原件、位置、接手人和旧人访问核验。没有字段表示暂无结果。客户端不根据回执推断权限，仍使用每次请求返回的 `canEdit` 和 `access.actions`。
 
@@ -225,7 +227,9 @@ V4 第三阶段在已授权的客户详情中增加可选字段 `customer.transf
 
 `Detail` 结构为 `{version, canEdit, readOnly, access, capabilities, portraitSummary, customer, evidenceCoverage}`。`access` 为 `{relation: owner|colleague, readOnlyReason, ownerName, wecomAccountName, actions}`，前端按 `actions` 里的 `quickNote, portrait, crm, uploadScreenshot, confirmScreenshot, uploadRecording, coach, handoffSave, deleteManualCustomer` 决定显示哪些操作。`capabilities.quickNoteAction: 1` 表示速记支持 `action: note|attempt|connected` 和 `idempotencyKey`。查看他人客户会写查看记录。`customer` 在卡片字段上增加 `source, enteredAt, wecom: {corpId, externalId}, events`。`events` 取按 `at` 倒序的最近 20 条有效、未撤销时间线，每条仅含 `type, at, text, actor`，文本沿用现有联系方式脱敏规则。`evidenceCoverage` 沿用分组证据口径，有聊天为 `chat`，无聊天为 `none`。
 
-## 本次无需上传（P2-A 本地候选）
+## 本次无需上传（P2-A 已部署并启用）
+
+处置开关在代码中默认关闭。`0b13a4b` 已启用处置及同批统计的生效模式（`apply`）。
 
 `POST /sales/m-api/customers/:id/disposition` 无查询参数，使用 JSON。沿用销售写入鉴权，只有当前负责人本人可办。未开放或无权读取该户返回 404，同事写入返回 403 `READ_ONLY`，老板会话不可写。会话失效、撤权沿用原认证错误。
 
@@ -353,9 +357,9 @@ V4 第三阶段在已授权的客户详情中增加可选字段 `customer.transf
 
 已有模型通道的全局限额或暂停也可能返回 `429 MODEL_LIMIT`、`503 MODEL_PAUSED`。这两种状态独立于手机端的人均日配额。
 
-## 精选案例审核（P1.5-B 本地候选，默认关闭）
+## 精选案例审核（P1.5-B 已部署并启用，`0b13a4b`）
 
-须同时启用官方核价来源隔离和精选案例库。任一关闭返回 404。沿用手机工作台 Bearer 和工作台租户校验，仅同租户有效员工且明确具有 `boss`、`admin`、`platform_admin`、`sales_manager` 之一可办理。配置审核名单时还须在名单内。普通销售、只读汇总身份和跨租户操作均拒绝。响应禁止缓存。
+官方核价来源隔离和精选案例库在代码中默认关闭，须同时启用。任一关闭返回 404。沿用手机工作台 Bearer 和工作台租户校验，仅同租户有效员工且明确具有 `boss`、`admin`、`platform_admin`、`sales_manager` 之一可办理。配置审核名单时还须在名单内。普通销售、只读汇总身份和跨租户操作均拒绝。响应禁止缓存。
 
 | 方法和路径 | 请求与结果 |
 |---|---|
@@ -369,9 +373,9 @@ V4 第三阶段在已授权的客户详情中增加可选字段 `customer.transf
 - 每条招式须有 `tacticText`（1 至 600 字），可传 `productId,actorTier,objectionTag,scenarioTag,forbiddenUse,manualRank`。产品默认通用，层级默认 `all`，标签和产品编号各最多 64 字，禁用说明最多 300 字，人工序号为 0 至 10000 的整数，默认 100。禁止姓名、联系方式、标识、价格、未经核准承诺与最高级别红线话术。
 - 无效会话 401 或 403，权限或来源归属不符 403 `FORBIDDEN_SCOPE`，参数或脱敏不合格 400 `INVALID_ARGUMENT`，版本冲突、状态不允许、审批来源失效或容量已满 409 `VERSION_CONFLICT`。没有对外召回或发布接口。
 
-## 电脑销售本人隔夜重点复盘（P1-E 本地候选，默认关闭）
+## 电脑销售本人隔夜重点复盘（P1-E 已部署并启用，`0b13a4b`）
 
-`GET /sales/m-api/overnight-card/mine` 无查询参数、无正文，响应 `Cache-Control: no-store`。只接受电脑登录 Cookie 及同一父会话派生的 `sales_pc` 或有效绑定的 `sales_wecom` Bearer。读前及返回前复验本人、父会话、租户、读写资格和[隔夜卡放行条件](sales-sop-rules.md)。只读本人当前可编辑客户的快照，不留同事查看记录，不调模型、不生成或更新私评。
+隔夜卡开关在代码中默认关闭。`GET /sales/m-api/overnight-card/mine` 无查询参数、无正文，响应 `Cache-Control: no-store`。只接受电脑登录 Cookie 及同一父会话派生的 `sales_pc` 或有效绑定的 `sales_wecom` Bearer。读前及返回前复验本人、父会话、租户、读写资格和[隔夜卡放行条件](sales-sop-rules.md)。只读本人当前可编辑客户的快照，不留同事查看记录，不调模型、不生成或更新私评。
 
 成功返回 `{ schemaVersion: 1, businessDate, windowLabel, asOf, disclaimer, counts: { total, withReview }, items }`。按北京时间 22:00 切日，`businessDate` 是上个完整业务日，`windowLabel` 表示左闭右开的入档窗口。`total` 等于返回条数，最多 3 位，`withReview` 仅统计其中有效私评。当前业务日截至 `asOf` 有新入档、上期材料已全部撤销或不再符合跟进条件时隐藏。
 
@@ -379,9 +383,9 @@ V4 第三阶段在已授权的客户详情中增加可选字段 `customer.transf
 
 非 GET 返回 405 `METHOD_NOT_ALLOWED`，带参数或正文返回 400 `INVALID_ARGUMENT`。手机、老板、父票或本人不符返回 403 `MOBILE_SCOPE_FORBIDDEN`，未放行返回 404 `CUSTOMER_NOT_FOUND`。无效票沿用会话错误。
 
-## 电脑销售本人私人复盘（P1-B 至 P1-D 本地候选，默认关闭）
+## 电脑销售本人私人复盘（P1-B 至 P1-D 已部署并启用，`0b13a4b`）
 
-`GET /sales/m-api/customers/:id/private-review` 只接受无查询参数、无正文的请求，响应 `Cache-Control: no-store`。须同时携带当前电脑登录 Cookie 与该父会话派生的 `sales_pc` 或有效绑定的 `sales_wecom` Bearer。按[私人复盘规则](sales-sop-rules.md)在读取和返回时核验本人主责、任期、公司、编辑资格、绑定与材料版本。无同事查看留痕，不触发生成或公共档案发布。
+私人复盘、生成及参考话术三个开关在代码中默认关闭，线上已全部启用。`GET /sales/m-api/customers/:id/private-review` 只接受无查询参数、无正文的请求，响应 `Cache-Control: no-store`。须同时携带当前电脑登录 Cookie 与该父会话派生的 `sales_pc` 或有效绑定的 `sales_wecom` Bearer。按[私人复盘规则](sales-sop-rules.md)在读取和返回时核验本人主责、任期、公司、编辑资格、绑定与材料版本。无同事查看留痕，不触发生成或公共档案发布。
 
 成功返回 `{ schemaVersion: 1, status }`。状态为 `none`、`queued`、`running`、`ready` 或 `insufficient`，仅后两种带 `payload`。无有效版本、材料撤销、任务过时或失败时只返回 `none`，不回退到旧正文。不返回依赖、租约、内部错误和他人身份。
 
@@ -398,9 +402,9 @@ V4 第三阶段在已授权的客户详情中增加可选字段 `customer.transf
 
 参数或正文返回 400 `INVALID_ARGUMENT`，非 GET 返回 405 `METHOD_NOT_ALLOWED`。手机、老板、父会话不符或同事访问返回 403 `MOBILE_SCOPE_FORBIDDEN`，勿扰返回 409 `CONTACT_RESTRICTED`。开关关闭或不在名单内返回 404 `CUSTOMER_NOT_FOUND`。失效票据沿用会话错误。
 
-## 电脑销售本人今日材料待核（P1-A 本地候选，默认关闭）
+## 电脑销售本人今日材料待核（P1-A 已部署并启用，`0b13a4b`）
 
-`GET /sales/m-api/material-focus/mine` 无参数、无正文，响应 `Cache-Control: no-store`。仅限当前电脑父会话派生的 `sales_pc` 或有效绑定的 `sales_wecom`。请求与返回时复验本人、父会话、租户、客户读写资格和[材料开关](sales-sop-rules.md)。只读同一快照中本人当前主责且可编辑的客户，不产生同事查看记录，不调用模型。
+今日材料待核开关在代码中默认关闭。`GET /sales/m-api/material-focus/mine` 无参数、无正文，响应 `Cache-Control: no-store`。仅限当前电脑父会话派生的 `sales_pc` 或有效绑定的 `sales_wecom`。请求与返回时复验本人、父会话、租户、客户读写资格和[材料开关](sales-sop-rules.md)。只读同一快照中本人当前主责且可编辑的客户，不产生同事查看记录，不调用模型。
 
 成功返回 `{ schemaVersion: 1, asOf, counts: { total, screenshots, pendingCalls, speakerReviews, recognizing }, items }`。时间为 ISO 字符串。按 `at` 从新到旧稳定排列。前三类待核数之和为 `total`，等于名单长度。识别中只计 `recognizing`。各项仅含 `kind, id, customerId, customerName, at, reason` 和下列分类字段，不含正文、预算、媒体链接及他人身份。
 
@@ -485,7 +489,7 @@ for (const { file, image, part, parts, top, height } of slices) {
 
 服务端随批次持久化 `highRisk`、`riskVersion` 和 `riskReasons[]`。`GET /sales/m-api/customers/:id/screenshots/pending` 与 `GET /sales/m-api/screenshot-jobs` 均按批次返回这三个字段，刷新或重连后仍按最新风险版本核对。
 
-上传终态回执默认关闭，开关见 [销售 SOP](sales-sop-rules.md)。无论开关是否开启，`pending` 只接受一个可选的 `batchId`，值须匹配 `^[A-Za-z0-9_-]{1,128}$`。空值、格式非法、重复或未知参数均返回 400 `INVALID_ARGUMENT`。关闭时省略或传入合法的 `batchId` 都只返回 `{items}`，不输出 `terminal`。开启时省略该参数或批次仍在 `items` 内也不输出 `terminal`。
+上传终态回执代码默认关闭，线上已随 `0b13a4b` 启用，开关见 [销售 SOP](sales-sop-rules.md)。无论开关是否开启，`pending` 只接受一个可选的 `batchId`，值须匹配 `^[A-Za-z0-9_-]{1,128}$`。空值、格式非法、重复或未知参数均返回 400 `INVALID_ARGUMENT`。关闭时省略或传入合法的 `batchId` 都只返回 `{items}`，不输出 `terminal`。开启时省略该参数或批次仍在 `items` 内也不输出 `terminal`。
 
 批次退出列表后，在同一读快照中按当前租户、企业、可写客户、本人和有效绑定核对。仅 `terminal` 的 `pendingBatchId`、`customerId` 都与请求相符且 `status` 为 `committed` 才表示入档，附 `filing`、`insertedCount`、`dedupedCount`、`customerVersion` 和 `committedAt`。待核记录清理后，仍须有未撤销的确认记录，缺少原回执时方式默认 `manual`、两项计数默认 0、客户版本为 null。已撤销或已确认但确认记录缺失为 `revoked`，放弃中为 `discarded`，已过期为 `expired`，无匹配记录统一为 `missing`。这四种结果只含两个编号和状态。
 
@@ -721,4 +725,4 @@ Core 配置 `customerFacts.backfill` 默认为 `{"customers":[],"perDay":0}`。�
 入队记录与任务同时落库。重启沿用原任务，跨日续做不重复占用新名额。关闭或移出范围后停止领取，正常新提交不占补跑名额。补跑复用分段租约与重试规则，不触发旧综合分析、自动重评或飞书发布，日志仅记本轮入队数量。
 
 ### 2026-12-25 截图与录音自动整理
-启用服务端截图自动入档开关后，新 async=1 截图仍返回 202，满足 SOP 的批次可以从 recognizing 直接入档并退出任务列表。服务端内部回执 filing 为 automatic-double-read。任务消失本身不代表成功，可刷新客户证据核实。同步入口及高风险确认契约不变。启用服务端录音自动整理开关后，画像的 actor 可为“客户方（录音自动整理）”，eligible 为 false。两个开关默认关闭，具体环境变量名见 `docs/sales-sop-rules.md`。
+启用服务端截图自动入档开关后，新 async=1 截图仍返回 202，满足 SOP 的批次可以从 recognizing 直接入档并退出任务列表。服务端内部回执 filing 为 automatic-double-read。任务消失本身不代表成功，可刷新客户证据核实。同步入口及高风险确认契约不变。启用服务端录音自动整理开关后，画像的 actor 可为“客户方（录音自动整理）”，eligible 为 false。两个开关在代码中默认关闭，`0b13a4b` 已对指定的 7 个既有飞书账号启用。录音按原始上传时间判断，不回跑历史录音，详见[销售 SOP](sales-sop-rules.md)。
