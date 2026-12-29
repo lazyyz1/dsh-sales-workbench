@@ -47,6 +47,7 @@ function setup(t) {
       return Response.json({ code:0,tenant_access_token:'mock',expire:60 });
     }
     if (options.method === 'PATCH') hooks.patch?.();
+    if (url.endsWith('/reply') && hooks.reply) return hooks.reply();
     return Response.json({ code:0,data:{ message_id:'om_reply_'+network.length } });
   } });
   const feishu = { application:() => api, configured:() => true, appId:() => 'app', tenantKey:() => 'tenant' };
@@ -87,7 +88,12 @@ function setup(t) {
       assert.equal(db.isTransaction,false);
       return { message:script.shift() };
     } });
-  const queue = createFeishuBossDmQueue({ ...deps,brainStore,orchestrator,directiveBus:bus,draftCards:cards });
+  const queue = createFeishuBossDmQueue({ ...deps,brainStore,directiveBus:bus,draftCards:cards,
+    async orchestrator(...args) {
+      const result = await orchestrator(...args);
+      hooks.beforePlan?.(result);
+      return result;
+    } });
   const one = (sql,...args) => db.prepare(sql).get(...args);
   const count = name => one('SELECT count(*) n FROM '+name).n;
   const row = () => one('SELECT * FROM '+table+' ORDER BY rowid DESC LIMIT 1');
@@ -95,7 +101,7 @@ function setup(t) {
   const patches = () => network.filter(r => r.method === 'PATCH');
   const draft = { assigneePersonId:seller.id, title:'核实资料',instruction:'请核对内部记录',actionType:'internal_check' };
   let seq = 0;
-  async function ask({ customer, total=1, query=false, blocked=false } = {}) {
+  async function ask({ customer, total=1, query=false, blocked=false, expected=blocked ? 'blocked' : 'sent' } = {}) {
     const call = (name,args = {}) => ({ id:'call-'+ ++seq,type:'function',function:{ name,arguments:JSON.stringify(args) } });
     const calls = [call('sales_roster_v1')];
     if (customer) calls.push(call('sales_customers_search_v1',{query:'客户甲'}));
@@ -109,10 +115,9 @@ function setup(t) {
     const start = posts().length;
     await queue.tick();
     const task = one('SELECT * FROM feishu_boss_dm_tasks ORDER BY rowid DESC LIMIT 1');
-    assert.equal(task.status,blocked ? 'blocked' : 'sent',task.last_error);
-    if (blocked) return;
+    assert.equal(task.status,expected,task.last_error);
     const replies = posts().slice(start).map(p => JSON.parse(p.body.content));
-    assert.equal(replies.length,total+Number(query),JSON.stringify(replies));
+    if (expected === 'sent') assert.equal(replies.length,total+Number(query),JSON.stringify(replies));
     return replies;
   }
   function event(card, action=confirm) {
@@ -124,7 +129,7 @@ function setup(t) {
       event:{ operator:{ tenant_key:'tenant', open_id:'ou_boss' }, action:{ value:{...value} },
         context:{ open_message_id:binding.open_message_id,open_chat_id:binding.chat_id } } };
   }
-  return { ...f,db,env,api,network,hooks,locks,channel,dm,web,sales,notifications,bus,cards,callback,handle,brainStore,tools,
+  return { ...f,db,env,api,network,hooks,locks,channel,dm,web,sales,notifications,bus,cards,callback,handle,brainStore,tools,queue,
     one,count,row,posts,patches,draft,ask,event,click:handle.handleWs };
 }
 
@@ -135,6 +140,220 @@ function http(data, at, { encrypted=true, signature } = {}) {
   const encrypt = Buffer.concat([iv,cipher.update(JSON.stringify(data)),cipher.final()]).toString('base64');
   return signedEventRequest(Buffer.from(JSON.stringify(encrypted ? {encrypt} : data)),{ at,encryptKey,signature });
 }
+
+function phoneDraft(f) {
+  const customer = weComCustomerId(f.corp,'one');
+  f.customer(customer,f.seller,{ name:'客户甲',wecom:{corpId:f.corp,memberId:'seller',externalId:'one'} });
+  Object.assign(f.draft,{ actionType:'customer_followup',channel:'phone',priority:'high',
+    title:'核实需求',instruction:'请确认客户意向',dueAt:Date.parse('2026-12-11T04:00:00Z') });
+  return customer;
+}
+
+test('电话高优先级卡完整展示才允许确认，截断、脱敏、未知字段与购买事项仅网页确认', async t => {
+  const f = setup(t), customer = phoneDraft(f);
+  const [ordinary] = await f.ask({customer});
+  const text = ordinary.body.elements[0].text.content;
+  for (const field of ['核实需求','执行人','客户跟进','联系渠道　电话','优先级　高','客户甲','北京时间','12:00:00','请确认客户意向'])
+    assert.ok(text.includes(field),field);
+  assert.equal(f.row().web_only,0);
+  assert.equal(f.click(f.event(ordinary)).toast.type,'success');
+  for (const instruction of ['核'.repeat(400)+'未经同意不得联系','核对13800000000','核对ou_hidden']) {
+    f.draft.instruction = instruction;
+    const [preview] = await f.ask({customer});
+    const body = JSON.stringify(preview);
+    assert.match(body,/联系渠道　电话/);
+    assert.match(body,/优先级　高/);
+    assert.match(body,/前往网页端确认/);
+    assert.doesNotMatch(body,/确认下发|未经同意|13800000000|ou_hidden/);
+    assert.equal(preview.header.template,'orange');
+    assert.deepEqual(values(preview).map(v => v.action),[cancel]);
+    const row = f.row();
+    assert.deepEqual([row.web_only,row.full_dnd,Object.keys(JSON.parse(row.action_token_hash))],[1,0,[cancel]]);
+    const forged = f.event(preview,cancel);
+    forged.event.action.value.action = confirm;
+    assert.throws(() => f.click(forged),{status:409,code:'DIRECTIVE_INVALID_STATE'});
+    assert.equal(f.row().card_status,'pending');
+    assert.equal(f.one('SELECT status FROM directives WHERE id=?',row.directive_id).status,'draft');
+    assert.equal(f.click(f.event(preview,cancel)).toast.type,'info');
+  }
+  const base = { ...f.draft,assigneeName:'销售甲',instruction:'核'.repeat(400),id:'d',version:1 };
+  assert.deepEqual(values(buildBossDraftPreviewCard(base)).map(v => v.action),[confirm,cancel]);
+  for (const patch of [{title:'查'.repeat(121)},{title:'核对13800000000'},{priority:'other'},
+    {channel:'other'},{actionType:'other'},{purchaseItemId:'item-1'}]) {
+    const card = buildBossDraftPreviewCard({...base,...patch});
+    assert.deepEqual(values(card).map(v => v.action),[cancel]);
+    if (patch.purchaseItemId) assert.match(JSON.stringify(card),/关联购买事项　item-1/);
+  }
+});
+
+test('构卡前实时复核勿扰、仅文字与主责，合法但限制变化也转网页，草稿原快照不变', async t => {
+  const f = setup(t), customer = phoneDraft(f);
+  for (const [channel,sql,fullDnd] of [
+    ['phone',"json_set(body,'$.contactRestricted',1)",1],
+    ['phone',"json_set(body,'$.contactRestriction','不要打电话')",0],
+    ['wechat',"json_set(body,'$.contactRestriction','不要打电话')",0],
+  ]) {
+    f.draft.channel = channel;
+    f.hooks.beforePlan = () => f.db.exec('UPDATE customers SET body='+sql);
+    const [preview] = await f.ask({customer});
+    assert.deepEqual(values(preview).map(v => v.action),[cancel]);
+    assert.deepEqual([f.row().web_only,f.row().full_dnd],[1,fullDnd]);
+    const before = f.one('SELECT total_changes() n').n;
+    const check = f.bus.inspectDraftForBoss(f.dm(),f.row().directive_id);
+    assert.equal(f.one('SELECT total_changes() n').n,before);
+    assert.equal(check.valid,channel === 'wechat');
+    assert.equal(check.restrictionChanged,true);
+    assert.deepEqual(check.directive.restrictionSnapshot.blockedChannels,[]);
+    const forged = f.event(preview,cancel);
+    forged.event.action.value.action = confirm;
+    assert.throws(() => f.click(forged),{code:fullDnd ? 'DIRECTIVE_DND_ACK_REQUIRED' : 'DIRECTIVE_INVALID_STATE'});
+    f.db.exec("UPDATE customers SET body=json_remove(body,'$.contactRestricted','$.contactRestriction')");
+  }
+  f.hooks.beforePlan = () => f.db.exec("UPDATE customers SET owner_id='other'");
+  await f.ask({customer,blocked:true});
+  assert.equal(f.posts().length,3);
+});
+
+test('获取飞书令牌时客户改为勿扰或拒绝电话，HTTP 写入前阻断过时确认卡', async t => {
+  const f = setup(t), customer = phoneDraft(f);
+  for (const sql of ["json_set(body,'$.contactRestricted',1)","json_set(body,'$.contactRestriction','不要打电话')"]) {
+    f.hooks.token = () => f.db.exec('UPDATE customers SET body='+sql);
+    await f.ask({customer,blocked:true});
+    const row = f.one('SELECT * FROM feishu_boss_dm_deliveries ORDER BY rowid DESC LIMIT 1');
+    assert.deepEqual([row.status,row.web_only],['blocked',0]);
+    f.db.exec("UPDATE customers SET body=json_remove(body,'$.contactRestricted','$.contactRestriction')");
+  }
+  assert.equal(f.posts().length,0);
+  assert.equal(f.count(table),0);
+});
+
+
+test('两张草稿加汇总先全部登记意图，第二张 503 独立未知，第一张仍可确认且不重发', async t => {
+  const f = setup(t);
+  const rows = () => f.db.prepare('SELECT * FROM feishu_boss_dm_deliveries ORDER BY seq').all();
+  const snapshots = [];
+  f.hooks.reply = () => {
+    snapshots.push(rows());
+    return snapshots.length === 1 ? Response.json({code:0,data:{message_id:'om_first'}})
+      : Response.json({code:503},{status:503});
+  };
+  const [first] = await f.ask({total:2,query:true,expected:'unknown'});
+  const [initial,next] = snapshots;
+  assert.deepEqual(initial.map(r => [r.kind,r.status]),[['draft','sending'],['draft','pending'],['summary','pending']]);
+  assert.equal(new Set(initial.map(r => r.send_uuid)).size,3);
+  assert.ok(initial.every(r => r.card_json && !r.card_json.includes('actionToken')));
+  assert.ok(initial.slice(0,2).every(r => JSON.parse(r.action_token_hash)[confirm].length === 64));
+  assert.equal(initial[0].lease_until,f.now()+60000);
+  assert.notEqual(initial[0].lease_token,next[1].lease_token);
+  assert.deepEqual(next.map(r => r.status),['sent','sending','pending']);
+  assert.deepEqual(rows().map(r => r.status),['sent','unknown','blocked']);
+  assert.equal(f.one('SELECT reply_message_id FROM feishu_boss_dm_tasks').reply_message_id,'om_first');
+  assert.equal(f.row().open_message_id,'om_first');
+  assert.equal(f.count(table),1);
+  assert.equal(f.click(f.event(first)).toast.type,'success');
+  f.advance(61000);
+  await f.queue.tick();
+  assert.equal(f.posts().length,2);
+});
+
+test('第二张发送租约过期不影响已登记首卡，网页确认卡仅能以取消令牌补登', async t => {
+  const f = setup(t);
+  f.draft.instruction = '查'.repeat(401);
+  f.hooks.reply = () => {
+    if (f.posts().length === 2) f.advance(60000);
+    return Response.json({code:0,data:{message_id:'om_receipt_'+f.posts().length}});
+  };
+  const [first,second] = await f.ask({total:2,expected:'replying'});
+  await f.queue.tick();
+  const rows = () => f.db.prepare('SELECT * FROM feishu_boss_dm_deliveries ORDER BY seq').all();
+  assert.deepEqual(rows().map(r => r.status),['sent','unknown']);
+  const parent = f.one('SELECT * FROM feishu_boss_dm_tasks');
+  assert.deepEqual([parent.status,parent.reply_message_id],['unknown','om_receipt_1']);
+  const cmd = { ...values(second)[0],tenantKey:'tenant',appId:'app',operatorOpenId:'ou_boss',
+    chatId:parent.chat_id,openMessageId:'om_receipt_2' };
+  assert.equal(cmd.action,cancel);
+  assert.throws(() => f.write(() => f.cards.handleCardAction({...cmd,action:confirm})),{code:'DIRECTIVE_INVALID_STATE'});
+  assert.throws(() => f.write(() => f.cards.handleCardAction({...cmd,openMessageId:'om_receipt_1'})),{code:'FORBIDDEN_SCOPE'});
+  assert.equal(rows()[1].status,'unknown');
+  assert.equal(f.write(() => f.cards.handleCardAction(cmd)).toast.type,'info');
+  assert.deepEqual(rows().map(r => r.status),['sent','sent']);
+  assert.equal(f.one('SELECT status FROM feishu_boss_dm_tasks').status,'sent');
+  assert.equal(f.click(f.event(first,cancel)).toast.type,'info');
+  assert.equal(f.posts().length,2);
+});
+
+
+test('远端收件后本地租约失效，只有同会话真实令牌可原子补登，伪造、跨卡与重放失败', async t => {
+  const f = setup(t);
+  const child = () => f.one('SELECT * FROM feishu_boss_dm_deliveries WHERE seq=0');
+  f.hooks.reply = () => {
+    f.advance(60000);
+    return Response.json({code:0,data:{message_id:'om_lost'}});
+  };
+  const [card] = await f.ask({total:2,query:true,expected:'replying'});
+  assert.equal(child().status,'sending');
+  assert.equal(f.count(table),0);
+  await f.queue.tick();
+  assert.deepEqual(f.db.prepare('SELECT status FROM feishu_boss_dm_deliveries ORDER BY seq').all().map(r => r.status),
+    ['unknown','blocked','blocked']);
+  const parent = f.one('SELECT * FROM feishu_boss_dm_tasks');
+  assert.equal(parent.status,'unknown');
+  assert.equal(child().reply_message_id,null);
+  const cmd = { ...values(card)[0],tenantKey:'tenant',appId:'app',operatorOpenId:'ou_boss',
+    chatId:parent.chat_id,openMessageId:'om_lost' };
+  const click = patch => f.write(() => f.cards.handleCardAction({...cmd,...patch}));
+  for (const patch of [{chatId:'oc_wrong'},{chatId:undefined},{operatorOpenId:'ou_other'},{action:cancel},
+    {actionToken:randomBytes(32).toString('base64url')},{expectedVersion:2},{expiresAt:cmd.expiresAt+1}]) {
+    assert.throws(() => click(patch),{code:'FORBIDDEN_SCOPE'});
+    assert.equal(child().status,'unknown');
+    assert.equal(f.count(table),0);
+  }
+  f.db.exec("CREATE TRIGGER rollback_card BEFORE UPDATE OF card_status ON feishu_boss_draft_cards BEGIN SELECT RAISE(ABORT,'rollback'); END");
+  assert.throws(() => click(),/rollback/);
+  assert.equal(child().status,'unknown');
+  assert.equal(f.count(table),0);
+  assert.equal(f.count('directive_feishu_cards'),0);
+  f.db.exec('DROP TRIGGER rollback_card');
+  assert.equal(click().toast.type,'success');
+  assert.deepEqual([child().status,child().reply_message_id,f.row().card_status],['sent','om_lost','confirmed']);
+  assert.equal(f.one('SELECT reply_message_id FROM feishu_boss_dm_tasks').reply_message_id,'om_lost');
+  assert.throws(() => click(),{code:'DIRECTIVE_INVALID_STATE'});
+  assert.throws(() => click({openMessageId:'om_other'}),{code:'FORBIDDEN_SCOPE'});
+  assert.equal(f.count('directive_feishu_cards'),1);
+  assert.equal(f.posts().length,1);
+});
+
+test('PATCH 临时停机、开关与沙箱暂停不消耗重试，恢复后补齐，权限撤销不再领取', async t => {
+  const f = setup(t), [card,other] = await f.ask({total:2});
+  f.click(f.event(card,cancel));
+  const row = () => f.one('SELECT * FROM feishu_boss_draft_cards WHERE directive_id=?',values(card)[0].directiveId);
+  const paused = () => assert.deepEqual([row().patch_status,row().last_error,row().patch_attempts,row().patch_lease_token],
+    ['paused','DELIVERY_PAUSED',0,null]);
+  await f.cards.tick(() => true);
+  paused();
+  f.env.DSH_SALES_SANDBOX = '1';
+  await f.cards.tick();
+  paused();
+  delete f.env.DSH_SALES_SANDBOX;
+  f.hooks.token = () => { f.env.DSH_FEISHU_BOSS_DIRECTIVES = '0'; };
+  await f.cards.tick();
+  paused();
+  assert.equal(f.patches().length,0);
+  delete f.hooks.token;
+  f.env.DSH_FEISHU_BOSS_DIRECTIVES = '1';
+  await f.cards.tick();
+  assert.equal(row().patch_status,'synced');
+  assert.match(f.patches()[0].body.content,/已取消草稿/);
+  f.click(f.event(other,cancel));
+  delete f.office.employeeRoles[f.boss.id].boss;
+  await f.cards.tick();
+  assert.deepEqual([f.row().patch_status,f.row().last_error],['revoked','AUTH_REVOKED']);
+  f.office.employeeRoles[f.boss.id].boss = 'boss';
+  f.advance(90000);
+  await f.cards.tick();
+  assert.equal(f.patches().length,1);
+});
+
 
 test('默认关闭与双名单交集，DM 枚举/执行、回调凭证和实时撤权相互隔离', async t => {
   const f = setup(t);
@@ -442,6 +661,7 @@ test('未绑定不报送达，PATCH 过期租约可回收，失败三次后停�
     f.advance(60000);
   }
   assert.equal(f.row().patch_status,'failed');
+  assert.equal(f.row().last_error,'PATCH_FAILED');
   assert.equal(f.row().patch_attempts,3);
   assert.equal(f.patches().length,3);
   assert.equal(f.count('directive_feishu_cards'),1);
@@ -464,7 +684,8 @@ test('等待 PATCH 令牌时撤岗，旧租约不能复活；私聊拟稿崩溃�
   await f.cards.tick();
   assert.equal(f.patches().length,0);
   assert.equal(f.row().card_status,'confirmed');
-  assert.equal(f.row().patch_status,'idle');
+  assert.equal(f.row().patch_status,'revoked');
+  assert.equal(f.row().last_error,'AUTH_REVOKED');
   assert.equal(f.row().patch_lease_token,null);
 });
 
@@ -489,7 +710,7 @@ test('旧库两次升级替换两个 Wave 2 触发器，停用、撤岗、离职
     db.exec('SAVEPOINT revoke');
     db.exec(sql ? 'UPDATE people SET '+sql : 'DELETE FROM people');
     const row = db.prepare('SELECT * FROM '+table).get();
-    assert.deepEqual([row.card_status,row.patch_status,row.patch_lease_token,row.patch_lease_until],['blocked','idle',null,null]);
+    assert.deepEqual([row.card_status,row.patch_status,row.patch_lease_token,row.patch_lease_until],['blocked','revoked',null,null]);
     db.exec('ROLLBACK TO revoke; RELEASE revoke');
   }
 });

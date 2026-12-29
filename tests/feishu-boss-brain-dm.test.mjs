@@ -388,6 +388,9 @@ test('统一外发矩阵 · 老板私聊回复', async t => {
     f.advance(180000);
     await f.restart().tick();
     assert.equal(f.row().status,expected,label);
+    const child = f.db.prepare('SELECT * FROM feishu_boss_dm_deliveries WHERE message_id=?').get(f.row().message_id);
+    assert.deepEqual([child.kind,child.send_uuid,child.status,child.reply_message_id,child.lease_token,child.card_json],
+      ['summary',f.row().reply_uuid,expected,f.row().reply_message_id,null,null],label);
     assert.equal(f.posts.length,before+1,label);
   }
 });
@@ -474,6 +477,13 @@ test('2B 旧库显式升级并可重复执行，旧网页数据保留，停用�
   db.exec(`INSERT INTO feishu_boss_dm_tasks(tenant_key,app_id,message_id,event_id,chat_id,open_id,person_id,sales_epoch,
       question_text,status,reply_uuid,card_json,next_attempt_at,created_at,expires_at,updated_at)
     VALUES('t','a','om_a','e','oc_c','ou_a','P-a',1,'敏感问题','running','u','{}',0,0,1,0)`);
+  const insert = db.prepare(`INSERT INTO feishu_boss_dm_deliveries
+    (tenant_key,app_id,message_id,seq,kind,send_uuid,card_json,created_at,expires_at,action_token_hash,
+      status,reply_message_id,lease_token,lease_until,updated_at)
+    VALUES('t','a','om_a',?,'draft',?,'{}',0,100,'hash',?,?,?,?,0)`);
+  insert.run(0,'first','sent','om_ok',null,null);
+  insert.run(1,'second','sending',null,'lease',90);
+  insert.run(2,'third','pending',null,null,null);
   db.exec(`INSERT INTO feishu_boss_draft_cards(tenant_key,app_id,open_message_id,directive_id,chat_id,issuer_person_id,
     issuer_epoch,issuer_open_id,expected_version,action_token_hash,patch_status,patch_lease_token,patch_lease_until,
     expires_at,created_at,updated_at)
@@ -486,9 +496,14 @@ test('2B 旧库显式升级并可重复执行，旧网页数据保留，停用�
     assert.equal(row.status,'blocked');
     assert.equal(row.question_text,null);
     assert.equal(row.card_json,null);
+    const deliveries = db.prepare('SELECT * FROM feishu_boss_dm_deliveries ORDER BY seq').all();
+    assert.deepEqual(deliveries.map(r => r.status),['sent','unknown','blocked']);
+    assert.equal(deliveries[0].reply_message_id,'om_ok');
+    for (const r of deliveries)
+      assert.deepEqual([r.card_json,r.action_token_hash,r.lease_token,r.lease_until],[null,null,null,null]);
     const card = db.prepare('SELECT * FROM feishu_boss_draft_cards').get();
     assert.deepEqual([card.card_status,card.patch_status,card.patch_lease_token,card.patch_lease_until],
-      ['blocked','idle',null,null]);
+      ['blocked','revoked',null,null]);
     assert.equal(db.prepare('SELECT count(*) n FROM brain_requests').get().n,0);
     assert.equal(db.prepare('SELECT count(*) n FROM brain_conversations').get().n,0);
     db.exec('ROLLBACK TO revoke; RELEASE revoke');

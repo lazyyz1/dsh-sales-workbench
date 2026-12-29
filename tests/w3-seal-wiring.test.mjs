@@ -5,8 +5,65 @@ import { runInNewContext } from 'node:vm';
 import { setImmediate } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { ensureSchema } from '../sales-inbox/store/schema.mjs';
+import { ensureBrainSchema } from '../sales-inbox/modules/brain/schema.mjs';
 import { buildBossBoardClient } from '../scripts/build-boss-board-client.mjs';
 import { fixture } from './fixtures/b1-mobile.mjs';
+
+test('Stage 2B · f0e4590 原表无损扩展 PATCH 状态并保留行号、租约、哈希、索引和唯一性', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec(`
+    CREATE TABLE people(id PRIMARY KEY,status,sales_removed,roster_dismissed,placeholder,sales_epoch,feishu_tenant);
+    INSERT INTO people VALUES('boss','active',0,0,0,1,'t');
+    CREATE TABLE IF NOT EXISTS feishu_boss_draft_cards (
+      tenant_key TEXT NOT NULL, app_id TEXT NOT NULL, open_message_id TEXT NOT NULL, directive_id TEXT NOT NULL,
+      chat_id TEXT NOT NULL, issuer_person_id TEXT NOT NULL, issuer_epoch INTEGER NOT NULL, issuer_open_id TEXT NOT NULL,
+      expected_version INTEGER NOT NULL, action_token_hash TEXT NOT NULL, full_dnd INTEGER NOT NULL DEFAULT 0,
+      card_status TEXT NOT NULL DEFAULT 'pending' CHECK(card_status IN ('pending','confirmed','cancelled','expired','blocked')),
+      patch_status TEXT NOT NULL DEFAULT 'idle' CHECK(patch_status IN ('idle','pending','patching','synced','failed')),
+      patch_attempts INTEGER NOT NULL DEFAULT 0, patch_lease_token TEXT, patch_lease_until INTEGER,
+      patch_next_attempt_at INTEGER NOT NULL DEFAULT 0, synced_state TEXT, last_error TEXT,
+      expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+      PRIMARY KEY (tenant_key,app_id,open_message_id,directive_id),
+      UNIQUE (tenant_key,app_id,open_message_id)
+    );
+    CREATE INDEX IF NOT EXISTS feishu_boss_draft_cards_patch ON feishu_boss_draft_cards(patch_status,patch_next_attempt_at);
+    CREATE INDEX IF NOT EXISTS feishu_boss_draft_cards_person ON feishu_boss_draft_cards(issuer_person_id);
+    CREATE INDEX IF NOT EXISTS feishu_boss_draft_cards_directive ON feishu_boss_draft_cards(directive_id);
+    CREATE INDEX local_draft_expiry ON feishu_boss_draft_cards(expires_at) WHERE card_status='pending';
+    CREATE TRIGGER brain_offboard AFTER UPDATE ON people BEGIN
+      UPDATE feishu_boss_draft_cards SET patch_status='idle' WHERE issuer_person_id=OLD.id;
+    END;
+    CREATE TRIGGER brain_person_delete AFTER DELETE ON people BEGIN
+      UPDATE feishu_boss_draft_cards SET patch_status='idle' WHERE issuer_person_id=OLD.id;
+    END;
+    INSERT INTO feishu_boss_draft_cards(rowid,tenant_key,app_id,open_message_id,directive_id,chat_id,issuer_person_id,
+      issuer_epoch,issuer_open_id,expected_version,action_token_hash,full_dnd,patch_status,patch_attempts,
+      patch_lease_token,patch_lease_until,expires_at,created_at,updated_at)
+      VALUES(42,'t','a','om_1','d','oc_1','boss',1,'ou_boss',2,'hash',1,'patching',2,'lease',10,50,1,2);
+  `);
+  const row = () => db.prepare('SELECT rowid,* FROM feishu_boss_draft_cards').get();
+  const indexes = () => db.prepare("SELECT name,sql FROM sqlite_schema WHERE type='index' AND tbl_name='feishu_boss_draft_cards' ORDER BY name").all();
+  const original = row(), previous = indexes();
+  ensureBrainSchema(db);
+  const version = db.prepare('PRAGMA schema_version').get();
+  ensureBrainSchema(db);
+  assert.deepEqual(db.prepare('PRAGMA schema_version').get(),version);
+  assert.deepEqual({...row()},{...original,web_only:0});
+  assert.deepEqual(indexes(),previous);
+  assert.throws(() => db.exec(`INSERT INTO feishu_boss_draft_cards(tenant_key,app_id,open_message_id,directive_id,
+    chat_id,issuer_person_id,issuer_epoch,issuer_open_id,expected_version,action_token_hash,expires_at,created_at,updated_at)
+    VALUES('t','a','om_1','other','oc_1','boss',1,'ou_boss',2,'hash',50,1,2)`),/UNIQUE/);
+  db.exec("UPDATE feishu_boss_draft_cards SET patch_status='paused',web_only=1");
+  assert.equal(row().patch_status,'paused');
+  assert.throws(() => db.exec("UPDATE feishu_boss_draft_cards SET patch_status='other'"),/CHECK/);
+  assert.equal(db.prepare('SELECT count(*) n FROM feishu_boss_dm_deliveries').get().n,0);
+  for (const name of ['brain_offboard','brain_person_delete'])
+    assert.match(db.prepare('SELECT sql FROM sqlite_schema WHERE name=?').get(name).sql,/feishu_boss_dm_deliveries/);
+  db.exec("UPDATE people SET sales_removed=1");
+  assert.deepEqual([row().patch_status,row().last_error,row().patch_lease_token],['revoked','AUTH_REVOKED',null]);
+});
+
 
 test('W3 封波数据库 · 旧库幂等升级新增 feishu_boss_draft_cards 并显式替换离职触发器', t => {
   const db = new DatabaseSync(':memory:');
@@ -49,7 +106,7 @@ test('W3 封波数据库 · 旧库幂等升级新增 feishu_boss_draft_cards 并
       1,'{}',0,'pending','patching','lease-1',999999,999999,10,10)`).run();
   db.exec("UPDATE people SET status='disabled' WHERE id='P-boss'");
   const row = db.prepare('SELECT card_status,patch_status,patch_lease_token FROM feishu_boss_draft_cards WHERE open_message_id=?').get('om_draft_1');
-  assert.deepEqual({ ...row }, { card_status: 'blocked', patch_status: 'idle', patch_lease_token: null });
+  assert.deepEqual({ ...row }, { card_status: 'blocked', patch_status: 'revoked', patch_lease_token: null });
 });
 
 test('W3 封波接线 · 飞书草稿卡默认关闭，全开关同时启用无 TDZ 且正常启停', async t => {
