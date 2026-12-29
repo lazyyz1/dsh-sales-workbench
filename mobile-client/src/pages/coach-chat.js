@@ -1,7 +1,7 @@
 import { coachMaxTempScreenshots, coachReplyHistory, coachReplyStarters, coachScreenshotOcrPath, mergeCoachTempScreenshots, recognizeCoachScreenshots } from '../coach-screenshot-ocr.js';
 import { coachChatBuildRequest, coachChatCreateTurn, coachChatFinish, coachChatReduce, coachChatRetryRequest, coachDraftNeedsPriceCheck, coachDraftPlainText, coachExtractPastedImages, coachHistoryToMessages, coachIsEnterSend, coachIsNoKnowledgeFallback, coachIsOfficialDirect, coachLimits, coachLockCodes, coachMarkdownToPlainText, coachParseInlineTokens, coachParseMarkdownBlocks, coachResolveCitations, coachRevokeClearCodes, coachSameCitations, coachStageLabels, coachWarningText, createSseParser, screenshotCoachEligible } from '../coach-logic.js';
 import { copyDraftText, draftLength } from '../draft-logic.js';
-import { errorMessages, invalidatesSession, streamRevocation } from '../errors.js';
+import { errorMessageFor, invalidatesSession, streamRevocation } from '../errors.js';
 import { appendVoiceText, createCoachVoice } from '../voice/recording-logic.js';
 import { profilePartitionGroups } from '../profile-facts.js';
 import { pageConfirm } from '../page-dialog.js';
@@ -544,7 +544,7 @@ export function createCoachChat({
         const { code, status } = error || {};
         const rev = streamRevocation(code);
         if (rev || status === 401 || status === 403 || coachRevokeClearCodes.has(code)) {
-          const reason = errorMessages[code] || '登录或权限已变更，请重新打开军师。';
+          const reason = errorMessageFor(code, '登录或权限已变更，请重新打开军师。');
           clearAndRevoke(code, reason, rev || 'session');
           if (invalidatesSession(status, code, path) || rev === 'session') revokeSession(token, reason);
         } else setNotice(message, true);
@@ -1326,7 +1326,7 @@ export function createCoachChat({
       gone = true;
       onCustomerGone?.();
     } else {
-      locked = message || (Object.hasOwn(errorMessages, code) ? errorMessages[code] : '当前会话或权限已变更，暂不可使用 AI 军师。');
+      locked = message || errorMessageFor(code, '当前会话或权限已变更，暂不可使用 AI 军师。');
     }
     onRevoked?.(code, locked);
     renderStream();

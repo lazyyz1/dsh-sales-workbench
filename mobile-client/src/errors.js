@@ -115,6 +115,10 @@ export const errorMessages = Object.freeze({
   MOMENTS_RETIRED: '朋友圈功能已下线。',
 });
 
+export function errorMessageFor(code, fallback) {
+  return Object.hasOwn(errorMessages, code) ? errorMessages[code] : fallback;
+}
+
 const revoked = new Set(['MOBILE_PERSON_INACTIVE', 'MOBILE_SALES_REVOKED', 'MOBILE_CREDENTIAL_REVOKED',
   'MOBILE_BINDING_REVOKED', 'MOBILE_BOARD_FORBIDDEN', 'MOBILE_ACCESS_REVOKED', 'MOBILE_LOGOUT', 'SESSION_REVOKED']);
 

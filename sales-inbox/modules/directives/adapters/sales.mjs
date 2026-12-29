@@ -57,7 +57,8 @@ export function createSalesAdapter({ storage, accounts, configuredCorps, custome
       if (company.companyProof(lead).decision !== 'keep') throw contextError();
     }
     const today = dateInTimezone(now());
-    const saved = db.prepare("SELECT body FROM documents WHERE namespace='sales-grade-suggestions' AND key=?").get(id);
+    snapshot.gradeSuggestions ??= db.prepare("SELECT body FROM documents WHERE namespace='sales-grade-suggestions' AND key=?");
+    const saved = snapshot.gradeSuggestions.get(id);
     const rating = purchaseProjection(lead, saved && JSON.parse(saved.body), { today });
     const { fullDnd, textOnly, contactRestricted } = contactRestrictions(lead, rating, today);
     const history = input.status === 'cancelled' || input.status === 'completed';

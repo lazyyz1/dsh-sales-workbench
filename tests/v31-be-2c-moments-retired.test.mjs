@@ -16,7 +16,9 @@ test('朋友圈五个入口保留鉴权，退役不写历史、不扣费、不�
   for (const path of ['draft','today','checkin','checkin/old/undo','nurture']) {
     const url = new URL('/sales/m-api/moments/' + path, 'https://offline.example');
     const route = f.core.routes.get(routeFor(url.pathname).path);
-    const response = await route(new Request(url, { method: path === 'today' ? 'GET' : 'POST',
+    const method = path === 'today' ? 'GET' : 'POST';
+    assert.equal((await route(new Request(url, { method }))).status, 401);
+    const response = await route(new Request(url, { method,
       headers: { authorization:'Bearer ' + token, 'content-type':'application/json' },
       body: path === 'today' ? undefined : '{}' }));
     assert.equal(response.status, 410);

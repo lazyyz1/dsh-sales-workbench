@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { publicHttpsOrigin } from '../../../core/trusted-web.mjs';
 import { feishuInterrupted, feishuResponseRejected } from '../../../feishu-api.mjs';
+import { validOpenId, validMessageId } from '../../shared/feishu-identifiers.mjs';
 
 const headers = {
   dispatched:['blue','📌 收到新的上级交办'],
@@ -59,8 +60,7 @@ export function buildDirectiveCard(directive, { publicOrigin } = {}) {
   return { schema:'2.0', config:{update_multi:true}, header:{template,title:{tag:'plain_text',content}}, body:{elements} };
 }
 
-export const validOpenId = value => typeof value === 'string' && /^ou_[A-Za-z0-9_-]{1,125}$/.test(value);
-export const validMessageId = value => typeof value === 'string' && /^om_[A-Za-z0-9_-]{1,125}$/.test(value);
+export { validOpenId, validMessageId };
 
 export function definitelyRejected(error) {
   if (!error || error.hasMessageId || feishuInterrupted(error)) return false;

@@ -160,6 +160,7 @@ export function createFeishuApi({ appId: configuredAppId, appSecret, fetchImpl =
   let loadingToken;
   let lastTokenResult = null;
   const schemas = new Map();
+  let nextSchemaSweep = 0;
   const permissions = new Map();
 
   async function exchange(path, { method = 'GET', payload, rawBody, headers: extraHeaders, token, preSend, signal, retryLimit = 3 } = {}) {
@@ -431,10 +432,18 @@ export function createFeishuApi({ appId: configuredAppId, appSecret, fetchImpl =
 
   function fieldsFor(path, resource, refresh = false) {
     const previous = schemas.get(path);
-    if (!refresh && previous && previous.until > now()) return previous.promise;
-    const info = { until: now() + 60_000 };
+    const at = now();
+    if (!refresh && previous && previous.until > at) return previous.promise;
+    if (!previous && at >= nextSchemaSweep) {
+      nextSchemaSweep = at + 60_000;
+      for (const [key, entry] of schemas) {
+        if (entry.settled && entry.until <= at) schemas.delete(key);
+      }
+    }
+    const info = { until: at + 60_000, settled: false };
     info.promise = allPages(path + '/fields', { page_size: '100' }, resource, 'fields').then(fields => {
       if (fields.some(field => typeof field?.field_name !== 'string' || !tokenValue(field.field_id))) throw invalidResponse();
+      info.settled = true;
       return fields;
     }).catch(error => {
       if (schemas.get(path) === info) schemas.delete(path);

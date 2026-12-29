@@ -244,7 +244,7 @@ export function createStandaloneBossBoard({ registry, profile, now = Date.now, p
       timezone,
       asOf: new Date(at).toISOString(),
       period: { from: window.from, to: window.to },
-      scope: actor === 'manager' ? 'ALL' : (actor.scopeOf?.('boss:board') || actor.dataScope || 'ALL'),
+      scope: actor.scopeOf?.('boss:board') || actor.dataScope || 'ALL',
     };
     const allPeople = people ? people() : [];
     const roster = allPeople.filter(person => canAccessOwner(actor, person.personId, 'boss:board'));

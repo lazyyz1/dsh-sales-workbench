@@ -117,6 +117,10 @@ const errorMessages = Object.freeze({
   MOMENTS_RETIRED: '朋友圈功能已下线。',
 });
 
+function errorMessageFor(code, fallback) {
+  return Object.hasOwn(errorMessages, code) ? errorMessages[code] : fallback;
+}
+
 const revoked = new Set(['MOBILE_PERSON_INACTIVE', 'MOBILE_SALES_REVOKED', 'MOBILE_CREDENTIAL_REVOKED',
   'MOBILE_BINDING_REVOKED', 'MOBILE_BOARD_FORBIDDEN', 'MOBILE_ACCESS_REVOKED', 'MOBILE_LOGOUT', 'SESSION_REVOKED']);
 
@@ -3814,8 +3818,12 @@ function createShotJobs({ schedule = setTimeout, cancel = clearTimeout, isHidden
   const listeners = new Set();
   const originals = new Map();
 
+  function clearTimer() {
+    if (timer) cancel(timer);
+    timer = 0;
+  }
   function plan() {
-    cancel(timer);
+    clearTimer();
     if (!started || !request || !listeners.size || blocked) return;
     const delay = isHidden() ? 60000 : items.some(item => item.status === 'recognizing') ? 3000 : 30000;
     timer = schedule(() => void refresh(), delay);
@@ -3827,7 +3835,7 @@ function createShotJobs({ schedule = setTimeout, cancel = clearTimeout, isHidden
     for (const listener of [...listeners]) listener(items);
   }
   function refresh() {
-    cancel(timer);
+    clearTimer();
     if (!request) return Promise.resolve(items);
     if (inflight) return inflight;
     const epoch = generation;
@@ -3853,7 +3861,7 @@ function createShotJobs({ schedule = setTimeout, cancel = clearTimeout, isHidden
       generation++;
       request = next || null;
       blocked = false; started = false; want = ''; inflight = null;
-      cancel(timer);
+      clearTimer();
       originals.clear();
       publish([]);
     },
@@ -3873,7 +3881,7 @@ function createShotJobs({ schedule = setTimeout, cancel = clearTimeout, isHidden
     subscribe(listener) {
       listeners.add(listener);
       listener(items);
-      return () => { listeners.delete(listener); if (!listeners.size) cancel(timer); else plan(); };
+      return () => { listeners.delete(listener); if (!listeners.size) clearTimer(); else plan(); };
     },
     // 有界面要显示识别状态、或刚提交了后台识别时才开始轮询。
     start() { if (!started) { started = true; void refresh(); } else if (!timer && !inflight) plan(); },
@@ -3896,7 +3904,7 @@ function shotProgressText(item) {
   const total = item?.progress?.total || 0, done = Math.min(total, item?.progress?.completed || 0);
   if (item?.phase === 'retrying') return shotPhaseText.retrying + (total > 1 ? '（已识别 ' + done + '/' + total + ' 段）' : '');
   if (item?.phase === 'running' && total > 1) return '已识别 ' + done + '/' + total + ' 段';
-  return shotPhaseText[item?.phase] || '识别中';
+  return Object.hasOwn(shotPhaseText, item?.phase) ? shotPhaseText[item.phase] : '识别中';
 }
 
 
@@ -7391,7 +7399,7 @@ function shotJobStrip({ request, customerId, customerName, signal, onReceipt, on
     root.replaceChildren();
     root.dataset.tone = failed ? 'danger' : ready ? 'ready' : 'busy';
     if (failed) {
-      const reason = (errorMessages[failed.code] || '请换清晰的截图重新上传。').replace(/[。.]$/, '');
+      const reason = errorMessageFor(failed.code, '请换清晰的截图重新上传。').replace(/[。.]$/, '');
       root.append(iconSvg('alert', 13), element('span', '截图识别没有成功：' + reason));
       root.append(actionButton('知道了', () => void drop(failed.pendingBatchId)));
     } else if (ready) {
@@ -11831,7 +11839,7 @@ function createCoachChat({
         const { code, status } = error || {};
         const rev = streamRevocation(code);
         if (rev || status === 401 || status === 403 || coachRevokeClearCodes.has(code)) {
-          const reason = errorMessages[code] || '登录或权限已变更，请重新打开军师。';
+          const reason = errorMessageFor(code, '登录或权限已变更，请重新打开军师。');
           clearAndRevoke(code, reason, rev || 'session');
           if (invalidatesSession(status, code, path) || rev === 'session') revokeSession(token, reason);
         } else setNotice(message, true);
@@ -12613,7 +12621,7 @@ function createCoachChat({
       gone = true;
       onCustomerGone?.();
     } else {
-      locked = message || (Object.hasOwn(errorMessages, code) ? errorMessages[code] : '当前会话或权限已变更，暂不可使用 AI 军师。');
+      locked = message || errorMessageFor(code, '当前会话或权限已变更，暂不可使用 AI 军师。');
     }
     onRevoked?.(code, locked);
     renderStream();

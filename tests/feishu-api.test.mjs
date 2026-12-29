@@ -152,6 +152,55 @@ test('marks a token failure as unsent, reports the attempt, and can obtain a tok
   assert.equal(client.status().token.ok, true);
 });
 
+test('Base 同键合并查询，字段列表强制刷新，缓存从刷新开始保留 60 秒', async () => {
+  let at = 0, calls = 0;
+  const client = createFeishuApi({ ...credentials, now: () => at, fetchImpl: feishuFetch(url => {
+    if (url.pathname === tokenPath) return authorized();
+    if (url.pathname === tablePath + '/fields')
+      return fake({ items: [{ field_id: 'fldKey', field_name: '字段' + ++calls, type: 1 }], has_more: false });
+    return fake({ items: [], has_more: false });
+  }) });
+  const read = async () => (await client.call(base('+record-list'))).fields;
+  assert.deepEqual(await Promise.all([read(), read()]), [['字段1'], ['字段1']]);
+  at = 1000;
+  await client.call(base('+field-list'));
+  at = 60999;
+  assert.deepEqual(await read(), ['字段2']);
+  at = 61000;
+  assert.deepEqual(await Promise.all([read(), read()]), [['字段3'], ['字段3']]);
+  assert.equal(calls, 3);
+});
+
+test('新增 Base 路径时回收已过期字段，保留未过期和仍在途的条目', async t => {
+  let at = 0;
+  const pending = Promise.withResolvers();
+  const empty = () => fake({ items: [], has_more: false });
+  const client = createFeishuApi({ ...credentials, now: () => at, fetchImpl: feishuFetch(url => {
+    if (url.pathname === tokenPath) return authorized();
+    if (url.pathname.endsWith('/tblSlow/fields')) return pending.promise;
+    return empty();
+  }) });
+  const read = id => client.call(base('+record-list').map(arg => arg === 'tblFixture' ? id : arg));
+  await read('tblOld');
+  const slow = read('tblSlow');
+  at = 30000;
+  await read('tblFresh');
+  // 仅观察清扫动作，避免给生产 API 添加缓存调试入口。
+  const deleted = t.mock.method(Map.prototype, 'delete');
+  at = 60000;
+  try {
+    await read('tblNew');
+    const path = tablePath.slice('/open-apis'.length).replace('tblFixture', '');
+    const sweep = deleted.mock.calls.find(call => call.arguments[0] === path + 'tblOld');
+    assert.ok(sweep?.result);
+    assert.deepEqual([...sweep.this.keys()].sort(), ['tblFresh', 'tblNew', 'tblSlow'].map(id => path + id));
+  } finally {
+    deleted.mock.restore();
+    pending.resolve(empty());
+    await slow;
+  }
+});
+
 test('adapts paginated fields, projected filtered records and create/update cells to the CLI contract', async () => {
   const schema = [{ field_id: 'fldKey', field_name: '同步键', type: 1 },
     { field_id: 'fldGrade', field_name: '正式评级', type: 3, property: { options: [{ id: 'optA', name: 'A', color: 3 }] } },

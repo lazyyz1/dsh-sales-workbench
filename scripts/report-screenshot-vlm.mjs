@@ -12,6 +12,7 @@ function* receipts(db) {
 
 function summarize(days) {
   return [...days.values()].map(({ durations, ...summary }) => {
+    if (summary.failures) summary.failures = Object.fromEntries(summary.failures);
     durations.sort((a, b) => a - b);
     const percentile = p => durations[Math.ceil(p * durations.length) - 1] ?? null;
     return { ...summary, successP50Ms: percentile(0.5), successP90Ms: percentile(0.9), successMaxMs: percentile(1) };
@@ -23,7 +24,7 @@ export function screenshotDaily(db) {
   const days = new Map();
   for (const { date, state, status, reason, metrics } of receipts(db)) {
     if (!days.has(date)) days.set(date, { date, calls: 0, images: 0, bytes: 0, retries: 0, success: 0, failed: 0,
-      cancelled: 0, unfinished: 0, failures: {}, outputChars: 0, unlinkedCalls: 0, durations: [] });
+      cancelled: 0, unfinished: 0, failures: new Map(), outputChars: 0, unlinkedCalls: 0, durations: [] });
     const day = days.get(date);
     const { imageCount, imageBytes, attempt, durationMs } = metrics;
     if (!metrics.batchId) day.unlinkedCalls++;
@@ -37,8 +38,8 @@ export function screenshotDaily(db) {
       if (Number.isFinite(durationMs)) day.durations.push(durationMs);
     } else if (state === 'failed') {
       day.failed++;
-      const key = reason === 'http' ? 'HTTP ' + status : reason ?? 'unknown';
-      day.failures[key] = (day.failures[key] ?? 0) + 1;
+      const key = reason === 'http' ? 'HTTP ' + status : String(reason ?? 'unknown');
+      day.failures.set(key, (day.failures.get(key) ?? 0) + 1);
     } else if (state === 'cancelled') day.cancelled++;
     else day.unfinished++;
   }

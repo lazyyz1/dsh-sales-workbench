@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { createBossBoardPluginService } from '../boss-board/index.js';
+import { loadConfiguredHttpDepartments } from '../boss-board/service.mjs';
+import { createBossBoardRegistry } from '../boss-board/registry.mjs';
 import { createHttpDepartmentProvider } from '../boss-board/http-provider.mjs';
 import { resolveDrilldown } from '../boss-board/drilldowns.mjs';
 import { resolveSalesDrilldown } from '../sales-inbox/modules/shared/drilldowns.mjs';
@@ -43,6 +45,86 @@ const people = [
   { personId: 'P-00000000-0000-0000-0000-000000000001', name: '周佳玥', department: 'sales' },
   { personId: 'P-00000000-0000-0000-0000-000000000002', name: '李俊恒', department: 'sales' },
 ];
+
+test('部门配置损坏时只记录异常类型，单项失败只记录合法编号，不影响后续部门', () => {
+  const logs = [];
+  const load = raw => loadConfiguredHttpDepartments({ DSH_BOSS_BOARD_DEPARTMENTS_JSON: raw },
+    { warn: (...args) => logs.push(args) });
+  const sentinel = 'SECRET_MARK';
+  assert.deepEqual(load('[{"privateKey":' + sentinel + '}]'), []);
+  assert.deepEqual(logs[0], ['[boss-board] 无法解析部门配置', 'SyntaxError']);
+  const providers = load(JSON.stringify([
+    { id: sentinel, privateKey: sentinel },
+    { id: 'am', privateKey: sentinel },
+    { id: 'hr', url: 'https://example.test/internal/boss-board/v1/departments/hr/snapshot',
+      issuer: 'office', audience: 'hr', kid: 'test', privateKey: privateKey.export({ format: 'pem', type: 'pkcs8' }) },
+  ]));
+  assert.deepEqual(providers.map(p => p.id), ['hr']);
+  assert.deepEqual(logs.slice(1).map(args => args.slice(1)), [[''], ['am']]);
+  assert.doesNotMatch(JSON.stringify(logs), /SECRET_MARK|privateKey|PRIVATE KEY/);
+});
+
+test('部门超时后迟到的成功或失败都不能改写健康记录', async t => {
+  let clock = at;
+  const controllers = [];
+  t.mock.method(AbortSignal, 'timeout', ms => {
+    assert.equal(ms, 1500);
+    const controller = new AbortController();
+    controllers.push(controller);
+    return controller.signal;
+  });
+  for (const outcome of ['resolve', 'reject']) {
+    const late = Promise.withResolvers();
+    const registry = createBossBoardRegistry({ now: () => clock,
+      providers: [{ id: 'sales', read: () => late.promise }] });
+    const health = () => registry.departmentsStatus(bossActor).find(d => d.id === 'sales');
+    const reading = registry.readDepartment('sales', {}, bossActor);
+    await Promise.resolve();
+    clock += 1500;
+    controllers.pop().abort();
+    assert.deepEqual(await reading, { status: 'delayed' });
+    const timeout = health();
+    assert.equal(timeout.status, 'delayed');
+    assert.equal(timeout.latencyMs, 1500);
+    clock += 750;
+    late[outcome](outcome === 'resolve' ? { status: 'ok', watermark: 'late' } : new Error('late'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(health(), { ...timeout, cacheAgeMs: 750 });
+  }
+});
+
+test('部门未超时按原规则记录成功和普通失败，401、403 原样抛出', async () => {
+  let failure;
+  const registry = createBossBoardRegistry({ providers: [{ id: 'sales', read() {
+    if (failure) throw failure;
+    return { status: 'ok' };
+  } }] });
+  const read = () => registry.readDepartment('sales', {}, bossActor);
+  const health = () => registry.departmentsStatus(bossActor).find(d => d.id === 'sales');
+  assert.deepEqual(await read(), { status: 'ok' });
+  assert.equal(health().status, 'ok');
+  assert.notEqual(health().latencyMs, null);
+  failure = new Error('offline');
+  assert.deepEqual(await read(), { status: 'delayed' });
+  assert.equal(health().status, 'delayed');
+  for (const status of [401, 403]) {
+    failure = new RequestError(status, '拒绝');
+    await assert.rejects(read(), error => error === failure);
+  }
+});
+
+test('旧 manager 字符串或只有角色的对象均无看板和部门读取权限', async () => {
+  let reads = 0;
+  const service = createBossBoardPluginService({ getHost: () => ({ readSalesBoard() { reads++; } }) });
+  const request = new Request('http://fixture.test/api/boss-board/v1/departments/sales');
+  for (const actor of ['manager', { ...bossActor, roles: ['manager'], permissions: [] }]) {
+    const response = await service.handleApi(request, actor);
+    assert.equal(response.status, 403);
+    assert.equal((await response.json()).code, 'BOSS_BOARD_FORBIDDEN');
+    assert.deepEqual(await service.registry.readDepartment('sales', {}, actor), { status: 'forbidden' });
+  }
+  assert.equal(reads, 0);
+});
 
 test('sales access requires an explicit scoped permission and rejects legacy grants', async () => {
   const seen = [];

@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { runPreview } from '../scripts/preview-followup-recovery.mjs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
@@ -17,6 +19,49 @@ const at = '2026-12-19T01:30:00Z';
 const old = '2026-12-12T01:30:00Z';
 const counts=[15,16,30,34,11];
 const ids=counts.map((_,i)=>'WECOM-00000'+i);
+
+test('恢复预演在第二份副本缺失、损坏或一致性核查失败时关闭所有已打开的句柄', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'preview-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const before = join(dir, 'before.db'), snapshot = join(dir, 'snapshot.db');
+  new DatabaseSync(before).close();
+  const close = t.mock.method(DatabaseSync.prototype, 'close');
+  const verifyClosed = count => {
+    const handles = close.mock.calls.map(call => call.this);
+    assert.equal(handles.length, count);
+    assert.equal(new Set(handles).size, count);
+    assert.ok(handles.every(db => !db.isOpen));
+    close.mock.resetCalls();
+  };
+  assert.throws(() => runPreview({ before, snapshot }), { code: 'ENOENT' });
+  verifyClosed(1);
+  writeFileSync(snapshot, 'invalid SQLite snapshot'.repeat(64));
+  assert.throws(() => runPreview({ before, snapshot }), { code: 'ERR_SQLITE_ERROR', errcode: 26 });
+  verifyClosed(2);
+  t.mock.method(DatabaseSync.prototype, 'prepare', sql => {
+    assert.equal(sql, 'pragma quick_check');
+    return { get: () => ({ quick_check: 'corrupt' }) };
+  });
+  assert.throws(() => runPreview({ before, snapshot }), /副本未通过一致性核查/);
+  verifyClosed(1);
+});
+
+test('恢复预演释放第一个句柄时报错仍关闭另一个', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'preview-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const before = join(dir, 'before.db'), snapshot = join(dir, 'snapshot.db');
+  for (const path of [before, snapshot]) new DatabaseSync(path).close();
+  const close = DatabaseSync.prototype.close;
+  const closed = [];
+  t.mock.method(DatabaseSync.prototype, 'close', function() {
+    close.call(this);
+    closed.push(this);
+    if (closed.length === 1) throw new Error('first close failed');
+  });
+  assert.throws(() => runPreview({ before, snapshot }), /first close failed/);
+  assert.equal(new Set(closed).size, 2);
+  assert.ok(closed.every(db => !db.isOpen));
+});
 
 function setup(t,{activeOnly=false}={}) {
   const dir=mkdtempSync(join(tmpdir(),'recovery-'));

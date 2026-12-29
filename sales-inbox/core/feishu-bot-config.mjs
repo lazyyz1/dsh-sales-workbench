@@ -1,9 +1,10 @@
 import { validChatId } from '../feishu-notify.mjs';
+import { validOpenId as validBotOpenId } from '../modules/shared/feishu-identifiers.mjs';
 import { RequestError } from './request-error.mjs';
 
 const modes = ['off', 'ws', 'callback'];
 const aiModes = ['rules', 'deepseek', 'off'];
-export const validBotOpenId = value => typeof value === 'string' && /^ou_[A-Za-z0-9_-]{1,125}$/.test(value);
+export { validBotOpenId };
 
 export function botSettings(notify = {}) {
   const saved = notify.bot ?? {};

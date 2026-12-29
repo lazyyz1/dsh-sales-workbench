@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 import { setup, openOffice, login, send, check, json, origin } from './fixtures/boss-gateway.mjs';
 import { createMobileSessions } from '../sales-inbox/modules/auth/mobile-sessions.mjs';
 import { manualCustomerId } from '../sales-inbox/customer-keys.mjs';
@@ -135,6 +136,33 @@ test('零草稿泄露，按发起人、执行人、会话种类、任期和开�
   await f.mobile('',undefined,404);
   await f.pc('/'+sent.id+'/accept',f.change(2),404);
   assert.equal(f.sql('SELECT status FROM directives WHERE id=?',sent.id)[0].status,'dispatched');
+});
+
+test('交办列表在单次快照只准备一次画像查询，逐条查客户并复验联系限制和主责', async t => {
+  const f = await fixture(t);
+  const a = f.customer(), b = f.customer(), moved = f.customer();
+  const first = await f.dispatch(a);
+  const second = await f.dispatch(b);
+  const third = await f.dispatch(a);
+  await f.dispatch(moved);
+  f.update("UPDATE customers SET body=json_set(body,'$.contactRestricted',1) WHERE id=?", b.contextId);
+  f.update('UPDATE customers SET owner_id=? WHERE id=?', f.other, moved.contextId);
+  const prepare = DatabaseSync.prototype.prepare;
+  const queries = [];
+  t.mock.method(DatabaseSync.prototype, 'prepare', function(sql, ...args) {
+    const stmt = prepare.call(this, sql, ...args);
+    if (sql === "SELECT body FROM documents WHERE namespace='sales-grade-suggestions' AND key=?")
+      queries.push(t.mock.method(stmt, 'get'));
+    return stmt;
+  });
+  for (const read of [f.pc, f.mobile]) {
+    const { items } = await read();
+    assert.deepEqual(new Map(items.map(item => [item.id, item.restrictionSnapshot.fullDnd])),
+      new Map([[first.id, false], [second.id, true], [third.id, false]]));
+    assert.equal(queries.length, 1);
+    assert.deepEqual(queries.pop().mock.calls.map(call => call.arguments[0]).sort(),
+      [a.contextId, a.contextId, b.contextId].sort());
+  }
 });
 
 test('核验主责、租户、全面勿扰、旧 D 级、拒电和伪装成核查的对客指令，确认时重新判断', async t => {

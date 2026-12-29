@@ -2,6 +2,7 @@ import { createFeishuEventCallback, isEmployeeDirectoryEvent } from '../feishu-e
 import { classifyBotIntent, isUntrustedInstruction, parseIntentV1 } from '../feishu-bot-intent.mjs';
 import { requestBotReply } from '../profile.mjs';
 import { validChatId } from '../feishu-notify.mjs';
+import { validMessageId as messageId } from '../modules/shared/feishu-identifiers.mjs';
 import { createFeishuWs } from '../feishu-ws.mjs';
 import { botHash, createFeishuBotEvents, replyUuid } from '../store/feishu-bot-events.mjs';
 import { withReadProjectionSync } from '../store/projection.mjs';
@@ -10,7 +11,6 @@ import { createFeishuBotActions } from './feishu-bot-actions.mjs';
 import { validBotOpenId } from './feishu-bot-config.mjs';
 
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
-const messageId = value => typeof value === 'string' && /^om_[A-Za-z0-9_-]{1,125}$/.test(value);
 const configured = cfg => Boolean(cfg.tenant && cfg.appId && cfg.appSecret &&
   (cfg.allowDm || (cfg.botOpenId && cfg.chatIds?.length)));
 const callbackReady = cfg => Boolean(cfg.encryptKey && cfg.verificationToken);

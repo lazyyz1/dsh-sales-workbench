@@ -95,6 +95,22 @@ test('紧凑格式校验，旧消息字段兼容，标题多数优先、平票�
   assert.equal(join(rows('一'), rows('二')).chatPartnerTitle, '');
 });
 
+test('截图失败原因与对象原型同名时独立累加，输出仍为可序列化的普通对象', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec('CREATE TABLE documents(namespace TEXT,body TEXT)');
+  const save = db.prepare("INSERT INTO documents VALUES('model-task-receipts',?)");
+  for (const failureKind of ['constructor', 'toString', '__proto__', 'http', 'network']) {
+    for (const attempt of [1, 2]) save.run(JSON.stringify({
+      date: 'day1', state: 'failed', failureKind, status: 429, screenshot: { imageCount: 1, imageBytes: 5, attempt },
+    }));
+  }
+  const [day] = screenshotDaily(db);
+  assert.equal(day.failed, 10);
+  assert.deepEqual(day.failures, { constructor: 2, toString: 2, ['__proto__']: 2, 'HTTP 429': 2, network: 2 });
+  assert.deepEqual(JSON.parse(JSON.stringify(day.failures)), day.failures);
+});
+
 test('按批与按段耗时包含重试和跨日等待，不相加并行耗时，不把一期回执或未完成批当成功', t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());

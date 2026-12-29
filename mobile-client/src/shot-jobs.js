@@ -8,8 +8,12 @@ export function createShotJobs({ schedule = setTimeout, cancel = clearTimeout, i
   const listeners = new Set();
   const originals = new Map();
 
+  function clearTimer() {
+    if (timer) cancel(timer);
+    timer = 0;
+  }
   function plan() {
-    cancel(timer);
+    clearTimer();
     if (!started || !request || !listeners.size || blocked) return;
     const delay = isHidden() ? 60000 : items.some(item => item.status === 'recognizing') ? 3000 : 30000;
     timer = schedule(() => void refresh(), delay);
@@ -21,7 +25,7 @@ export function createShotJobs({ schedule = setTimeout, cancel = clearTimeout, i
     for (const listener of [...listeners]) listener(items);
   }
   function refresh() {
-    cancel(timer);
+    clearTimer();
     if (!request) return Promise.resolve(items);
     if (inflight) return inflight;
     const epoch = generation;
@@ -47,7 +51,7 @@ export function createShotJobs({ schedule = setTimeout, cancel = clearTimeout, i
       generation++;
       request = next || null;
       blocked = false; started = false; want = ''; inflight = null;
-      cancel(timer);
+      clearTimer();
       originals.clear();
       publish([]);
     },
@@ -67,7 +71,7 @@ export function createShotJobs({ schedule = setTimeout, cancel = clearTimeout, i
     subscribe(listener) {
       listeners.add(listener);
       listener(items);
-      return () => { listeners.delete(listener); if (!listeners.size) cancel(timer); else plan(); };
+      return () => { listeners.delete(listener); if (!listeners.size) clearTimer(); else plan(); };
     },
     // 有界面要显示识别状态、或刚提交了后台识别时才开始轮询。
     start() { if (!started) { started = true; void refresh(); } else if (!timer && !inflight) plan(); },
@@ -90,5 +94,5 @@ export function shotProgressText(item) {
   const total = item?.progress?.total || 0, done = Math.min(total, item?.progress?.completed || 0);
   if (item?.phase === 'retrying') return shotPhaseText.retrying + (total > 1 ? '（已识别 ' + done + '/' + total + ' 段）' : '');
   if (item?.phase === 'running' && total > 1) return '已识别 ' + done + '/' + total + ' 段';
-  return shotPhaseText[item?.phase] || '识别中';
+  return Object.hasOwn(shotPhaseText, item?.phase) ? shotPhaseText[item.phase] : '识别中';
 }

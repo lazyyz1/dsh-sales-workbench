@@ -74,7 +74,7 @@ export function createBossBoardRegistry({ providers = [], now = Date.now } = {})
     const provider = effective(id);
     if (!provider) return { meta, provider: null };
     if (provider.enabled === false) return { meta, provider, disabled: true };
-    const deptScope = actor === 'manager' ? 'ALL' : actor.scopeOf?.(meta.permission) ?? actor.dataScope;
+    const deptScope = actor.scopeOf?.(meta.permission) ?? actor.dataScope;
     const personIds = Object.freeze((query.personIds || []).filter(personId =>
       canAccessOwner(actor, personId, 'boss:board') &&
       canAccessOwner(actor, personId, meta.permission)));
@@ -82,7 +82,7 @@ export function createBossBoardRegistry({ providers = [], now = Date.now } = {})
       : query.scope === 'TEAM' || deptScope === 'TEAM' ? 'TEAM' : query.scope;
     const scopedQuery = Object.freeze({
       ...query,
-      tenantId: actor === 'manager' ? (query.tenantId || 'local') : actor?.tenantId,
+      tenantId: actor?.tenantId,
       scope,
       personIds,
     });
@@ -91,9 +91,9 @@ export function createBossBoardRegistry({ providers = [], now = Date.now } = {})
       meta.permission,
       query.scope,
       deptScope || 'ALL',
-      actor === 'manager' ? ['manager'] : [...(actor?.roles || [])].sort(),
-      actor === 'manager' ? ['*'] : [...(actor?.permissions || [])].sort(),
-      actor === 'manager' ? [] : [...(actor?.teamIds || [])].sort(),
+      [...(actor?.roles || [])].sort(),
+      [...(actor?.permissions || [])].sort(),
+      [...(actor?.teamIds || [])].sort(),
     ]);
     return { meta, provider, scopedQuery, access: { permissionVersion } };
   }
@@ -145,6 +145,7 @@ export function createBossBoardRegistry({ providers = [], now = Date.now } = {})
         ? (scopedQuery.tenantId ? provider.read(scopedQuery, signal, access) : { status: 'unconfigured' })
         : provider.read(scopedQuery, signal, actor))
         .then(value => {
+          if (signal.aborted) return;
           const latencyMs = Math.max(0, Math.round(now() - started));
           if (provider.transport !== 'http') {
             localHealth.set(id, { status: value?.status || 'ok', latencyMs, watermark: value?.watermark ?? null, savedAt: now() });
@@ -153,6 +154,7 @@ export function createBossBoardRegistry({ providers = [], now = Date.now } = {})
           resolve(value || { status: 'delayed' });
         })
         .catch(error => {
+          if (signal.aborted) return;
           if (error?.status === 401 || error?.status === 403) return reject(error);
           localHealth.set(id, { status: 'delayed', latencyMs: Math.max(0, Math.round(now() - started)), watermark: localHealth.get(id)?.watermark ?? null, savedAt: now() });
           resolve({ status: 'delayed' });
