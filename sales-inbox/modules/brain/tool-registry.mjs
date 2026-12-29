@@ -24,6 +24,7 @@ const functionName = /^[A-Za-z0-9_-]{1,64}$/;
 const modelName = id => id.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replaceAll('.', '_').toLowerCase();
 const prohibited = /(?:^|[_.-])(?:confirm|cancel|complete|send|write|dispatch|delete|update)(?:$|[_.-])/i;
 const unsafe = new Set(['teamId', '__proto__', 'constructor', 'prototype']);
+const readOnly = actor => actor?.channel === 'feishu_dm' || actor?.readOnlyChannel === true;
 
 function freeze(value) {
   if (value && typeof value === 'object') {
@@ -121,7 +122,9 @@ export function createBrainToolRegistry(deps) {
   const resolveTool = name => lookup.get(name);
   function listTools(actor) {
     if (!isBrainGrant(actor, deps)) throw forbidden();
+    if (readOnly(actor)) actor.reverify({ snapshot:true });
     return [...entries.keys()].map(resolveTool).filter(tool =>
+      (!readOnly(actor) || (tool.kind === 'read' && tool.id !== directivesDraft.id)) &&
       can(actor.boardActor, tool.permission) && actor.boardActor.scopeOf(tool.permission) === 'ALL' &&
       (tool.department !== 'directives' || bossDirectivesEnabled(deps.sourceEnv, actor.personId)) &&
       (tool.kind === 'read' || tool.id === directivesDraft.id) &&
@@ -137,6 +140,7 @@ export function createBrainToolRegistry(deps) {
   }
   async function invokeTool(actor, name, rawArgs, turn) {
     const tool = resolveTool(name);
+    if (readOnly(actor) && (tool?.kind !== 'read' || tool.id === directivesDraft.id)) throw forbidden();
     if (!tool || !listTools(actor).includes(tool)) throw forbidden();
     checkInput(rawArgs);
     const { id, modelToolName, department, title } = tool;

@@ -1,8 +1,11 @@
 import { createHash } from 'node:crypto';
-import { can } from '../../core/authorization.mjs';
+import { actorContext, can } from '../../core/authorization.mjs';
 import { RequestError } from '../../core/request-error.mjs';
+import { validBotOpenId } from '../../core/feishu-bot-config.mjs';
+import { bossCohortEnabled } from '../merge/auto-filing-policy.mjs';
 import { BRAIN_CONTEXT_HEADER } from './contract.mjs';
-import { bossBrainEntryEnabled, bossBrainEnabled, bossDirectivesEntryEnabled, bossDirectivesEnabled, brainSwitchHash } from './policy.mjs';
+import { bossBrainEntryEnabled, bossBrainEnabled, bossDirectivesEntryEnabled, bossDirectivesEnabled,
+  feishuBossBrainEntryEnabled, feishuBossBrainEnabled, brainSwitchHash } from './policy.mjs';
 
 const missing = () => new RequestError(404, '找不到此操作', { code:'NOT_FOUND' });
 const denied = () => new RequestError(403, '没有老板业务权限', { code:'FORBIDDEN_SCOPE' });
@@ -66,12 +69,76 @@ function verifySession({ request, deps, env, brain, cookie, day, switchHash, app
   } };
 }
 
-// Tool execution accepts only an original Cookie grant for this Core, never
-// a caller-supplied board actor, a copied object or a directives-only grant.
+// Shared checks alone issue neither a browser session nor a tool grant.
+export function currentBoss({ accounts, companyIdentity, explicitBoss, personId }) {
+  const tenantKey = companyIdentity()?.tenantKey;
+  if (typeof tenantKey !== 'string' || !tenantKey.trim()) return null;
+  const person = accounts.directory?.get(personId);
+  if (!person || person.id !== personId || person.feishu_tenant !== tenantKey ||
+      person.status !== 'active' || person.sales_removed || person.roster_dismissed || person.placeholder ||
+      person.company_departure_source || !Number.isSafeInteger(person.sales_epoch) ||
+      explicitBoss(personId) !== true || !accounts.officeRolesFor(person)?.sales) return null;
+  const roles = accounts.boardRolesFor(person);
+  if (!Array.isArray(roles) || !roles.includes('boss')) return null;
+  return { tenantKey, personId, salesEpoch:person.sales_epoch };
+}
+
+export function readOnlyBoardActor(grant, assertCurrent) {
+  const actor = actorContext(grant.personId,'boss',assertCurrent,{ tenantId:grant.tenantKey });
+  const required = ['customers:read','boss:board','sales:board:read'];
+  if (!required.every(key => can(actor,key) && actor.scopeOf(key) === 'ALL')) return null;
+  const permissions = Object.freeze([...required,'quality:review'].filter(key => can(actor,key)));
+  return Object.freeze({ ...actor, permissions,
+    scopeOf:key => permissions.includes(key) ? actor.scopeOf(key) : undefined });
+}
+
+// Only original web and read-only DM actors for this Core receive tool grants.
 const grants = new WeakMap();
 export function isBrainGrant(actor, { accounts, sourceEnv }) {
   const grant = grants.get(actor);
   return !!grant && grant.accounts === accounts && grant.env === sourceEnv;
+}
+
+export function resolveFeishuBossDmActor({ accounts, companyIdentity, explicitBoss, sourceEnv:env,
+  appId, tenantKey, openId, businessDate, historyScope, channel = 'feishu_dm_readonly' }) {
+  if (channel !== 'feishu_dm_readonly' || !validBotOpenId(openId) ||
+      ![appId,tenantKey].every(id => typeof id === 'string' && id.trim() && id === id.trim())) return null;
+
+  function resolve() {
+    if (!feishuBossBrainEntryEnabled(env) || companyIdentity()?.tenantKey !== tenantKey) return null;
+    const directory = accounts.directory;
+    // people_feishu is per app. The login app on people may legitimately differ.
+    const person = directory.resolvePerson({ feishuTenant:tenantKey, feishuAppId:appId, feishuOpenId:openId });
+    const personId = person?.id;
+    if (!feishuBossBrainEnabled(env,personId) || person.feishu_tenant !== tenantKey || person.status !== 'active' ||
+        person.sales_removed || person.roster_dismissed || person.placeholder || person.company_departure_source ||
+        (directory.feishuOpenIdFor && directory.feishuOpenIdFor(personId,appId,tenantKey) !== openId)) return null;
+    const grant = currentBoss({ accounts, companyIdentity, explicitBoss, personId });
+    if (!grant || grant.tenantKey !== tenantKey || grant.salesEpoch < 0 || grant.salesEpoch !== person.sales_epoch) return null;
+    const boardActor = readOnlyBoardActor(grant, () => checked().personId);
+    const day = businessDate();
+    if (!boardActor || typeof day !== 'string' || !day) return null;
+    const authVersion = createHash('sha256').update(JSON.stringify([
+      'feishu_dm', tenantKey, appId, openId, personId, grant.salesEpoch, day, accounts.officeRolesFor(person).sales,
+      boardActor.permissions, bossCohortEnabled(env,personId), bossDirectivesEnabled(env,personId), historyScope?.(personId),
+    ])).digest('hex');
+    return { ...grant, channel:'feishu_dm', sessionKind:'feishu_dm', readOnlyChannel:true, appId, openId,
+      personName:person.name, scopeLevel:'ALL', boardActor, authVersion, businessDate:day, switchHash:brainSwitchHash(env) };
+  }
+  const initial = resolve();
+  if (!initial) return null;
+  function checked() {
+    const live = resolve();
+    if (!live || live.authVersion !== initial.authVersion || live.businessDate !== initial.businessDate ||
+        live.switchHash !== initial.switchHash) throw denied();
+    return actor;
+  }
+  function reverify({ snapshot = false } = {}) {
+    return snapshot ? checked() : Promise.resolve().then(checked);
+  }
+  const actor = Object.freeze({ ...initial, reverify });
+  grants.set(actor, { accounts, env });
+  return actor;
 }
 
 export async function resolveBossBrainActor({ request, deps, env, requireSwitch = 'brain', touch = true }) {
@@ -80,7 +147,7 @@ export async function resolveBossBrainActor({ request, deps, env, requireSwitch 
     if (initial.key !== current.key || initial.day !== current.day ||
         initial.context.authVersion !== current.context.authVersion ||
         initial.context.switchHash !== current.context.switchHash) throw denied();
-    const actor = Object.freeze({ ...current.context, reverify });
+    const actor = Object.freeze({ ...current.context, channel:'web', sessionKind:'desktop_cookie', reverify });
     if (requireSwitch === 'brain') grants.set(actor, { accounts:deps.accounts, env });
     return actor;
   }

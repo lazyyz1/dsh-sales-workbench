@@ -143,6 +143,8 @@ export function resolveScope({ identity, desktop, deps, tool, args = {}, at }) {
 }
 
 export function resolveBossScope({ boss, deps, tool, at }) {
+  const { sessionKind = 'desktop_cookie' } = boss;
+  if (!['desktop_cookie','feishu_dm'].includes(sessionKind)) throw forbidden();
   const { accounts, companyIdentity, explicitBoss } = deps;
   const { tenantKey, personId, boardActor, authVersion, switchHash:brainSwitch, salesEpoch } = boss;
   const caller = accounts.directory.get(personId);
@@ -152,7 +154,7 @@ export function resolveBossScope({ boss, deps, tool, at }) {
   const grant = authorization(accounts, caller, explicitBoss, undefined, boardActor);
   if (!grant.boss || grant.scopeLevel !== 'ALL') throw forbidden();
   return buildContext({ deps, tenantKey, personId, grant, tool, at, principal:boardActor,
-    credential:{ salesEpoch, sessionKind:'desktop_cookie' },
+    credential:{ salesEpoch, sessionKind },
     proof:{ authVersion, brainSwitch, configuredCorps:sorted(deps.configuredCorps()) } });
 }
 
@@ -161,13 +163,13 @@ function buildContext({ deps, tenantKey, personId, grant, tool, teamId, at, prin
   const { scopeLevel, explicitRoles } = grant;
   const scope = roster(accounts, tenantKey, grant, teamId);
   const { teamIds, authorizedTeams, teamsOf, ids, names } = scope;
-  const cookie = credential.sessionKind === 'desktop_cookie';
+  const namedRoster = ['desktop_cookie','feishu_dm'].includes(credential.sessionKind);
   const profile = readProfile();
   if (profile.timezone !== 'Asia/Shanghai' || (profile.daily?.cutoff ?? '22:00') !== '22:00') throw unavailable();
   const businessDate = lastCompletedDate(at, profile);
   const scopeVersion = storage.read(db => version(db, scope, personId, credential, tool, {
     tenantKey, ...proof, explicitRoles, authorizedTeams, selectedTeams: teamIds, scopeLevel,
-    ...(cookie && { names:ids.map(id => names.get(id)) }),
+    ...(namedRoster && { names:ids.map(id => names.get(id)) }),
     activeSwitchAndAllowlistHash: switchHash(sourceEnv), businessDate,
     date: dateInTimezone(at, profile.timezone), timezone: profile.timezone, cutoff: profile.daily?.cutoff,
   }));
@@ -178,6 +180,6 @@ function buildContext({ deps, tenantKey, personId, grant, tool, teamId, at, prin
   const canReviewOwner = id => allowedPersonIds.has(id) && canAccessOwner(actor, id, 'quality:review');
   return { actor, personId, tenantKey, profile, businessDate, asOf: at.toISOString(),
     scopeLevel, scopeVersion, teamIds, teamsOf, allowedPersonIds, canReviewOwner,
-    ...(cookie && { nameOf:id => names.get(id) }),
+    ...(namedRoster && { nameOf:id => names.get(id) }),
     fullDirectory: scopeLevel === 'ALL', companyRollup: scopeLevel === 'ALL' };
 }

@@ -49,11 +49,17 @@ export function ensureFeishuBotEvents(db) {
 export function createFeishuBotEvents(storage, { now = Date.now } = {}) {
   const write = (work, options) => storage.transaction(() => storage.read(work), options);
   function ingest(event) {
-    return write(db => Boolean(db.prepare(`INSERT INTO feishu_bot_events
+    return write(db => {
+      // A redelivery after the DM switch is disabled must not enter the ordinary drain.
+      if (!event.inGroup && db.prepare("SELECT 1 FROM sqlite_schema WHERE name='feishu_boss_dm_tasks'").get() &&
+          db.prepare('SELECT 1 FROM feishu_boss_dm_tasks WHERE tenant_key=? AND app_id=? AND message_id=?')
+            .get(event.tenant,event.app,event.messageId)) return false;
+      return Boolean(db.prepare(`INSERT INTO feishu_bot_events
       (tenant_key, app_id, event_id, message_id, input_hash, chat_id, parent_id, person_id, open_id,
         in_group, created_at, received_at, expires_at, input) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT DO NOTHING`).run(event.tenant, event.app, event.eventId, event.messageId, event.hash, event.chatId, event.parentId,
-      event.personId, event.openId, Number(event.inGroup), event.createdAt, now(), event.createdAt + 300000, event.text).changes), { busyTimeoutMs: 500 });
+      event.personId, event.openId, Number(event.inGroup), event.createdAt, now(), event.createdAt + 300000, event.text).changes);
+    }, { busyTimeoutMs: 500 });
   }
 
   function claimEvent(tenant, app) {

@@ -15,10 +15,14 @@ export function createBrainBudget({ storage, sourceEnv, ai, sandbox, pauseAi, ha
     if (!hasModel()) throw unavailable();
   }
   // Check before creating a request. Charge only if Core admits the first round.
-  function checkBudget(actor, at) {
+  function checkBudget(actor, at, requestId) {
     check();
     const key = JSON.stringify([actor.tenantKey, actor.personId]);
     const day = businessDate(at);
+    // A reclaimed request may have consumed the very last slot.
+    if (requestId && storage.read(db => db.prepare(`SELECT 1 FROM brain_budget_charges
+      WHERE tenant_key=? AND person_id=? AND request_id=? AND business_date=?`)
+      .get(actor.tenantKey,actor.personId,requestId,day))) return;
     const previous = usage.get(key);
     const used = previous?.day === day ? previous.used : 0;
     const configured = Number(sourceEnv.DSH_BOSS_BRAIN_DAILY_LIMIT || 120);
@@ -27,15 +31,22 @@ export function createBrainBudget({ storage, sourceEnv, ai, sandbox, pauseAi, ha
     return { key, day, used:used + 1 };
   }
   // One global health receipt per actual upstream round, without automatic retries.
-  async function run(actor, round, call, signal) {
+  async function run(actor, round, call, signal, { requestId } = {}) {
     signal.throwIfAborted();
     let id;
     try {
       id = storage.transaction(() => {
         actor.reverify({ snapshot:true });
         if (round === 0) {
-          const { key, day, used } = checkBudget(actor, now());
-          usage.set(key, { day, used });
+          if (!requestId) throw unavailable();
+          const at = now();
+          const inserted = storage.read(db => db.prepare(`INSERT INTO brain_budget_charges
+            (tenant_key,person_id,request_id,business_date,charged_at) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING`)
+            .run(actor.tenantKey,actor.personId,requestId,businessDate(at),at));
+          if (inserted.changes === 1) {
+            const { key, day, used } = checkBudget(actor, at);
+            usage.set(key, { day, used });
+          } else check();
         } else check();
         return ai.admit('boss-brain');
       });
