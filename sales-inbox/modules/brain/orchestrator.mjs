@@ -78,13 +78,15 @@ export function createBrainOrchestrator({ brainStore, brainTools, budget, genera
     try {
       const tools = brainTools.listModelTools(actor);
       const canDraft = tools.some(tool => tool.function.name === 'directives_draft_v1');
-      const prompt = system + (canDraft ? guidance : '仅可只读查询，不能办理交办。');
+      const prompt = system + (canDraft ? guidance : '仅可只读查询，不能办理交办。') +
+        (actor.readOnlyChannel ? '飞书卡片由程序列出数字。仅用简短文字概括结论或解释口径，不复述数字。' : '');
       const messages = [{ role:'system', content:prompt }, ...lease.history, { role:'user', content:input.message }];
       let answer, calls = 0;
       for (let round = 0; round < limits.rounds; round++) {
         await verify();
         if (signal.aborted) break;
-        const reply = await budget.run(actor, round, () => generate({ messages, tools, signal }), signal);
+        const reply = await budget.run(actor, round, () => generate({ messages, tools, signal }), signal,
+          { requestId:lease.requestId });
         await verify();
         if (!reply || signal.aborted) {
           if (turn.drafts.length && !turn.draftGuardCode) throw unavailable();
@@ -92,6 +94,9 @@ export function createBrainOrchestrator({ brainStore, brainTools, budget, genera
         }
         if (!reply.tool_calls) {
           answer = cleanAnswer(reply.content);
+          // DM measurements come exclusively from the server-generated figures.
+          if (actor.readOnlyChannel && /[\p{N}零〇一二三四五六七八九十百千万亿两]/u.test(answer))
+            answer = '本轮已核实的数据如下。';
           break;
         }
         calls += reply.tool_calls.length;
@@ -125,7 +130,7 @@ export function createBrainOrchestrator({ brainStore, brainTools, budget, genera
           ((turn.deniedDirective || turn.draftCalls) && /已.{0,8}(?:生成|下发|通知|发送|确认|交办|安排|创建)/.test(answer || ''))) {
         answer = '本轮未生成交办草稿。';
       }
-      if (!answer && !results.length) throw unavailable();
+      if (!results.length && (!answer || actor.readOnlyChannel)) throw unavailable();
       const result = verifiedOutput(results, answer || fallback, !answer, drafts);
       return brainStore.complete(actor, lease, input.message, result);
     } catch (error) {

@@ -17,7 +17,7 @@ const callbackReady = cfg => Boolean(cfg.encryptKey && cfg.verificationToken);
 const canAddress = (cfg, inGroup, chatId) => inGroup ? Boolean(cfg.botOpenId && cfg.chatIds.includes(chatId)) : cfg.allowDm;
 
 export function createFeishuBot({ storage, accounts, readConfig, isSandbox, editable, load, gradeOf,
-  daily = null, onCard = null, onDirectory = null, loginUrl = null,
+  daily = null, onCard = null, onDirectory = null, onBossDm = null, loginUrl = null,
   dateFor, ai, apiKey, replyMessage, modelFetch, fetchImpl, WebSocketImpl, now = Date.now, clock = globalThis, logger }) {
   let running = false;
   let startedAt;
@@ -118,6 +118,11 @@ export function createFeishuBot({ storage, accounts, readConfig, isSandbox, edit
     }
     text = text.trim();
     if (!text || text.length > 512) return false;
+    const sensitive = [cfg.appSecret, cfg.encryptKey, cfg.verificationToken]
+      .some(value => typeof value === 'string' && value.length >= 8 && text.includes(value));
+    const safeText = !sensitive && !isUntrustedInstruction(text);
+    if (!group && cfg.allowDm && safeText && typeof onBossDm === 'function' &&
+        onBossDm({ cfg, header, sender, message, text, createdAt }) === true) return true;
     const person = personFor(cfg, sender.sender_id);
     if (!person) {
       const existing = accounts.directory.resolvePerson({ feishuTenant: cfg.tenant, feishuAppId: cfg.appId, feishuOpenId: openId });
@@ -138,11 +143,9 @@ export function createFeishuBot({ storage, accounts, readConfig, isSandbox, edit
       if (messageThreads.size > 512) messageThreads.delete(messageThreads.keys().next().value);
     }
     const hash = botHash(JSON.stringify([message.message_id, message.chat_id, parentId, openId, createdAt, text]));
-    const sensitive = [cfg.appSecret, cfg.encryptKey, cfg.verificationToken]
-      .some(value => typeof value === 'string' && value.length >= 8 && text.includes(value));
     return events.ingest({ tenant: cfg.tenant, app: cfg.appId, eventId: header.event_id, messageId: message.message_id,
       parentId, chatId: message.chat_id, openId, personId: person.id, createdAt, inGroup: group, hash,
-      text: sensitive || isUntrustedInstruction(text) ? '' : text });
+      text: safeText ? text : '' });
   }
 
   function schedule(delay) {
