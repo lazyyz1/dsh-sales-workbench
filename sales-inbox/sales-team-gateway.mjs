@@ -354,7 +354,7 @@ export async function forwardBossBusiness(req, res, { origin, upstream, token, f
     forward.set(BRAIN_CONTEXT_HEADER, headers[BRAIN_CONTEXT_HEADER]);
   }
   if (token) forward.set(BOSS_BRAIN_AUTH_HEADER, 'Bearer ' + token);
-  const signal = AbortSignal.any([clientSignal(req, res), AbortSignal.timeout(voice ? 30000 : 40000)]);
+  const signal = AbortSignal.any([clientSignal(req, res), AbortSignal.timeout(40000)]);
   let body;
   try {
     if (writing && (method !== 'DELETE' || hasBody || headers['content-type'] !== undefined)) {
