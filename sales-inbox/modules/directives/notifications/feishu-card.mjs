@@ -13,14 +13,14 @@ const reasons = {
   dnd_restricted:'客户已设为勿扰', pool_exited:'客户已退出跟进池',
 };
 
-function safeMd(value, max = 120) {
+export function safeMd(value, max = 120) {
   const plain = String(value ?? '').replace(/[\r\n]+/g,' ').trim()
     .replace(/[\u200b-\u200d\ufeff]/g,'').replace(/\p{Nd}(?:[ -]?\p{Nd}){10,}/gu,'＊＊＊')
     .replaceAll('<','＜').replaceAll('>','＞');
   return [...plain].slice(0,max).join('').replace(/([\\*~[\]()`_#|!])/g,'\\$1');
 }
 
-function publicDomain(value) {
+export function publicDomain(value) {
   const origin = publicHttpsOrigin(value);
   if (!origin) return null;
   const { hostname } = new URL(origin);
@@ -58,10 +58,10 @@ export function buildDirectiveCard(directive, { publicOrigin } = {}) {
   return { schema:'2.0', config:{update_multi:true}, header:{template,title:{tag:'plain_text',content}}, body:{elements} };
 }
 
-const validOpenId = value => typeof value === 'string' && /^ou_[A-Za-z0-9_-]{1,125}$/.test(value);
-const validMessageId = value => typeof value === 'string' && /^om_[A-Za-z0-9_-]{1,125}$/.test(value);
+export const validOpenId = value => typeof value === 'string' && /^ou_[A-Za-z0-9_-]{1,125}$/.test(value);
+export const validMessageId = value => typeof value === 'string' && /^om_[A-Za-z0-9_-]{1,125}$/.test(value);
 
-function definitelyRejected(error) {
+export function definitelyRejected(error) {
   if (error?.hasMessageId || error?.httpStatus === 200) return false;
   // FeishuApiError.status can be a local 502 for an interrupted HTTP 200 or a timeout.
   if (error?.definitelyNotSent) return true;

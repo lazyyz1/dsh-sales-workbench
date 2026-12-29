@@ -76,6 +76,7 @@ import { createSalesReadTools } from '../modules/read-tools/index.mjs';
 import { createBossBusinessApi } from '../modules/brain/routes.mjs';
 import { createDirectiveBus } from '../modules/directives/bus.mjs';
 import { createDirectiveFeishuCards } from '../modules/directives/notifications/feishu-card.mjs';
+import { createDirectiveOverdueReminders } from '../modules/directives/notifications/overdue-reminder.mjs';
 import { createSalesAdapter } from '../modules/directives/adapters/sales.mjs';
 import { createSalesDirectivesRoute, salesDirectivesSpec } from '../modules/directives/sales-routes.mjs';
 import { createBrainStore } from '../modules/brain/store.mjs';
@@ -1163,6 +1164,10 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     validateDelivery:(db,row) => directiveBus.validateDelivery(db,row) });
   const directiveBus = createDirectiveBus({ storage, now, accounts, notifications:directiveCards });
   directiveBus.registerDepartmentAdapter(createSalesAdapter(readDeps));
+  const overdueReminders = directivesEnabled() && sourceEnv.DSH_BOSS_DIRECTIVES_OVERDUE_REMINDER === '1'
+    ? createDirectiveOverdueReminders({ storage, accounts, sourceEnv, explicitBoss:currentBoss, companyIdentity,
+        feishu, sandbox, publicOrigin:workbenchOrigin, enabled:directivesEnabled, now, validateDelivery:directiveBus.validateDelivery })
+    : null;
   const handlers = new Map([
     [salesDirectivesSpec.path, createSalesDirectivesRoute({ mobileAuth:mobileLogin.mobileAuth, sourceEnv, bus:directiveBus })],
     ...readTools.routes,
@@ -1373,6 +1378,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       if (!pauseDaily && reportServices().dailyConfigured && !sandbox.settings().enabled) await dailyUpload.retryAttachments(stopped);
     }, '工作详报补充字段待重试']] : []),
     ...(directivesEnabled() ? [['directive-feishu-cards', 15000, directiveCards.tick, '交办卡片投递失败']] : []),
+    ...(overdueReminders ? [['directive-overdue-reminders', 60000, overdueReminders.tick, '交办超期提醒投递失败']] : []),
     ...(!portraitAcceptance ? [
       ['manual-customer-notices', 15000, manualNotices.tick, '手动客资群播报重试失败'],
       ['ai-table-fill', 60000, stopped => !sandbox.settings().enabled && aiTable.tick(stopped), '客户跟进总表自动填写失败'],

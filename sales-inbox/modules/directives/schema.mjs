@@ -96,6 +96,32 @@ export function ensureDirectiveSchema(db) {
       PRIMARY KEY (directive_id, app_id, assignee_person_id)
     );
     CREATE INDEX IF NOT EXISTS directive_cards_due ON directive_feishu_cards(delivery_status, next_attempt_at);
+
+    CREATE TABLE IF NOT EXISTS directive_overdue_reminders (
+      tenant_key TEXT NOT NULL,
+      directive_id TEXT NOT NULL,
+      business_date TEXT NOT NULL,
+      app_id TEXT NOT NULL,
+      assignee_person_id TEXT NOT NULL,
+      assignee_epoch INTEGER NOT NULL,
+      open_id TEXT,
+      send_uuid TEXT NOT NULL,
+      message_id TEXT,
+      delivery_status TEXT NOT NULL CHECK(delivery_status IN ('pending','sending','sent','unknown','failed','unmapped','suppressed')),
+      attempts INTEGER NOT NULL DEFAULT 0,
+      lease_token TEXT,
+      lease_until INTEGER,
+      next_attempt_at INTEGER NOT NULL,
+      last_error TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (tenant_key, directive_id, business_date)
+    );
+    CREATE INDEX IF NOT EXISTS directive_reminders_leases ON directive_overdue_reminders(lease_until)
+      WHERE delivery_status='sending';
+    CREATE INDEX IF NOT EXISTS directive_reminders_unresolved ON directive_overdue_reminders(tenant_key,directive_id)
+      WHERE delivery_status IN ('sending','unknown');
+
     CREATE INDEX IF NOT EXISTS directives_live_customer ON directives(context_id) WHERE ${live};
     CREATE INDEX IF NOT EXISTS directives_live_employee ON directives(assignee_person_id) WHERE ${live};
     CREATE INDEX IF NOT EXISTS directives_live_boss ON directives(issuer_person_id) WHERE ${live};
