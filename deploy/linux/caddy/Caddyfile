@@ -116,6 +116,18 @@
 			}
 			import sales_gateway
 		}
+		handle /sales/m-api/coach/voice-transcribe {
+			request_body {
+				max_size 2621440
+			}
+			import sales_gateway
+		}
+		handle /api/boss-board/v1/brain/voice-transcribe {
+			request_body {
+				max_size 2621440
+			}
+			import sales_gateway
+		}
 		@sales path /sales/* /boss-board /boss-board-static/* /api/boss-board/v1 /api/boss-board/v1/*
 		handle @sales {
 			request_body {
