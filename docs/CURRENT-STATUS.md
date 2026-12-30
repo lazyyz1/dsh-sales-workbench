@@ -1,13 +1,13 @@
 # 线上现状
 
 > 开发、排查或上线前先读这份。线上状态以这里记录的部署为准。每次部署或切换开关后都要更新。
-> 2026-12-30 14:38 复核。主工作台运行 **`32c224e`**（上线公司企微工作号资产治理 V3 全部五期 Phase 1–5 灰度发布：历史日报按业务日任期读写鉴权修复与 4 处历史沉睡池静默交接兼容永久生效；全部 6 项新增 V3 开关与既有 4 项新增飞书开关继续保持**默认关闭 `0`**，生产配置逐字节未改动），独立进线运行 `92f417f`。两套程序独立发布，夜间备份使用单独的服务覆盖配置。
+> 2026-12-30 14:53 复核。主工作台运行 **`32c224e`**（上线公司企微工作号资产治理 V3 全五期 Phase 1–5；已按批准于 14:52 通过独立 drop-in `30-wecom-governance.conf` 开启 Phase 1–4 四个治理开关 `DSH_SALES_WECOM_DIRECTORY_SYNC=1`、`DSH_SALES_WECOM_ACCOUNT_RETIRE=1`、`DSH_SALES_WECOM_PREAUTHORIZED_CLAIM=1`、`DSH_SALES_WECOM_SEAT_REASSIGN=1`，Phase 5 两项差异核对开关与既有 4 项新增飞书开关继续保持**默认关闭 `0`**），独立进线运行 `92f417f`。两套程序独立发布，夜间备份使用单独的服务覆盖配置。
 
 ## 一、线上版本与服务
 
 | 服务 | 目录 / 单元 | 线上版本 | 说明 |
 |---|---|---|---|
-| 主工作台（电脑、手机 H5、企微侧栏、老板看板与 AI 公司大脑、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`、`dsh-office-gateway.service` | **`32c224e`**（2026-12-30 14:36，灰度上线企微工作号治理 V3 Phase 1–5；既有 `core.json`、`core.env`、`Caddyfile` 与全部生产 drop-in 开关逐字节未改动，全部 6 项新增 V3 开关与 4 项新增飞书开关均保持默认关闭） | 在 `5869df4` 基础上落地企微工作号资产治理 V3 全五期能力：① **永久生效的基础安全与兼容**：按北京时间 22 点与实际绑定任期 `[bound_at, unbound_at)` 修复历史日报全部读写鉴权并补全五类业务事实 `mixedOperators`；在 `customer-handoff`、`followup-pool`、`material-metadata` 与 `sales-customers-search` 4 处永久支持静默交接 `handoffKind` 不唤醒历史沉睡池；② **6 项独立默认关闭开关（严格 `'1'` 生效）**：Phase 1 目录同步（`DSH_SALES_WECOM_DIRECTORY_SYNC`）、Phase 2 僵尸号受控退役（`DSH_SALES_WECOM_ACCOUNT_RETIRE`）、Phase 3 预授权自动整包承接（`DSH_SALES_WECOM_PREAUTHORIZED_CLAIM`）、Phase 4 在职公司号换人（`DSH_SALES_WECOM_SEAT_REASSIGN`）、Phase 5 M1 归属差异核对与定时接替核验（`DSH_SALES_WECOM_OWNERSHIP_REVIEW`、`DSH_SALES_WECOM_TRANSFER_CHECK_JOB`）；重建 `sales-inbox/client.js` 与 `mobile-client/dist/assets/app-423b497b.js`。 |
+| 主工作台（电脑、手机 H5、企微侧栏、老板看板与 AI 公司大脑、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`、`dsh-office-gateway.service` | **`32c224e`**（2026-12-30 14:36 部署；14:52 新增独立 drop-in `30-wecom-governance.conf` 开启 Phase 1–4 四个治理开关；Phase 5 两开关与 4 项新增飞书开关保持默认关闭） | 在 `5869df4` 基础上落地企微工作号资产治理 V3 全五期能力：① **永久生效的基础安全与兼容**：按北京时间 22 点与实际绑定任期 `[bound_at, unbound_at)` 修复历史日报全部读写鉴权并补全五类业务事实 `mixedOperators`；在 `customer-handoff`、`followup-pool`、`material-metadata` 与 `sales-customers-search` 4 处永久支持静默交接 `handoffKind` 不唤醒历史沉睡池；② **当前运行开关**：Phase 1–4 四项已开启（`DSH_SALES_WECOM_DIRECTORY_SYNC=1`、`DSH_SALES_WECOM_ACCOUNT_RETIRE=1`、`DSH_SALES_WECOM_PREAUTHORIZED_CLAIM=1`、`DSH_SALES_WECOM_SEAT_REASSIGN=1`），Phase 5 两项（`DSH_SALES_WECOM_OWNERSHIP_REVIEW`、`DSH_SALES_WECOM_TRANSFER_CHECK_JOB`）保持默认关闭；重建 `sales-inbox/client.js` 与 `mobile-client/dist/assets/app-423b497b.js`。 |
 | 夜间备份 | `dsh-sales-backup.timer` 和 `dsh-sales-backup.service` | 12 月 23 日起使用[只报告模式](../deploy/linux/backup/README.md) | 独立保留历史归档，观察期暂停自动到期删除。 |
 | 独立企微进线（M1） | `/opt/dsh-sales-intake` · `dsh-sales-intake.service`（`127.0.0.1:8091`） | `92f417f`（2026-12-18 切表） | 负责企微客户联系轮询、接待核验和进线事件供给。发布目标与发布权已切至新客户总表（`XTgub7EhgaV1UNsmOxbcC4qlnFe` / `tblZCYUw01caeJ7P`） |
 | Work Pulse | `plugins/dsh-work-pulse/` · `dsh-work-pulse-core.service` 等 | `da3cca2`（**2026-12-22 12:36 已停用**） | 员工工作脉搏与日报。近期不使用，已停止并取消开机自启，数据和配置保留。恢复前先看下方停用记录 |
@@ -26,6 +26,12 @@
 | 登录与媒体 | 保留移动端同页回跳和大录音上传 | 在手机及电脑的已登录会话核对上传、重复提交、外部转写、回放和撤权 |
 
 ## 二、上线记录
+
+### 2026-12-30 14:52 · 开关变更：启用 V3 Phase 1–4 四个治理开关（独立 drop-in `30-wecom-governance.conf`）
+
+- **变更内容**：经人工确认，在 `/etc/systemd/system/dsh-sales-core.service.d/30-wecom-governance.conf` 写入并启用 `DSH_SALES_WECOM_DIRECTORY_SYNC=1`、`DSH_SALES_WECOM_ACCOUNT_RETIRE=1`、`DSH_SALES_WECOM_PREAUTHORIZED_CLAIM=1`、`DSH_SALES_WECOM_SEAT_REASSIGN=1`，执行 `systemctl daemon-reload` 并平滑重启 `dsh-sales-core.service`（停启前确认 `inFlight=0`）。既有 `core.json`、`core.env`、其他 drop-in、Phase 5 两开关与 4 项飞书开关均未改动。
+- **验证结果**：4 服务全 `active`，Core 存储 `ready`，调度器新增注册 `wecom-directory`（共 27 项定时任务，旧企微客户轮询 `polling: false`、`wecom-transfer-check` 未注册），重启后 Core 错误日志为 **0**。
+- **回退方式**：删除 `/etc/systemd/system/dsh-sales-core.service.d/30-wecom-governance.conf`，执行 `systemctl daemon-reload && systemctl restart dsh-sales-core.service` 即可立刻关闭四项新功能，已完成业务与历史沉睡池兼容保持不变。
 
 ### 2026-12-30 14:36 · 主工作台 32c224e，灰度上线公司企微工作号资产治理 V3 全五期（Phase 1–5，新开关默认全关）
 
