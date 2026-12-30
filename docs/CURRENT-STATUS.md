@@ -1,13 +1,13 @@
 # 线上现状
 
 > 开发、排查或上线前先读这份。线上状态以这里记录的部署为准。每次部署或切换开关后都要更新。
-> 2026-12-30 12:42 复核。主工作台运行 **`5869df4`**（老板看板全公司总客资池对齐 AI 公司大脑，双 `ALL` 范围下显示全公司含待认领/原归属总盘，并移除同批大红条、KPI/卡片 3px 顶彩线与冗余分隔比例横线；既有配置与 4 项新增飞书开关继续保持默认关闭），独立进线运行 `92f417f`。两套程序独立发布，夜间备份使用单独的服务覆盖配置。
+> 2026-12-30 14:38 复核。主工作台运行 **`32c224e`**（上线公司企微工作号资产治理 V3 全部五期 Phase 1–5 灰度发布：历史日报按业务日任期读写鉴权修复与 4 处历史沉睡池静默交接兼容永久生效；全部 6 项新增 V3 开关与既有 4 项新增飞书开关继续保持**默认关闭 `0`**，生产配置逐字节未改动），独立进线运行 `92f417f`。两套程序独立发布，夜间备份使用单独的服务覆盖配置。
 
 ## 一、线上版本与服务
 
 | 服务 | 目录 / 单元 | 线上版本 | 说明 |
 |---|---|---|---|
-| 主工作台（电脑、手机 H5、企微侧栏、老板看板与 AI 公司大脑、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`、`dsh-office-gateway.service` | **`5869df4`**（2026-12-30 12:41，上线老板看板全公司总盘对齐与视觉去噪；既有 `core.json`、`core.env`、`Caddyfile` 与全部生产 drop-in 开关逐字节未改动，4 项新增飞书开关保持默认关闭） | 在 `df09814` 基础上落地老板看板数据口径对齐与界面视觉减噪：① **全公司总客资对齐 AI 大脑**：`boss-board/board.mjs` 仅在 `boss:board` 与 `sales:board:read` 同为 `ALL` 时向 `sales` 传入 `companyRollup: true`，使网页版老板看板「私域销售部」总客资与 AI 公司大脑一致展示全公司总盘（含活跃池、历史归档池与待认领/原归属池），限定部门或仅本人权限保持零越权；② **视觉去噪与重点突出**：移除同批核对顶部整条红色横向状态条、KPI 顶栏及卡片 3px 彩顶线与 3 处冗余比例分隔横线，柔化卡片与表头分割线；待认领/原归属数大于 0 时橙色提示，有绑定账号时自动隐藏未绑定且零活动占位账号；重建 `boss-board/client.js`。 |
+| 主工作台（电脑、手机 H5、企微侧栏、老板看板与 AI 公司大脑、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`、`dsh-office-gateway.service` | **`32c224e`**（2026-12-30 14:36，灰度上线企微工作号治理 V3 Phase 1–5；既有 `core.json`、`core.env`、`Caddyfile` 与全部生产 drop-in 开关逐字节未改动，全部 6 项新增 V3 开关与 4 项新增飞书开关均保持默认关闭） | 在 `5869df4` 基础上落地企微工作号资产治理 V3 全五期能力：① **永久生效的基础安全与兼容**：按北京时间 22 点与实际绑定任期 `[bound_at, unbound_at)` 修复历史日报全部读写鉴权并补全五类业务事实 `mixedOperators`；在 `customer-handoff`、`followup-pool`、`material-metadata` 与 `sales-customers-search` 4 处永久支持静默交接 `handoffKind` 不唤醒历史沉睡池；② **6 项独立默认关闭开关（严格 `'1'` 生效）**：Phase 1 目录同步（`DSH_SALES_WECOM_DIRECTORY_SYNC`）、Phase 2 僵尸号受控退役（`DSH_SALES_WECOM_ACCOUNT_RETIRE`）、Phase 3 预授权自动整包承接（`DSH_SALES_WECOM_PREAUTHORIZED_CLAIM`）、Phase 4 在职公司号换人（`DSH_SALES_WECOM_SEAT_REASSIGN`）、Phase 5 M1 归属差异核对与定时接替核验（`DSH_SALES_WECOM_OWNERSHIP_REVIEW`、`DSH_SALES_WECOM_TRANSFER_CHECK_JOB`）；重建 `sales-inbox/client.js` 与 `mobile-client/dist/assets/app-423b497b.js`。 |
 | 夜间备份 | `dsh-sales-backup.timer` 和 `dsh-sales-backup.service` | 12 月 23 日起使用[只报告模式](../deploy/linux/backup/README.md) | 独立保留历史归档，观察期暂停自动到期删除。 |
 | 独立企微进线（M1） | `/opt/dsh-sales-intake` · `dsh-sales-intake.service`（`127.0.0.1:8091`） | `92f417f`（2026-12-18 切表） | 负责企微客户联系轮询、接待核验和进线事件供给。发布目标与发布权已切至新客户总表（`XTgub7EhgaV1UNsmOxbcC4qlnFe` / `tblZCYUw01caeJ7P`） |
 | Work Pulse | `plugins/dsh-work-pulse/` · `dsh-work-pulse-core.service` 等 | `da3cca2`（**2026-12-22 12:36 已停用**） | 员工工作脉搏与日报。近期不使用，已停止并取消开机自启，数据和配置保留。恢复前先看下方停用记录 |
@@ -16,7 +16,7 @@
 
 ### 集成版本与分阶段启用范围
 
-本次先部署已验收提交 `5869df4`，待人工确认后再同步 `main` 与 GitHub 远端。运行版本以主机实际程序、开关和部署记录为准。独立 M1 保持 `92f417f`，事件消费开关独立管理。
+本次先部署已验收提交 `32c224e`，待人工确认后再按阶段开启新开关、同步 `main` 与 GitHub 远端。运行版本以主机实际程序、开关和部署记录为准。独立 M1 保持 `92f417f`，事件消费开关独立管理。
 
 | 范围 | 当前能力 | 下一步核对 |
 |---|---|---|
@@ -26,6 +26,20 @@
 | 登录与媒体 | 保留移动端同页回跳和大录音上传 | 在手机及电脑的已登录会话核对上传、重复提交、外部转写、回放和撤权 |
 
 ## 二、上线记录
+
+### 2026-12-30 14:36 · 主工作台 32c224e，灰度上线公司企微工作号资产治理 V3 全五期（Phase 1–5，新开关默认全关）
+
+- **版本与内容**：生产程序由 `5869df4` 切至 `32c224e`（合入 `feat/wecom-p5-ownership-review @ 5efbdca`，含 Phase 1–5 全部 4 个检查点提交、62 文件；`5869df4..32c224e` 增量发布包留档于 `/backup/sales-release-32c224e/release.bundle`，328,812 bytes，SHA-256 `4982138a215549a3c08182f2a4b9ae17dfb6b5c527a3617d5a8aa7fa5b76a0c4`）。既有 `/etc/dsh-sales/core.json`、`core.env`、`/etc/caddy/Caddyfile` 与全部生产 systemd drop-in 开关逐字节未改动，全部 6 项新增 V3 开关与既有 4 项新增飞书开关继续保持**默认关闭（`0`）**。
+  - **永久生效基线**：① `daily-account-access.mjs` 按北京时间 22:00 与已验证任期 `[bound_at, unbound_at)` 覆盖全部日报读/写入口，五类业务事实共同识别 `mixedOperators`；② `customer-handoff.mjs`、`followup-pool.mjs`、`material-metadata.mjs`、`sales-customers-search.mjs` 四处同步兼容静默交接 `handoffKind`（`account-inventory-claim`、`account-seat-reassign`）不唤醒历史沉睡池；③ 补齐双端中文错误提示并重建 `sales-inbox/client.js` 与 `mobile-client/dist/assets/app-423b497b.js`。
+  - **分期灰度功能（待人工确认后按期开启）**：Phase 1 企微目录实时同步（`DSH_SALES_WECOM_DIRECTORY_SYNC`）、Phase 2 僵尸号受控退役（`DSH_SALES_WECOM_ACCOUNT_RETIRE`）、Phase 3 超管预授权与扫码 2-事务自动整包承接（`DSH_SALES_WECOM_PREAUTHORIZED_CLAIM`）、Phase 4 在职公司号统一时间戳 `T` 原子换人与离职绝对抢占（`DSH_SALES_WECOM_SEAT_REASSIGN`）、Phase 5 M1 实际好友 7 类只读差异核对与零虚假查客留痕接替核验（`DSH_SALES_WECOM_OWNERSHIP_REVIEW`、`DSH_SALES_WECOM_TRANSFER_CHECK_JOB`）；管理端与大厅 UI 同步更新于 `office-admin.html` / `office-lobby.html`，契约同步于 `docs/sales-v4-accounts.md`。
+- **维护窗口与备份恢复点**：北京时间 14:36:23 确认 `127.0.0.1:3093/healthz` `inFlight=0` 后停网关与 Core，执行官方 `dsh-sales-backup.service` 全量快照与校验（恢复点 `/backup/dsh-sales/20261230-143623`），14:36:44 完成原子切服与健康就绪（总维护窗口 **20.81 秒**；M1 `92f417f` 与 Caddy 未重启；前序程序保留于 `/opt/dsh-sales-workbench-prev-5869df4-32c224e`）。
+- **预检与上线后实况验收（2026-12-30 14:38 复核）**：
+  - **Windows 合入基线（Node 24.20.0，全进程隔离）**：4 项前端构建 `--check`、`verify.mjs --checks` 与覆盖 V3 全五期及主链的 24 组套件 **286/286 全通过（0 失败，0 跳过）**；
+  - **云端 Linux Node 24.18.0（候选目录、`dsh-sales`）**：4 项前端构建 `--check`、`verify.mjs --checks` 与 23 组云端回归套件 **277/277 全通过（0 失败，0 跳过）**；
+  - **公网与运行稳态**：4 服务（`dsh-sales-core`、`dsh-office-gateway`、`dsh-sales-intake`、`caddy`）全 `active`；Core 存储 `ready`、调度保持 **26 项**定时任务（确认新增定时任务未开启、旧企微轮询保持关闭）、`inFlight=0`、飞书机器人 `connected`（`failures=0`）、豆包语音 `volc.seedasr.auc`、`model.configured=true`；切服后 Core 与网关日志错误均为 **0**；
+  - **公网 HTTPS 探活与新产物校验**：`office.ipcontenthub.com`（`/office-login` 200、`/?sales-entry=workbench` 302、`/boss-board` 401、`/api/boss-board/v1/brain/meta` 401、`/office-api/admin/wecom-directory` / `wecom-claims` / `wecom-reassignments` 401、`/office-api/admin/wecom-ownership-review` 404、`/healthz` 404）与 `sales.ipcontenthub.com`（`/sales/m/` 200 下发并实测 200 拉通 `app-423b497b.js` 与 `app-ad441052.css`、`/sales/m-api/customers` 401、`/healthz` 404）；
+  - **备份副本 4B 只读全池对账**：在 `/backup/dsh-sales/20261230-143623/data/data/workbench.sqlite` 的 `VACUUM INTO` 独立只读副本上运行 `scripts/verify-sales-4b-tools.mjs --allow-readonly-copy --json`，**7 项不变量全为 `true`**（`summaryParity`、`cohortParity`、`focusParity`、`workItemsInvariants`、`zeroWrites`、`zeroModelCalls`、`privacySafe`），`fileUnchanged=true`、`fileHashUnchanged=true`、`forbiddenReads=0`、`totalChanges=0`（全公司总客资 `total=546` = `activePool=173` + `historicalHold=315` + `unclaimedOrFormer=58`，四源去重已上传 `12` / 上传率 `2.2%`，显式逾期计划 `0`，4A `companyCohort total=3 / actionable=2`）。
+- **回退方式**：停 `dsh-office-gateway` 与 `dsh-sales-core`，另取当前库快照（严禁覆盖发布后业务数据），换回 `/opt/dsh-sales-workbench-prev-5869df4-32c224e` 并重启两项服务。
 
 ### 2026-12-30 12:41 · 主工作台 5869df4，老板看板全公司总客资对齐 AI 大脑与视觉去噪
 
