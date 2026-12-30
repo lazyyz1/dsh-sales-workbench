@@ -1,8 +1,9 @@
+import { shiftBusinessDate } from '../../sales-inbox/business-clock.mjs';
 import { shanghaiDay } from './customer-logic.js';
 
 export const followupKinds = Object.freeze({ call: '回电', paper: '发资料', message: '发消息', check: '核实' });
 export const followupBuckets = Object.freeze({
-  active: '我的待办', late: '超时待核', soon: '近 60 分钟', later: '今天稍后', free: '未定时',
+  active: '我的待办', late: '尚未登记', soon: '近 60 分钟', later: '今天稍后', free: '未定时',
   review: '待确认', retry: '待重排', future: '以后', hold: '已暂停', done: '今日完成', conflict: '时间冲突',
 });
 
@@ -13,6 +14,15 @@ export function followupQueuePath({ bucket = 'active', q, kind, cursor, wecomAcc
   if (cursor) params.set('cursor', cursor);
   if (wecomAccount) params.set('wecomAccount', wecomAccount);
   return '/customers/followups?' + params;
+}
+
+export function followupTomorrow(task, now) {
+  return {kind:task.kind, title:task.title, day:shiftBusinessDate(shanghaiDay(Date.parse(now)),1),
+    start:task.start ?? null, end:task.end ?? null, leadMinutes:task.leadMinutes ?? null,
+    ...(task.purchaseId !== undefined && {purchaseId:task.purchaseId}),
+    ...(task.channel !== undefined && {channel:task.channel}),
+    ...(task.actionType && {actionType:task.actionType}),
+    ...(task.origin === 'evidence' && {reason:'销售一键顺延至明日跟进'})};
 }
 
 export function followupTime(item, now) {

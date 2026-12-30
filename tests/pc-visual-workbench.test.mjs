@@ -184,11 +184,15 @@ test('PC · 计划卡只有当前任务能标发，受限或只读客户没有�
   const data = { serverNow, items: [paper,call], canEdit: true };
   const render = (canEdit, restriction) => ui.VisualTasks({ plan: { data: { ...data, restriction }, items: data.items,
     canEdit, perform: (...args) => { result = args; } } });
-  find(render(true), '标记已发').props.onClick();
+  find(render(true), '已发资料').props.onClick();
   assert.deepEqual(result, ['result',paper,'sent']);
   for (const restricted of [render(false), render(true,'stop')]) {
-    assert.equal(find(restricted, '标记已发'), undefined);
-    assert.equal(find(restricted, '记录结果'), undefined);
+    assert.equal(find(restricted, '已发资料'), undefined);
+    for(const label of ['已接通','未接通','改到明天']) assert.equal(find(restricted,label),undefined);
+  }
+  for(const [label,name,value] of [['已接通','result','talked'],['未接通','result','miss'],['改到明天','tomorrow']]) {
+    buttons(render(true)).filter(b=>words(b)===label).at(-1).props.onClick();
+    assert.deepEqual(result,value ? [name,call,value] : [name,call]);
   }
   const modal = ui.PlanEntry({ item: call, data, locked: false, initialRecording: true });
   for (const label of ['未接通','接通未谈完','已接通并谈完']) assert.ok(find(modal, label));
@@ -231,11 +235,48 @@ test('PC · 预估站内提醒跨日、过期与关闭，以及重复项改时�
   const form={day:'2026-12-13',start:'00:05',lead:'15',kind:'call'};
   assert.match(ui.planReminderPreview(form,serverNow),/2026-12-12 23:50/);
   assert.match(ui.planReminderPreview({...form,lead:'-1'},serverNow),/未开启/);
-  assert.match(ui.planReminderPreview({...form,day},serverNow),/逾期/);
+  assert.match(ui.planReminderPreview({...form,day},serverNow),/已过.*明天/);
   assert.match(ui.planReminderPreview({...form,start:''},serverNow),/未定时/);
   const choice={...form,existingId:'record'};
   assert.equal(ui.planDuplicate(choice,form,day),true);
   assert.equal(ui.planDuplicate(choice,{...form,start:'00:30'},day),false);
   assert.equal(ui.planInitial(null,false,day,'text').kind,'message');
-  assert.deepEqual(Array.from(ui.planQuickDays(day), c=>c[0]),[day,'2026-12-13','2026-12-14']);
+  assert.deepEqual(Array.from(ui.planQuickDays(day), c=>c[0]),['2026-12-13','2026-12-14','2026-12-15',day]);
+});
+
+test('PC · 右栏空态快捷录入与多事项分流，文字客户禁回电，隐藏 AI 建议',()=>{
+  let draft;
+  const data={items:[],restriction:'text',serverNow,guidance:{title:'AI 建议'}};
+  const render=inline=>ui.VisualTasks({plan:{canCreate:true,canEdit:true,items:[],data,inline,edit:value=>{draft=value;}}});
+  assert.doesNotMatch(words(render()),/AI 建议|共 0|0 项待办/);
+  for(const [label,day] of [['+ 明天跟进','2026-12-13'],['+ 3天后','2026-12-15'],['+ 下周一','2026-12-14']]){
+    find(render(),label).props.onClick();
+    assert.equal(draft.inline,true);
+    assert.equal(draft.form.kind,'message');
+    assert.equal(draft.form.day,day);
+    assert.equal(find(render(draft.form),'回电').props.disabled,true);
+  }
+  data.purchases=[{id:'a'},{id:'b'}];
+  find(render(),'+ 明天跟进').props.onClick();
+  assert.equal(draft.inline,false);
+});
+
+test('PC · 建议仅展示最新原话与来源日，加入和不用直接提交，变更合入原计划',()=>{
+  let action;
+  const review={...call,id:'new',state:'review',bucket:'review',sourceAt:serverNow,quote:'今天15:30给我打电话',sourceType:'screenshot_vlm'};
+  const view=items=>ui.VisualTasks({plan:{items:ui.visualTaskPair(items,null,serverNow),data:{items,serverNow},
+    canEdit:true, perform:(...args)=>{action=args;}}});
+  const card=view([{...review,id:'old',quote:'旧建议',sourceAt:'2026-12-11T01:00:00Z'},review]);
+  assert.match(words(card),/今天15:30给我打电话.*12月12日 截图/);
+  assert.doesNotMatch(words(card),/旧建议|2 项待办/);
+  assert.ok(find(card,'全部忽略'));
+  find(card,'一键加入计划').props.onClick();
+  assert.deepEqual(action,['accept',review]);
+  find(card,'不用').props.onClick();
+  assert.deepEqual(action,['ignore',review]);
+  const changed=view([{...call,state:'hold',holdCode:'change'},{...review,change:'reschedule'}]);
+  const task=flat(changed).find(it=>it.props?.className==='v-plan-task');
+  assert.ok(find(task,'按新时间更新'));
+  assert.ok(find(task,'保持原计划'));
+  assert.equal(find(changed,'全部忽略'),undefined);
 });

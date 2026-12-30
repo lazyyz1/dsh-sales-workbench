@@ -5,7 +5,7 @@ import { RequestError } from '../../core/request-error.mjs';
 import { scanTextRedlines } from '../evidence-guard/redline.mjs';
 import { invalidOutput } from './ai-budget.mjs';
 import { boundedText, containsContact, fields, invalid, object } from './shared.mjs';
-import { evidenceRows, planSchedule } from './plan-suggestions.mjs';
+import { evidenceRows, futurePlan, planSchedule } from './plan-suggestions.mjs';
 import { noteDrafts, reminderMinutes, samePlan, unsafePlanIntent } from './plan-language.mjs';
 import { fingerprint } from './followup-plan-store.mjs';
 
@@ -62,7 +62,7 @@ function toDraft(item, sources, now, restriction) {
   // The model selects a literal span. It has no authority over the clock or
   // contact channel. An implied action can only prefill an internal check.
   const normalized = quote.normalize('NFKC').replace(/\s+/g,'');
-  const when = planSchedule(normalized, row.sourceAt, now);
+  const when = planSchedule(normalized, row.sourceAt, now, { inferDay:true });
   const explicit = {
     call: /回电|打电话|致电|打给我|电话联系|打过来/.test(quote) && !/我.{0,6}(?:打给你|打给您|回你|回您|给你打)/.test(quote),
     paper: /发|传|寄|提供|分享|要一份/.test(quote) && /资料|方案|合同|课程|表|清单|案例|介绍|文档|课件/.test(quote),
@@ -75,7 +75,7 @@ function toDraft(item, sources, now, restriction) {
     start: allowed ? when.start : null, end: allowed ? when.end : null,
     leadMinutes: allowed && when.start ? reminderMinutes(normalized) : null, quote,
     ...(row.anchor && { anchor: row.anchor, sourceAt: row.sourceAt }),
-    reason: allowed ? 'AI 提取，请核对原文和时间' : 'AI 建议先内部核对，未自动设定联系时间' };
+    reason: when.expired ? when.issue : allowed ? 'AI 提取，请核对原文和时间' : 'AI 建议先内部核对，未自动设定联系时间' };
 }
 
 function filtered(items, projection) {
@@ -88,6 +88,12 @@ function filtered(items, projection) {
   return result;
 }
 
+function extractionMessage(items, at, otherwise) {
+  const today = dateInTimezone(at);
+  return items.some(it => it.day && it.day <= today || it.reason?.includes('时间已过'))
+    ? '提取到今日或过往安排，尚未设提醒。已处理可忽略，需明日跟进请改到明天。' : otherwise;
+}
+
 // Explicit draft requests only. Page reads and local extraction do not call a
 // model or reserve quota. Do not persist the typed sentence or model output.
 export async function recognizePlan({ request, actor, input, projection, note, at, model, recheck, profile }) {
@@ -95,16 +101,29 @@ export async function recognizePlan({ request, actor, input, projection, note, a
     const local = noteDrafts(note.text, new Date(at).toISOString(), at, { explicit: true });
     if (local.length) {
       const items = filtered(local, projection);
-      return { engine: 'rule', items, message: items.length ? '按输入提取，可继续修改' : projection.restriction === 'text' ? '客户仅接受文字，请改用其他动作。' : '请先核对购买事项和允许的联系方式。' };
+      return { engine: 'rule', items, message: items.length ? extractionMessage(items, at, '按输入提取，可继续修改') : projection.restriction === 'text' ? '客户仅接受文字，请改用其他动作。' : '请先核对购买事项和允许的联系方式。' };
     }
     if (unsafePlanIntent(note.text)) return { engine: 'none', items: [], message: '可能是拒绝、条件或已发生的事，请手动核对。' };
   } else {
     const pending = projection.pending.filter(task => !projection.permission?.(task).code && !task.holdCode && !task.change && task.kind !== 'check');
     if (pending.length) return { engine: 'review', items: pending.slice(0,4).map(({id, title, kind, day, start, end, leadMinutes, quote}) =>
-      ({ existingId: id, title, kind, day, start, end, leadMinutes, quote })), message: '已有待确认的安排，可直接修改后采纳。' };
+      ({ existingId: id, title, kind, day, start, end, leadMinutes, quote })), message: extractionMessage(pending.slice(0,4), at, '已有待确认的安排，可直接修改后采纳。') };
   }
   const sources = sourcesFor(input, note.text, at);
   if (!sources.some(row => row.text)) return { engine: 'none', items: [], message: '暂时没有可核实的沟通内容，请补充记录或手动填写。' };
+  // Explicit extraction can still show an elapsed appointment without calling the model.
+  // Keep the source anchor so saving the draft rechecks the original communication.
+  if (!note.text) {
+    const today = dateInTimezone(at);
+    const local = sources.slice().reverse().flatMap(row => {
+      if (unsafePlanIntent(row.text) || /改约|改到|改期|推迟|等我|我主动/.test(row.text)) return [];
+      return noteDrafts(row.text,row.sourceAt,at,{explicit:true})
+        .filter(it => it.kind !== 'check' && it.day && !futurePlan(it,today,at))
+        .map(it => ({...it, anchor:row.anchor, sourceAt:row.sourceAt, reason:'请核对原话和实际处理结果'}));
+    });
+    const items = filtered(local,projection).slice(0,4);
+    if (items.length) return {engine:'rule',items,message:extractionMessage(items,at,'请核对时间')};
+  }
   if (!model?.available?.()) return { engine: 'none', items: [], message: '没有提取到明确安排，AI 暂未启用，可直接手填。' };
   const context = { today: dateInTimezone(at), textOnly: projection.restriction === 'text',
     sources: sources.map(({ anchor, ...row }) => row),
@@ -114,7 +133,7 @@ export async function recognizePlan({ request, actor, input, projection, note, a
   recheck();
   if (!object(output) || !Array.isArray(output.items) || output.items.length > 3) throw invalidOutput();
   const items = filtered(output.items.map(item => toDraft(item, sources, at, projection.restriction)), projection);
-  return { engine: 'ai', items, message: items.length ? 'AI 已提取，核对后再保存' : '没有可靠的下一步，不会自动安排联系。' };
+  return { engine: 'ai', items, message: items.length ? extractionMessage(items, at, 'AI 已提取，核对后再保存') : '没有可靠的下一步，不会自动安排联系。' };
 }
 
 // Reuse the existing customer analysis on an otherwise empty card. Never

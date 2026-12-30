@@ -270,12 +270,13 @@ test('F5 正式计划 · 投影撤证冻结，过滤建议和旧计划，retry �
   plans('closed',[{}],seller,{stage:'已结束'});
   plans('outside',[{}],f.admin);
   plans('foreign',[{}],seller,{tenantKey:'foreign'});
-  f.write(db => message(db,corp,'suggestion','今天下午三点给我打电话'));
+  f.write(db => message(db,corp,'suggestion','今天下午三点给我打电话。明天下午三点给我打电话'));
   storage.read(db => {
     const inputs = planInputs(db,tenant,['lostSource','suggestion'].map(id => storage.getCustomer(id).body));
     assert.equal(projectPlans(inputs.get('lostSource'),f.now()).items[0].state,'hold');
     const {items} = projectPlans(inputs.get('suggestion'),f.now());
-    assert.ok(items.some(item => item.origin === 'evidence'));
+    assert.deepEqual(items.filter(item => item.origin === 'evidence').map(item => [item.day,item.state]),
+      [['2026-12-11','review']]);
     assert.ok(items.some(item => item.origin === 'legacy'));
   });
   const result = await f.query({categories:['scheduledPlans'], groupBy:'sales'}, f.manager);

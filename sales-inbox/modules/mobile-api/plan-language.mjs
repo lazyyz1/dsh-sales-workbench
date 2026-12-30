@@ -1,8 +1,7 @@
 import { createHash } from 'node:crypto';
-import { dateInTimezone, shiftBusinessDate } from '../../business-clock.mjs';
 import { isQuickNote, visibleCustomerEvent } from '../../customer-lifecycle.mjs';
 import { redactFollowupText } from '../../sales-grading.mjs';
-import { planSchedule } from './plan-suggestions.mjs';
+import { futurePlan, planSchedule } from './plan-suggestions.mjs';
 
 // Sales notes are not verified customer speech. Never use them as evidence for
 // grading, consent, cancelling a promise, marking a result or lifting a hold.
@@ -89,13 +88,13 @@ export function noteDrafts(text, sourceAt, now, { explicit = false } = {}) {
     const kind = actionOf(part.text);
     // An undated observation in an internal note is not an instruction.
     if (!kind || !explicit && !day.test(raw) && !/(?:计划|下一步|记得|稍后|待办|准备|提醒我|要给|再发|下周|再约|已约|先发)/.test(raw)) continue;
-    const when = planSchedule(raw, sourceAt, now);
-    const uncertain = when.issue || (kind === 'call' && !when.day && !explicit ? '未约定回电日期，请先核对' : '');
+    const when = planSchedule(raw, sourceAt, now, { inferDay:explicit });
+    const uncertain = (explicit && when.expired ? null : when.issue) || (kind === 'call' && !when.day && !explicit ? '未约定回电日期，请先核对' : '');
     const title = conciseTitle(part.text, kind);
     const next = { kind: uncertain ? 'check' : kind, title: uncertain ? '核对 · ' + title : title,
       day: when.day ?? null, start: when.start ?? null, end: when.end ?? null,
       leadMinutes: when.start ? reminderMinutes(part.setting || '') : null,
-      reason: uncertain || '从销售速记提取，请核对', quote: redactFollowupText(text, 240) };
+      reason: when.issue || uncertain || '从销售速记提取，请核对', quote: redactFollowupText(text, 240) };
     const key = JSON.stringify([next.kind, next.day, next.start, next.title]);
     if (seen.has(key)) continue;
     seen.add(key);
@@ -117,7 +116,7 @@ export function samePlan(a,b) {
 
 export function noteSuggestions(lead, saved, proposals, now, today) {
   const output = [], sources = new Map();
-  const recent = shiftBusinessDate(today, -6);
+  const recent = now - 7 * 86400000;
   const resolved = new Set(saved.filter(task => task.origin === 'note').map(task => task.id));
   const tasks = [...proposals, ...saved.filter(it => it.state !== 'cancel')];
   for (const row of lead.events ?? []) {
@@ -126,8 +125,10 @@ export function noteSuggestions(lead, saved, proposals, now, today) {
     const at = Date.parse(row.at);
     const sourceId = noteKey([lead.id, row.id, row.at, row.text]);
     sources.set(sourceId, redactFollowupText(row.text, 240));
-    if (row.nextAt || at > now || dateInTimezone(at) < recent) continue;
+    if (row.nextAt || at > now || at < recent) continue;
     for (const [index, next] of noteDrafts(row.text, row.at, now).entries()) {
+      // Preserve the original index used by previously accepted/ignored suggestions.
+      if (next.kind === 'check' || !futurePlan(next, today, now)) continue;
       const id = noteKey([sourceId, index]);
       if (resolved.has(id) || tasks.some(old => samePlan(next, old)) || output.some(old => samePlan(next,old))) continue;
       output.push({ ...next, id, version: 1, sourceId, sourceType: 'quick_note', sourceAt: row.at,

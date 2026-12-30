@@ -4,7 +4,7 @@ import { fixture } from './fixtures/b1-mobile.mjs';
 import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
 import { createEvidenceStore } from '../sales-inbox/modules/evidence-guard/evidence.mjs';
 import { noteDrafts, reminderMinutes } from '../sales-inbox/modules/mobile-api/plan-language.mjs';
-import { planSchedule } from '../sales-inbox/modules/mobile-api/plan-suggestions.mjs';
+import { planSchedule, suggestPlans } from '../sales-inbox/modules/mobile-api/plan-suggestions.mjs';
 import { currentPlanHint, recognizePlan } from '../sales-inbox/modules/mobile-api/plan-recognition.mjs';
 
 const when = '2026-12-12T15:00:00+08:00';
@@ -39,9 +39,13 @@ test('相邻消息的两个依据必须都有效，采纳后到点仍是逾期�
   const common={tenantKey:'tenant',corpId:f.corp,customerId:id,source:'wecom_archive',direction:'incoming',timeEstimated:false};
   store.insertMessage({...common,id:'ask',content:'麻烦给我打电话',batchId:'paired',occurredAt:f.now()-30000});
   store.insertMessage({...common,id:'time',content:'今天上午十点半',batchId:'paired',occurredAt:f.now()-15000});
-  const one=(await f.http(tasks(id))).items[0];
+  assert.deepEqual((await f.http(tasks(id))).items,[]);
+  // 历史版本已采纳的双来源计划仍须逐个校验，不通过新建议入口创建。
+  const messages=f.storage.open().prepare('SELECT id,content,source,direction,version,occurred_at AS occurredAt,batch_id AS batchId,time_estimated AS timeEstimated FROM evidence_messages').all();
+  const [one]=suggestPlans({customerId:id,messages,now:f.now()}).items;
   assert.equal(one.timeQuote,'今天上午十点半');
-  await f.http(tasks(id),{body:request(one,'accept','go')});
+  await f.http(tasks(id),{body:request(one,'accept','go'),status:409});
+  f.write(()=>f.storage.doc('a-followup-plans-v1').set(JSON.stringify(['tenant',f.corp,id]),[{...one,state:'open'}]));
   f.advance(40*60*1000);
   const accepted=(await f.http(tasks(id))).items;
   assert.deepEqual(accepted.map(i=>[i.start,i.bucket]),[['10:30','late']]);
@@ -214,4 +218,28 @@ test('空白计划卡只在授权画像与最新原话一致时复用 AI 下一�
   assert.equal(hint({},{restriction:'stop',items:[]}),undefined);
   assert.equal(hint({},{items:[{state:'open'}]}),undefined);
   assert.equal(hint({},{items:[]},{...input,messages:[{...row,revokedAt:when}]}),undefined);
+});
+
+test('被动速记只显示未来明确动作，主动识别保留今日已过时间供修改',async t=>{
+  const f=fixture(t); f.customer('today');
+  for (const text of ['回头再联系','今天发资料','今天下午打电话','今天上午九点回电','明天核对资料','今天下午三点回电','明天发课表'])
+    await note(f,'today',text);
+  const page=await f.http(tasks('today'));
+  assert.deepEqual(page.items.map(item=>item.kind).sort(),['call','paper']);
+  const result=await f.http(extract('today'),{body:{mode:'sentence',text:'今天上午九点回电'}});
+  assert.equal(result.items[0].start,'09:00');
+  assert.match(result.message,/明天/);
+  assert.equal((await f.http(queue)).counts.active,0);
+});
+
+test('主动提取当日已过预约只给可修改草稿，不需要额外模型调用',async t=>{
+  const f=aiFixture(t,()=>assert.fail('不应调用模型'));
+  const {id,append}=proof(f,'past');
+  append('morning','今天上午九点回电');
+  const page=await f.http(extract(id),{body:{mode:'recent'}});
+  assert.equal(page.engine,'rule');
+  assert.match(page.message,/已处理可忽略/);
+  assert.equal(page.items[0].start,'09:00');
+  assert.ok(page.items[0].anchor);
+  assert.deepEqual((await f.http(tasks(id))).items,[]);
 });

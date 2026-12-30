@@ -242,9 +242,9 @@
         error ? h('div', { role: 'status', className: 'sales-plan-alert' }, error.message,
           serverNow && '最近更新 ' + time, quietButton('重试', { onClick: refresh }))
           : due?.first && h('div', { className: 'sales-plan-alert', role: 'status' },
-            visIcon('clock'), '提醒已到 · ' + due.count + ' 件',
+            visIcon('clock'), '跟进提醒 · ' + due.count + ' 件',
             h('strong', null, due.first.customerName + ' · ' + due.first.title),
-            quietButton('查看任务', { onClick: () => onPick(due.first) })));
+            h('small', null, '白天已完成可点开登记'), quietButton('查看任务', { onClick: () => onPick(due.first) })));
     }
 
     const visGroups = { all: '全部', late: '逾期', today: '今天', wait: '等待', done: '完成', stop: '勿扰' };
@@ -517,7 +517,7 @@
     // A paper requested ahead of a call stays independently actionable. A late
     // task, a selected queue row, or a hard restriction has higher priority.
     function visualTaskPair(items, focus, serverNow) {
-      const live = items.filter(item => !['done', 'cancel'].includes(item.state));
+      const live = items.filter(item => ['open','retry','hold'].includes(item.state));
       const lead = live.find(item => item.id === focus?.id) || live[0];
       const today = serverNow && crmToday(serverNow);
       const finished = items.filter(item => item.state === 'done' && item.completedAt &&
@@ -536,85 +536,126 @@
       return pair;
     }
     function VisualTasks({ plan, onEvidence, onManage, onMaterial }) {
-      const { data, items, error, refresh, canEdit, canCreate, note, locked, perform, edit, proposals = [], safeBatch, adoptGroup } = plan;
+      const { data, items, error, refresh, canEdit, canCreate, note, locked, perform, edit, inline } = plan;
       const [picked, setPicked] = useState(null);
       const info = picked && data?.items.find(x => x.id === picked);
       const blocked = data?.restriction;
-      const count = data?.items.filter(item => !['done', 'cancel'].includes(item.state)).length || 0;
-      const shown = items.length;
-      const extra = count - items.filter(it => it.state !== 'done').length;
-      const hiddenReviews = proposals.filter(proposal => !items.some(it => it.id === proposal.id));
+      const today = data && crmToday(data.serverNow);
+      const all = data?.items || [];
+      const active = all.filter(it => ['open','retry','hold'].includes(it.state));
+      const reviews = all.filter(it => it.state === 'review').sort((a,b) => Date.parse(b.sourceAt) - Date.parse(a.sourceAt));
+      const suggestions = reviews.filter(it => !it.change && !it.holdCode);
+      const changes = reviews.filter(it => it.change);
+      const focused = useRef(null);
+      useEffect(() => {
+        if (plan.focusId) focused.current?.scrollIntoView?.({block:'nearest'});
+      },[plan.focusId, Boolean(data)]);
+      const suggestion = suggestions.find(it => it.id === plan.focusId) || suggestions[0];
+      const act = (label, fn, cls = 'txt') => visButton(label, fn, cls, null, {disabled:locked});
+      const labels = {call:'回电', message:'发微信', paper:'发资料', check:'核实'};
+      function start(day) {
+        const form = {...planInitial(null,false,today,blocked),day,purchaseId:data.activePurchaseId || ''};
+        if (data.profileEdit?.selected?.channel === '微信文字优先') form.kind = 'message';
+        edit({action:'create',inline:!(data.purchases?.length > 1),form});
+      }
+      function quickForm(form) {
+        const update = patch => edit({action:'create',inline:true,form:{...form,...patch}});
+        return h('form', {className:'v-plan-inline',onSubmit:e => {
+          e.preventDefault();
+          if (!locked) plan.quickSave(null,form);
+        }},
+        h('div',{className:'row wrap'}, ...['call','message','paper'].map(kind =>
+          visButton(labels[kind], () => update({kind}), 'v-choice', null, {key:kind,'aria-pressed':form.kind === kind,
+            disabled:locked || blocked === 'text' && kind === 'call'}))),
+        h('input',{type:'text',value:form.title,required:true,autoFocus:true,disabled:locked,maxLength:120,
+          placeholder:'一句话写下具体事项', 'aria-label':'具体事项',onChange:e => update({title:e.target.value})}),
+        h('div',{className:'v-plan-dates'},
+          h('input',{type:'date',value:form.day,min:today,disabled:locked,required:true,'aria-label':'计划日期',onChange:e => update({day:e.target.value})}),
+          h('input',{type:'time',value:form.start,disabled:locked,'aria-label':'开始时间（选填）',onChange:e => update({start:e.target.value})})),
+        form.day === today && h('small',null,planReminderPreview(form,data.serverNow),
+          act('切到明天',() => update({day:crmShift(today,1)}))),
+        h('div',{className:'row wrap'},h('button',{type:'submit',className:'primary',disabled:locked},'保存'),
+          act('更多设置 / 一句话识别',() => edit({action:'create',form})),act('收起',() => edit(null))));
+      }
+      function proposalCard(item, target) {
+        const source = {phone_asr:'录音',screenshot_vlm:'截图',quick_note:'速记',wecom_archive:'企微'}[item.sourceType] || '沟通材料';
+        const cancel = item.change === 'cancel';
+        const allowed = canEdit && !item.readOnly && !planDisabled(item,blocked);
+        const adjust = () => edit({action:'accept',item});
+        return h('aside',{key:item.id,ref:item.id === plan.focusId ? focused : null,className:'v-plan-proposal','data-plan-id':item.id},
+          h('b',null,cancel ? '客户提出取消' : (item.change ? '客户改约 · ' : '✦ ') +
+            (item.start ? planTime(item,data.serverNow) : item.day ? crmDue(item.day,data.serverNow) : '请核对时间') +
+            ' ' + (item.kind === 'paper' ? item.title : labels[item.kind])),
+          item.quote && visButton(h('span',{className:'cut'},'“' + item.quote + '”'),
+            () => item.origin !== 'note' && onEvidence ? onEvidence(item) : setPicked(item.id),'v-plan-quote',null,{title:item.quote}),
+          h('small', null, (item.sourceAt ? crmToday(item.sourceAt).slice(5).replace('-','月') + '日 ' : '') + source),
+          item.overlapCount > 0 && h('small',null,'该时段已有安排，请核对时间'),
+          item.blockedReason && h('small',null,item.blockedReason),
+          target && !cancel && h('small',null,'采纳后按新时间提醒，原计划保留暂停。'),
+          allowed && h('div',{className:'row acts wrap'},
+            cancel && target ? act('确认取消', () => plan.decideChange(target,item,'cancel'),'primary') :
+              cancel ? act('核对取消',onManage) : item.kind === 'check' ? act('核对改约',adjust) :
+              act(item.change ? '按新时间更新' : '一键加入计划',() => perform('accept',item),'primary'),
+            !cancel && item.kind !== 'check' && act('改时间',adjust),
+            target ? act('保持原计划',() => plan.decideChange(target,item,'resume')) :
+              !item.change && act('不用',() => perform('ignore',item))));
+      }
+      // Only combine an unambiguous pair. Multiple matching plans require the full management view.
+      const linked = new Map();
+      for (const change of changes) {
+        const kind = change.changeKind || change.kind;
+        const matches = active.filter(it => it.holdCode === 'change' && it.kind === kind && !it.readOnly &&
+          !it.pausedState && (!it.updatedAt || Date.parse(it.updatedAt) < Date.parse(change.sourceAt)));
+        if (matches.length === 1 && changes.filter(it => (it.changeKind || it.kind) === kind).length === 1)
+          linked.set(matches[0],change);
+      }
+      const visible = active.length ? [...new Set([...items.filter(it => it.state !== 'done'), ...linked.keys()])] : [];
+      const extra = active.length - visible.length;
       const card = h('section', { className: 'card planCard', 'aria-label': '客户跟进计划' },
-        h('div', { className: 'line' },
-          h('div', { className: 'row' },
-            visButton(h('h2', null, '跟进计划'), onManage, 'v-title', null, { title: '全部计划及历史' }),
-            canCreate && visButton('新建', () => edit({ action: 'create' }), 'v-new-plan', 'plus',
-              { disabled: locked, 'aria-label': '新建跟进计划', title: '直接手填或从一句话提取' })),
-          visButton(h(Fragment, null,
-            h('span', { className: 'checkSteps' }, ...items.map(item =>
-              h('i', { key: item.id, className: item.state === 'done' ? 'checked' : '' }))),
-            h('small', null, extra > 0 ? '共 ' + count + ' 项' : shown ?
-              items.filter(it => it.state === 'done').length + ' / ' + shown : '查看')),
-            onManage, 'v-title row', null, { 'aria-label': '全部跟进计划' })),
-        error && h('div', { role: 'alert', className: 'fine' }, error.message, visButton('重试', refresh, 'txt')),
-        (plan.busy || plan.reading && data) && h(ReadStatus,{text:plan.busy ? '正在保存计划…' : '正在更新计划…',compact:true}),
-        data?.restriction && h('p', { className: 'fine' }, planRestrictions[blocked]),
-        note && h('div', { role: 'status', className: note.bad ? 'orange fine' : 'fine' },
-          note.id && data?.items.some(it => it.id === note.id && it.state === 'open')
-            ? visButton(h('span',{ className:'cut' }, note.text), () => setPicked(note.id), 'txt v-saved-plan', 'circle-check', { title:note.text })
-            : note.text),
-        hiddenReviews.length > 0 && visButton(h('span',{className:'cut'}, hiddenReviews.length === 1
-          ? '待确认 · ' + hiddenReviews[0].title : '待确认 ' + hiddenReviews.length + ' 条建议'),
-          hiddenReviews.length === 1 ? () => setPicked(hiddenReviews[0].id) : onManage, 'txt v-review-link', 'sparkles'),
-        canEdit && safeBatch && visButton('采纳 ' + proposals.length + ' 项', adoptGroup, 'primary', 'check', { disabled: locked }),
-        canCreate && data?.guidance && h('div', { className:'v-plan-advice' },
-          h('div', {className:'line'}, h('b',null,'AI 建议'),visButton('填入计划', () => edit({action:'create', suggestion:true,
-            choices:[{...data.guidance,form:planInitial(data.guidance,false,crmToday(data.serverNow))}]}),'txt','sparkles',{disabled:locked})),
-          h('p',null,data.guidance.title), h('small',null,'依据 · ' + data.guidance.quote)),
-        !shown && !data?.guidance && !error && !blocked && h('div', { className: 'noticeOnly row' }, visIcon(canEdit ? 'calendar-plus' : 'info-circle'),
-          !data ? h(ReadStatus,{text:'正在同步计划…',compact:true}) : canEdit ? '暂无待办，可手动添加或核对沟通材料。' : '暂无待办'),
-        shown > 0 && h('div', { className: 'stepsV' }, ...items.map((item, i) => {
-          const { state, kind, bucket, title } = item;
-          const readOnly = item.readOnly || item.origin === 'legacy' || !canEdit;
-          const done = state === 'done', late = bucket === 'late';
-          const isFirst = !items.slice(0, i).some(it => it.state !== 'done');
-          const tone = done ? 'complete' : late ? 'miss' : isFirst ? 'primaryJob' : '';
+        h('div', { className: 'line wrap' },
+          visButton(h('h2', null, '跟进计划', active.length ? ' · ' + active.length + ' 项待办' : data ? ' · 暂无待办' : ''),
+            onManage, 'v-title', null, {title:'全部计划及历史'}),
+          h('div',{className:'row'},act('管理',onManage,'v-title'),
+            canCreate && !inline && visButton('+ 记一条',()=>start(crmShift(today,1)),'txt',null,{'aria-label':'新建跟进计划',disabled:locked}))),
+        error && h('div',{role:'alert',className:'fine'},error.message,visButton('重试',refresh,'txt')),
+        (!data && !error || plan.busy || plan.reading) && h(ReadStatus,{text:plan.busy ? '正在保存计划…' : '正在同步计划…',compact:true}),
+        blocked && h('p',{className:'fine'},planRestrictions[blocked]),
+        note && h('div',{role:'status',className:note.bad ? 'orange fine' : 'fine'},note.text),
+        canCreate && inline && quickForm(blocked === 'text' && inline.kind === 'call' ? {...inline,kind:'message'} : inline),
+        canCreate && !inline && !active.length && !reviews.length && h('div',{className:'row acts wrap'},
+          act('+ 明天跟进',()=>start(crmShift(today,1)),'v-choice'),act('+ 3天后',()=>start(crmShift(today,3)),'v-choice'),
+          act('+ 下周一',()=>start(planMonday(today)),'v-choice')),
+        ...visible.map(item => {
+          const {state,kind,bucket,title} = item;
+          const retry = state === 'retry', late = bucket === 'late';
+          const enabled = canEdit && !item.readOnly && item.origin !== 'legacy' && !planDisabled(item,blocked);
           const details = () => setPicked(item.id);
-          const act = (label, fn, cls) => visButton(label, fn, cls, null, { disabled: locked });
-          const proof = item.origin !== 'note' && item.quote && item.sourceId;
-          const change = () => edit({ action: state === 'review' ? 'accept' : state === 'retry' ? 'retry' : 'edit', item });
-          let actions;
-          if (!done && !readOnly && !planDisabled(item, blocked)) {
-            if (state === 'review' && item.timeLink) actions = h(Fragment, null,
-              act('核对时间后采纳',change,'primary'),act('忽略',() => perform('ignore',item),'txt'));
-            else if (state === 'review' && item.kind === 'check' && item.origin === 'evidence') actions = h(Fragment, null,
-              act('核对并填写',change,'primary'),act('忽略',() => perform('ignore',item),'txt'));
-            else if (state === 'review') actions = h(Fragment, null,
-              act(item.change === 'reschedule' ? '确认改约' : item.change === 'cancel' ? '核对取消' : '采纳',
-                () => perform('accept', item), 'primary'), act('调整', change, 'txt'), act('忽略', () => perform('ignore', item), 'txt'));
-            else if (state === 'open') actions = kind === 'paper'
-              ? h(Fragment, null, act('准备资料', () => onMaterial(item), 'primary'), act('标记已发', () => perform('result', item, 'sent'), 'txt'), act('编辑', change, 'txt'))
-              : h(Fragment, null, act(kind === 'call' ? '记录结果' : kind === 'check' ? '标记完成' : '确认已发',
-                () => kind === 'call' ? details() : perform('result', item, kind === 'check' ? 'checked' : 'sent'), isFirst ? 'primary' : ''),
-                act('改期', change, 'txt'));
-            else if (state === 'retry') actions = act('安排下一次', change, 'primary');
-            else actions = act('核对暂停', details, 'txt');
-          }
-          const whenText = done ? '已完成' : state === 'retry' ? (planResults[item.result] || '通话未完成') + ' · 待重排' : state === 'hold' ? '已暂停' :
-            (state === 'review' ? '待确认 · ' : '') + (!item.start && item.day === crmToday(data.serverNow)
-              ? '今天 · 未定时' : planTime(item, data.serverNow)) + (late ? ' · 超时待核' : '');
-          return h('section', { key: item.id, className: 'stepV ' + tone, 'data-plan-id': item.id },
-            visButton(visIcon(done ? 'check' : (visActions[kind] || visActions.check)[1]), details, 'stepNode', null, { title: title + ' · 详情及更多操作' }),
-            h('div', { className: 'grow' },
-              h('div', { className: 'line' }, visButton(h('b', { className: 'cut' }, title), details, 'v-title v-truncate', null, { title }),
-                visButton(proof ? '原话' : item.origin === 'note' ? '速记' : '详情', proof ? () => onEvidence(item) : details, 'txt sm', proof ? 'quote' : 'dots')),
-              h('div', { className: 'row subLine' }, visIcon(done ? 'circle-check' : late ? 'clock-exclamation' : 'clock'), whenText),
-              item.timeQuote && h('small', { className: 'v-source-note cut', title: item.timeQuote }, '相邻消息 · ' + item.timeQuote),
-              state === 'review' && item.origin === 'note' && h('small', { className: 'v-source-note cut', title: item.quote }, item.quote),
-              (item.conflictCount > 1 || item.overlapCount > 0) && h('small', { className: 'orange' }, '有时间冲突，请先核实'),
-              actions && h('div', { className: 'row acts wrap' }, actions)));
-        })),
-        extra > hiddenReviews.length && visButton('另有 ' + (extra-hiddenReviews.length) + ' 项', onManage, 'txt'));
+          const time = item.day === crmShift(today,-1) ? '昨天' + (item.start ? ' ' + item.start : '') : planTime(item,data.serverNow);
+          return h('section',{key:item.id,ref:item.id === plan.focusId ? focused : null,className:'v-plan-task','data-plan-id':item.id},
+            h('div',{className:'line'},
+              h('b',null,state === 'hold' ? '已暂停 · ' + time : retry ? item.result === 'miss' ? '已拨 ' + (item.attemptCount || 1) + ' 次未接通' : '待重排' :
+                late ? '原定 ' + time + ' · 尚未登记' : time),
+              h('small',null,labels[kind])),
+            h('div',{className:'line'},visButton(h('span',{className:'cut'},title),details,'v-title v-truncate',null,{title}),
+              item.origin !== 'note' && item.quote && item.sourceId ? visButton('原话',()=>onEvidence(item),'txt sm') : visButton('详情',details,'txt sm')),
+            late && h('small',null,'白天已处理可直接登记结果'),
+            item.conflictCount > 1 && h('small',null,'有时间冲突，请先核实'),
+            item.blockedReason && !linked.has(item) && h('small',null,item.blockedReason),
+            linked.has(item) && proposalCard(linked.get(item),item),
+            enabled && ['open','retry'].includes(state) && h('div',{className:'row acts wrap'},
+              !retry && act(kind === 'call' ? '已接通' : kind === 'paper' ? '已发资料' : '已完成',
+                ()=>perform('result',item,kind === 'call' ? 'talked' : kind === 'check' ? 'checked' : 'sent'),'primary'),
+              !retry && kind === 'call' && act('未接通',()=>perform('result',item,'miss')),
+              !retry && kind === 'paper' && act('准备资料',()=>onMaterial(item)),
+              act('改到明天',()=>perform('tomorrow',item)),
+              act(retry ? '选时间' : '改期',()=>edit({action:retry ? 'retry' : 'edit',item}))));
+        }),
+        extra > 0 && visButton('另有 ' + extra + ' 项待办',onManage,'txt'),
+        ...changes.filter(it => ![...linked.values()].includes(it)).map(it => proposalCard(it)),
+        suggestion && proposalCard(suggestion),
+        suggestions.length > 1 && h('div',{className:'row'},visButton('另有 ' + (suggestions.length-1) + ' 条',onManage,'txt'),
+          canEdit && act('全部忽略',plan.ignoreGroup)),
+        reviews.some(it => it.holdCode && !it.change) && visButton('查看受限建议',onManage,'txt'));
       return h(Fragment, null, card, info && h(Modal, { title: '计划详情', onClose: () => setPicked(null) },
         h('div', { className: 'line' }, h('h2', null, '计划详情'), h(CloseButton, { onClose: () => setPicked(null) })),
         h(PlanEntry, { item: info, initialRecording: info.kind === 'call', locked, data: { ...data, canEdit }, focused: false,

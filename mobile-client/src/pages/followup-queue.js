@@ -82,7 +82,7 @@ export function followupQueue({ request, signal, pulseSlot, agenda, sync }) {
     pulseSlot.hidden = true;
     root.hidden = false;
     const active = element('span', (kind.value || search.value ? '筛选后 ' : '待办 ') + counts.active + ' 件 · ' + counts.people + ' 人');
-    const attention = counts.late ? '逾期 ' + counts.late : counts.soon ? '临近 ' + counts.soon : '完成 ' + counts.done;
+    const attention = counts.late ? '尚未登记 ' + counts.late : counts.soon ? '临近 ' + counts.soon : '完成 ' + counts.done;
     headline.replaceChildren(element('strong', '我的计划'), active,
       element('span', attention, counts.late ? 'fu-late' : 'fu-emphasis'), iconSvg('arrowRight', 14));
     attentionBar.replaceChildren();
@@ -112,6 +112,8 @@ export function followupQueue({ request, signal, pulseSlot, agenda, sync }) {
       const link = customerLink(item, 'fu-row');
       const name = element('div', undefined, 'fu-label');
       name.append(element('strong', item.customerName || '未命名客户'), element('span', item.title));
+      if (item.state === 'review' && item.quote) name.append(element('small','“' + item.quote.slice(0,60) + '”'));
+      if (item.bucket === 'late') name.append(element('small','尚未登记，已处理可点开登记'));
       const time = element('div', undefined, 'fu-when');
       time.append(element('span', followupTime(item, page.serverNow), item.bucket === 'late' ? 'fu-late' : ''),
         element('small', followupKinds[item.kind] + (item.conflictCount > 1 ? ' · 时间冲突' : '')));

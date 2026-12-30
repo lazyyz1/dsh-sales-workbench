@@ -7,6 +7,9 @@ import { fixture } from './fixtures/b1-mobile.mjs';
 import { storePurchases } from '../sales-inbox/purchase-grading.mjs';
 import { initialPurchaseMessages, responsesFor, workbenchProduct, course } from './fixtures/purchase-acceptance.mjs';
 
+import { suggestPlans } from '../sales-inbox/modules/mobile-api/plan-suggestions.mjs';
+import { projectPlans } from '../sales-inbox/modules/mobile-api/followup-plan-logic.mjs';
+
 const queue = 'customers/followups';
 const detail = id => 'customers/' + id + '/followups';
 const today = '2026-12-10';
@@ -258,7 +261,7 @@ test('超过建议窗口的限制和依据不失效，手动暂停不会随限�
   assert.deepEqual([restored.state,restored.holdCode],['hold','manual']);
   const choice = created(await submit(f,id,change(restored,'resume','resume')));
   assert.equal(choice.state,'open');
-  append('new','给我发排期表');
+  append('new','明天给我发排期表');
   assert.equal((await f.http(queue)).counts.review,1);
   f.advance(31 * 86400000);
   assert.equal((await f.http(queue)).counts.review,0);
@@ -373,8 +376,9 @@ test('录音按租户和转写版本核对，系统转写保护为复核，人�
     });
   }
   save(audio,'system');
-  const system = (await f.http(detail('audio'))).items[0];
-  assert.deepEqual([system.kind,system.sourceType,system.state],['check','phone_asr','review']);
+  assert.deepEqual((await f.http(detail('audio'))).items,[]);
+  const [system] = suggestPlans({customerId:'audio', recordings:[{...audio,editor:'system'}], now:f.now()}).items;
+  assert.equal(system.kind,'check');
   audio.transcriptVersion++;
   save(audio,f.seller.id);
   const corrected = (await f.http(detail('audio'))).items[0];
@@ -384,4 +388,81 @@ test('录音按租户和转写版本核对，系统转写保护为复核，人�
   save({...audio,revokedAt:occurred},f.seller.id);
   const held = itemById(await f.http(detail('audio')),task.id);
   assert.deepEqual([held.holdCode,held.quote],['source',undefined]);
+});
+
+
+test('每日上传按北京自然日和开始钟点过滤，精确到七天，未核对的 11 分钟录音不产生核对项', () => {
+  const morning = Date.parse('2026-12-10T10:00:00+08:00');
+  const lead = { id:'h',wecom:{} };
+  const shot = (content, time=morning) => ({id:'shot',source:'screenshot_vlm',direction:'incoming',
+    occurredAt:new Date(time).toISOString(),timeEstimated:false,content});
+  const pending = (message, at=morning, extra={}) => projectPlans({lead,saved:[],messages:[message],recordings:[],...extra},at).pending;
+  for (const text of ['今天下午三点打电话','我下午三点有空 可以打电话','我下午三点有空，可以打电话','我下午三点有空，可以给我回电','15:00给我电话','今天15:00到16:00回电']) {
+    const [item]=pending(shot(text));
+    assert.equal(item.start,'15:00',text);
+    assert.ok(!('hasIssue' in item || 'sourceDay' in item));
+    assert.equal(pending(shot(text),morning+5*3600000-1).length,1);
+    assert.equal(pending(shot(text),morning+5*3600000).length,0);
+    assert.equal(pending(shot(text),morning+10*3600000).length,0);
+  }
+  for(const text of ['今天发份资料','回头再聊','改天电话','明天下午回电','明天有空再回电','明天可能打电话','3点回电','明天打电话吗？'])
+    assert.deepEqual(pending(shot(text)),[],text);
+  for(const text of ['明天发排期表','明天15:00打电话','下周一发方案','明天发微信'])
+    assert.equal(pending(shot(text)).length,1,text);
+  assert.equal(pending(shot('明天下午三点回电',morning-86400000)).length,1);
+  assert.equal(pending(shot('12月20日回电',morning-7*86400000)).length,1);
+  assert.equal(pending(shot('12月20日回电',morning-7*86400000-1)).length,0);
+  assert.deepEqual(pending(shot('明天回电'),morning,{older:new Set(['shot'])}),[]);
+  const audio = {id:'r',duration:660,state:'ready',editor:'system',occurredAtConfirmed:true,
+    occurredAt:new Date(morning+3600001).toISOString(),transcriptVersion:1,
+    transcript:{segments:['明天回电','回头再聊','有空电话','明天下午三点打电话'].map((text,i)=>({text,speaker:'客户',startSec:i*150}))}};
+  const later=morning+10*3600000;
+  assert.deepEqual(pending(shot('今天下午三点打电话'),later,{recordings:[audio]}),[]);
+  assert.equal(pending(shot('明天回电'),later,{recordings:[audio]}).length,1);
+  const verified = {...audio,editor:'owner',transcript:{segments:[{text:'收到',speaker:'客户'}]}};
+  assert.deepEqual(pending(shot('明天回电'),later,{recordings:[verified]}),[]);
+  assert.equal(pending(shot('明天回电',morning+1),later,{recordings:[verified]}).length,1);
+  assert.equal(pending(shot('明天发资料'),later,{recordings:[verified]}).length,1);
+});
+
+test('省略今天的截图采纳后过期仍保留原话，真撤销才冻结',async t=>{
+  const f=fixture(t);
+  const {id,append,revoke}=sourced(f,'day-link');
+  append('bound','我下午三点有空 可以打电话');
+  const [review]=(await f.http(detail(id))).items;
+  const saved=created(await submit(f,id,change(review,'take','accept')));
+  f.advance(10*3600000);
+  const late=itemById(await f.http(detail(id)),saved.id);
+  assert.deepEqual([late.state,late.bucket,late.holdCode,late.quote],['open','late',undefined,review.quote]);
+  assert.equal(revoke('bound'),1);
+  const held=itemById(await f.http(detail(id)),saved.id);
+  assert.deepEqual([held.state,held.holdCode,held.quote],['hold','source',undefined]);
+});
+
+test('已保存回电的当日取消、过时改约仍须处理',async t=>{
+  const f=fixture(t);
+  for (const [key,text] of [['cancel','取消回电'],['reschedule','电话改到今天上午九点']]) {
+    const {id,append}=sourced(f,key);
+    const saved=created(await submit(f,id,create(key)));
+    f.advance(1000);
+    append(key,text);
+    const page=await f.http(detail(id));
+    assert.equal(itemById(page,saved.id).holdCode,'change');
+    assert.equal(page.items.find(it=>it.state==='review').change,key);
+  }
+});
+
+test('晚到的重复截图不替换已采纳依据，不重复提醒，也不能掩盖原件撤销',()=>{
+  const at=Date.parse('2026-12-10T10:00:00+08:00');
+  const shot={id:'b',source:'screenshot_vlm',content:'明天回电',direction:'incoming',timeEstimated:false,occurredAt:new Date(at).toISOString()};
+  const input={lead:{id:'c',wecom:{}},saved:[],messages:[shot],recordings:[]};
+  const [original]=projectPlans(input,at).pending;
+  input.saved.push({...original,state:'open'});
+  input.messages.push({...shot,id:'a'});
+  const current=projectPlans(input,at);
+  assert.deepEqual(current.pending,[]);
+  assert.equal(current.items[0].state,'open');
+  assert.equal(current.items[0].quote,shot.content);
+  shot.revokedAt=new Date(at).toISOString();
+  assert.equal(projectPlans(input,at).items[0].holdCode,'source');
 });
