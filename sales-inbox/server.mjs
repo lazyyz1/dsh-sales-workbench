@@ -38,6 +38,10 @@ const bossWeb = path => path === '/boss-board' || path.startsWith('/boss-board-s
   bossBoardApiPaths.includes(path);
 const bossHarness = new Map([...bossBoardApiPaths, '/boss-board'].map(path =>
   ['/internal/boss-board/harness' + path.slice('/api/boss-board'.length), path]));
+const bossOffice = new Map([...bossBoardApiPaths, '/boss-board'].map(path =>
+  ['/internal/boss-board/office' + (path === '/boss-board' ? '' : path.slice('/api/boss-board'.length)), path]));
+const bossOfficeStaticPrefix = '/internal/boss-board/office-static/';
+const bossStaticAssetPattern = /^(?:web-entry|boss-board)(?:-[0-9a-f]{16})?\.js$/;
 
 function listen(server, port, host) {
   return new Promise((resolve, reject) => {
@@ -210,6 +214,30 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
       return core.routes.get(path)(request);
     }
     if (!salesEnabled && path !== '/healthz') return reply(404, { error: '找不到此操作' });
+    if (!trustedTeam && (bossOffice.has(path) || path.startsWith(bossOfficeStaticPrefix))) {
+      if (['origin', 'sec-fetch-site', 'sec-fetch-dest'].some(key => request.headers.has(key)))
+        return reply(403, { error: '拒绝浏览器直连', code: 'FORBIDDEN_SCOPE' });
+      if (!isHarness(request)) return reply(401, { error: '需要办公网关身份' });
+      if (path.startsWith(bossOfficeStaticPrefix)) {
+        const asset = path.slice(bossOfficeStaticPrefix.length);
+        if (!bossStaticAssetPattern.test(asset)) return reply(404, { error: '找不到此操作' });
+        if (!['GET', 'HEAD'].includes(request.method)) return reply(405, { error: '只允许读取' });
+        const target = new URL(request.url);
+        target.pathname = '/boss-board-static/' + asset;
+        target.search = '';
+        const headers = {};
+        const inm = request.headers.get('if-none-match');
+        if (inm) headers['if-none-match'] = inm;
+        return bossBoard.handleWeb(new Request(target, { method: request.method, headers }));
+      }
+      const mapped = bossOffice.get(path);
+      if (request.method !== 'GET' && !(request.method === 'HEAD' && mapped === '/boss-board'))
+        return reply(405, { error: '只允许读取' });
+      const target = new URL(request.url);
+      target.pathname = mapped;
+      return bossBoard.handleWeb(new Request(target, { method: request.method, headers: { cookie: request.headers.get('cookie') || '' } }),
+        { isHarnessManager: true, desktopOriginVerified: request.headers.get(desktopOriginHeader) === '1' });
+    }
     if (!trustedTeam && bossHarness.has(path)) {
       if (!isHarness(request)) return reply(401, { error: '需要 Harness 服务身份' });
       if (request.method !== 'GET' && !(request.method === 'HEAD' && bossHarness.get(path) === '/boss-board')) return reply(405, { error: '只允许读取' });

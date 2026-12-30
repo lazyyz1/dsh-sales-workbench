@@ -321,6 +321,12 @@ function(a,b,c){if(!Vd(b))throw Error(m(200));return Wd(null,a,b,!1,c)};Q.unmoun
       window.ReactDOM.createRoot(root).render(window.React.createElement(BossBoardApp, {}));
     } catch { failed(); }
   };
+  const declared = document.querySelector('script[data-boss-board-client]');
+  if (declared) {
+    declared.addEventListener('error', failed, { once: true });
+    declared.addEventListener('load', () => { if (window[key]) failed(); }, { once: true });
+    return;
+  }
   const client = document.createElement('script');
   client.src = '/boss-board-static/boss-board.js';
   client.onerror = failed;

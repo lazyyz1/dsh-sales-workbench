@@ -23,6 +23,10 @@ export const salesDrilldownTargets = new Map([
       harnessHash: '#sales-settings',
     },
   }],
+  ['sales.redline', {
+    department: 'sales',
+    build: () => ({ webHref: '/sales/team#sales-redline', harnessHash: '#sales-redline' }),
+  }],
   ['sales.daily', {
     department: 'sales',
     build: () => ({ webHref: '/sales/team#sales-reports', harnessHash: '#sales-reports' }),

@@ -27,6 +27,7 @@ const requireAdapter = createRequire(import.meta.url);
 import { externalWeb } from '../../sales-inbox/core/external-web.mjs';
 import { createWorkPulseRoutes, publicPath } from './work-pulse-routes.mjs';
 import { serveSummary, summaryRoute } from './standalone-board.mjs';
+import { createFullBossDirect, fullBossRoute, readFullBossRollout } from './standalone-full-boss.mjs';
 import { createStandaloneSales, salesDesktopPath } from './standalone-sales.mjs';
 import { normalizeStandaloneRollout } from './standalone-rollout.mjs';
 import { classicDocument, officeUiSelector, salesDocument } from './office-ui.mjs';
@@ -445,7 +446,7 @@ export function createHarnessPool({
     const instanceEnv = personalEnvironment(env, plugins);
     // Personal profiles and plugins have no need for the company-wide roster.
     for (const key of Object.keys(instanceEnv)) {
-      if (/^DSH_OFFICE_(?:STANDALONE|V10)_ROLLOUT(?:_FILE)?$/i.test(key)) delete instanceEnv[key];
+      if (/^DSH_OFFICE_(?:(?:STANDALONE|V10|FULL_BOSS)_ROLLOUT(?:_FILE)?|FULL_BOSS_DIRECT)$/i.test(key)) delete instanceEnv[key];
     }
     delete instanceEnv.DSH_OFFICE_HR_USER;
     delete instanceEnv.DSH_OFFICE_HR_TENANT;
@@ -614,6 +615,8 @@ export function createHarnessPool({
 
 export function createOfficeGateway({
   standaloneBossBoard = false,
+  fullBossDirect = false,
+  fullBossRollout,
   standaloneSales = false,
   standaloneRollout,
   v10Rollout,
@@ -718,12 +721,24 @@ export function createOfficeGateway({
     coreUrl, coreProxyToken, fetchImpl, checkCoreSession, employeeToken, ui,
   });
   const desktop = standaloneSales === true && coreParsed && createSalesProxy();
+  const fullBoss = fullBossDirect === true && coreParsed && createFullBossDirect({
+    coreUrl,
+    coreProxyToken,
+    fetchImpl,
+    checkCoreSession,
+    employeeToken,
+    fullBossRollout: fullBossRollout === undefined ? readFullBossRollout(env) : fullBossRollout,
+    officeCookieHeader: officeCookie('office_workspace', 'boss', HR_COOKIE_AGE),
+    sanitizeNextPath,
+    forgetSession,
+  });
   let directReadProxy;
   const rollout = standaloneRollout === undefined ? readStandaloneRollout(env) : standaloneRollout;
 
   // The two switches are independent. Never select a host from a request
   // parameter, a bearer, or the legacy ten-minute session grace cache.
   function rolloutTarget(url, plugin, transfer) {
+    if (fullBoss && url.pathname === '/sales/team-api/boss-radar') return null;
     if (desktop && (transfer || (plugin !== 'boss' && salesDesktopPath(url.pathname, url.searchParams)))) return 'sales';
     if (standaloneBossBoard === true && summaryRoute(url.pathname)) return 'boss';
     return null;
@@ -1078,6 +1093,10 @@ export function createOfficeGateway({
           if (result !== 'hr') return;
         } else if (pathname !== '/boss-board') return errorReply(res,404,'NOT_FOUND','此入口未启用');
       }
+      if (fullBoss && fullBossRoute(pathname)) {
+        const result = await fullBoss(req, res, parsed, host);
+        if (result !== 'legacy') return;
+      }
       const document = isDocumentRequest(req);
       const legacySalesPage = document && (pathname === '/sales/team' || pathname === '/sales');
       const salesLanding = plugin === 'sales' && (legacySalesPage || pathname === '/' && req.method === 'GET');
@@ -1263,6 +1282,8 @@ async function main() {
 
   const server = createOfficeGateway({
     standaloneBossBoard: process.env.DSH_OFFICE_STANDALONE_BOSS_BOARD === '1',
+    fullBossDirect: process.env.DSH_OFFICE_FULL_BOSS_DIRECT === '1',
+    fullBossRollout: readFullBossRollout(process.env),
     standaloneSales: process.env.DSH_OFFICE_STANDALONE_SALES === '1',
     standaloneRollout: readStandaloneRollout(process.env),
     coreUrl,

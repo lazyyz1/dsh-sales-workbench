@@ -94,7 +94,7 @@ function enrichSalesBoard(board, result, actor, path) {
   if (Array.isArray(board.alerts)) {
     board.alerts = board.alerts.map(row => {
       const rawTarget = row.category === 'quality'
-        ? { target: 'sales.quality', ref: row.id }
+        ? (row.id && !String(row.id).startsWith('v2:') ? { target: 'sales.quality', ref: row.id } : { target: 'sales.redline' })
         : row.category === 'daily'
           ? { target: 'sales.daily' }
           : null;
