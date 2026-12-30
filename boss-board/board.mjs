@@ -259,10 +259,15 @@ export function createStandaloneBossBoard({ registry, profile, now = Date.now, p
       personIds: Object.freeze([...new Set(roster.map(row => row.personId))].sort()),
     });
 
+    const salesScope = actor.scopeOf?.('sales:board:read') ?? actor.dataScope ?? query.scope;
+
     async function loadDepartment(id) {
       const meta = reg.departmentMeta(id);
       try {
-        const result = await reg.readDepartment(id, snapshot, actor);
+        const deptSnapshot = id === 'sales' && query.scope === 'ALL' && salesScope === 'ALL'
+          ? Object.freeze({ ...snapshot, companyRollup: true })
+          : snapshot;
+        const result = await reg.readDepartment(id, deptSnapshot, actor);
         if (id === 'sales') {
           if (['forbidden', 'unconfigured'].includes(result?.status)) {
             return base(id, meta.label, query, result.status);

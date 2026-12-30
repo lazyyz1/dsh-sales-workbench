@@ -31,6 +31,10 @@ async function mount(summary = false) {
       departments:[
         { department:'sales', label:'私域销售部', status:'ok', cohort,
           acquisitions:{ actual:5, daily:5, first:3, held:4 },
+          byWecomAccount:[
+            { corpId:'ww1', userId:'u1', displayName:'销售甲主号', personId:'p', personName:'销售甲', totalCustomers:4, customers:4, uploadedCustomers:2, effectiveComm:5 },
+            { corpId:'ww1', userId:'unused', displayName:'空未认领号', personId:null, personName:null, totalCustomers:0, customers:0, uploadedCustomers:0, effectiveComm:0 },
+          ],
           bySales:[{ personId:'p', personName:'销售甲', effectiveComm:5, p1Overdue:1 }],
           focus:[{ id:'customer', name:'客户甲', grade:'S' }],
           alerts:['甲','乙'].map(id => ({ id, label:'提醒' + id, category:'customer' })) },
@@ -86,11 +90,14 @@ test('销售父级恢复全量，三个子页复用原视图，重点墙和雷�
   const overview = sales('overview');
   assert.ok(byClass(overview, 'bb-kpi-band') && byClass(overview, 'bb-row-analytics'));
   assert.equal(byClass(overview, 'bb-row-exec'), undefined);
-  assert.deepEqual(tones(byClass(overview, 'bb-cohort-stack')), ['green','blue','orange','red']);
+  assert.equal(byClass(overview, 'bb-cohort-stack'), undefined);
+  assert.equal(byClass(overview, 'bb-prop-bar'), undefined);
   assert.deepEqual(tones(nodes(overview).find(n => n.tag === 'dl')), ['green','blue','orange','red','red']);
   click('团队执行与企微号');
   const team = sales('team');
   for (const name of ['bb-acq','bb-diverge','bb-table']) assert.ok(byClass(team, name));
+  assert.match(text(team), /按企微号 \(1\)/);
+  assert.doesNotMatch(text(team), /空未认领号/);
   assert.doesNotMatch(text(team), /重点客户|待决雷达|同批新客|本期业务量/);
   click('S/A 重点客与待决雷达');
   const focus = sales('focus');
@@ -218,6 +225,7 @@ test('白色滚动条、暗色变量、桌面交办隐藏与移动展开规则�
   assert.match(styles, /--bb-scroll-thumb:\s*#e2e8f0/);
   assert.match(styles, /--bb-scroll-thumb-hover:\s*#cbd5e1/);
   assert.match(styles, /\.bb-root\[data-theme="dark"\]\s*\{\s*color-scheme:\s*dark/);
+  assert.doesNotMatch(styles, /box-shadow:\s*inset 0 3px|border-top:\s*3px solid var\(--bb-accent\)/);
   assert.match(styles, /@media \(min-width:1101px\)[\s\S]*?\.bb-directives\[data-expanded="false"\]\s*\{\s*display:\s*none/);
   assert.match(styles, /@media \(max-width:760px\)[\s\S]*?\.bb-brain-side\[data-expanded="true"\]/);
 });

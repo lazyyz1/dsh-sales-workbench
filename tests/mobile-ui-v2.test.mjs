@@ -128,7 +128,7 @@ test('PC 工作台支持企微工作号筛选、工作日推算、自定义标�
 
 test('PC 老板看板与手机端构建产物包含 Attio 浅色默认主题、Batch 3 军师/朋友圈 v2、红线分页与只读抽屉', () => {
   const bundle = readFileSync(new URL('../boss-board/client.js', import.meta.url), 'utf8');
-  for (const token of ['dsh_boss_theme_v2', 'bb-kpi-band', 'bb-prop-bar', 'bb-ring-arc', 'ReadOnlyCustomerDrawer', '按企微号']) {
+  for (const token of ['dsh_boss_theme_v2', 'bb-kpi-band', 'bb-pool-grid', 'bb-ring-arc', 'ReadOnlyCustomerDrawer', '按企微号']) {
     assert.ok(bundle.includes(token), 'boss-board/client.js 缺少 ' + token);
   }
   assert.match(errorMessages.DRAFTS_BLOCKED, /红线/);
