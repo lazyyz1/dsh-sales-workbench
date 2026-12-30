@@ -1,13 +1,13 @@
 # 线上现状
 
 > 开发、排查或上线前先读这份。线上状态以这里记录的部署为准。每次部署或切换开关后都要更新。
-> 2026-12-30 15:20 复核。主工作台运行 **`c91644b`**（在 `32c224e` V3 五期基础上放宽预授权与在职换人扫码有效期至 24 小时并保留 5 分钟 M1 实时复核，优化管理台未认领排序/空号折叠/已预授权原位状态/目录分组与展开态记忆；`30-wecom-governance.conf` 已开启 Phase 1–4 四个治理开关，Phase 5 两项差异核对开关与既有 4 项新增飞书开关继续保持**默认关闭 `0`**），独立进线运行 `92f417f`。两套程序独立发布，夜间备份使用单独的服务覆盖配置。
+> 2026-12-30 16:45 复核。主工作台运行 **`7af38ac`**（在 `c91644b` 基础上将全站公用浏览器 favicon、桌面主工作台外壳、统一登录页、公司管理页、老板看板/只读汇总页及手机 H5 统一替换为「鑫世界 AI」官方矢量图标与品牌名，彻底移除旧鲸鱼与 `DeepSeek Harness` 残留；既有配置、Caddyfile 及 `30-wecom-governance.conf` 等全部开关未改动），独立进线运行 `92f417f`。两套程序独立发布，夜间备份使用单独的服务覆盖配置。
 
 ## 一、线上版本与服务
 
 | 服务 | 目录 / 单元 | 线上版本 | 说明 |
 |---|---|---|---|
-| 主工作台（电脑、手机 H5、企微侧栏、老板看板与 AI 公司大脑、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`、`dsh-office-gateway.service` | **`c91644b`**（2026-12-30 15:17 部署；沿用 `30-wecom-governance.conf` 开启 Phase 1–4 四个治理开关；Phase 5 两开关与 4 项新增飞书开关保持默认关闭） | 在 `32c224e` 基础上落地真实操作体验优化：① **24 小时扫码有效期**：将 Phase 3 预授权单与 Phase 4 在职换人单的 `authorized` 有效期由 30 分钟调整为 24 小时（扫码执行时仍严格执行 5 分钟 M1 实时证据复核与逐户版本校验，安全不变量零削弱），大厅扫码卡改为显示日期+时刻；② **管理台去噪与状态清晰化**：`office-admin.html`「未认领企微号」按客户数倒序排、仅对 `>0` 客户号展示「预授权承接」、折叠 0 客户空号、已预授权行原位显示员工与到期时间并隐藏误导文案/忽略按钮、授权通知展示完整中文详情；「公司企微工作号」记忆展开态、按钮增设 `.ops` 间距，并分层折叠非在用未绑定号。 |
+| 主工作台（电脑、手机 H5、企微侧栏、老板看板与 AI 公司大脑、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`、`dsh-office-gateway.service` | **`7af38ac`**（2026-12-30 16:43 部署；沿用 `c91644b` 及既有全部生产配置与开关未变动） | 在 `c91644b` 基础上按《鑫世界商学 | 品牌与 UI 设计规范 V1.0》（朱红 `#D93F36` + 石墨黑 `#25272D`，深色模式深底反白）统一全站公用品牌识别：① 新增公用 `deploy/linux/brand-icon.svg` 与双分辨率 `brand-favicon.ico`，办公网关直接以 200 返回 `/favicon.svg` 与 `/favicon.ico` 且不唤醒 Harness；② 桌面销售外壳、统一登录大厅、公司管理页、老板看板/只读汇总页及手机 H5 统一切换为鑫世界标志 +「鑫世界 AI」标题与品牌头，移除旧鲸鱼 SVG 与 `DeepSeek Harness` 文案；③ 重建 `boss-board/client.js`、`boss-board/web-entry.js` 与 `mobile-client/dist/assets/app-27697743.js`。 |
 | 夜间备份 | `dsh-sales-backup.timer` 和 `dsh-sales-backup.service` | 12 月 23 日起使用[只报告模式](../deploy/linux/backup/README.md) | 独立保留历史归档，观察期暂停自动到期删除。 |
 | 独立企微进线（M1） | `/opt/dsh-sales-intake` · `dsh-sales-intake.service`（`127.0.0.1:8091`） | `92f417f`（2026-12-18 切表） | 负责企微客户联系轮询、接待核验和进线事件供给。发布目标与发布权已切至新客户总表（`XTgub7EhgaV1UNsmOxbcC4qlnFe` / `tblZCYUw01caeJ7P`） |
 | Work Pulse | `plugins/dsh-work-pulse/` · `dsh-work-pulse-core.service` 等 | `da3cca2`（**2026-12-22 12:36 已停用**） | 员工工作脉搏与日报。近期不使用，已停止并取消开机自启，数据和配置保留。恢复前先看下方停用记录 |
@@ -16,7 +16,7 @@
 
 ### 集成版本与分阶段启用范围
 
-本次先部署已验收提交 `c91644b`，待人工确认后再同步 `main` 与 GitHub 远端。运行版本以主机实际程序、开关和部署记录为准。独立 M1 保持 `92f417f`，事件消费开关独立管理。
+本次先部署已验收提交 `7af38ac`，待人工确认后再同步 `integration/sales-rebuild`、`main` 与 GitHub 远端。运行版本以主机实际程序、开关和部署记录为准。独立 M1 保持 `92f417f`，事件消费开关独立管理。
 
 | 范围 | 当前能力 | 下一步核对 |
 |---|---|---|
@@ -26,6 +26,17 @@
 | 登录与媒体 | 保留移动端同页回跳和大录音上传 | 在手机及电脑的已登录会话核对上传、重复提交、外部转写、回放和撤权 |
 
 ## 二、上线记录
+
+### 2026-12-30 16:43 · 主工作台 7af38ac，全站公用入口品牌图标与名称替换为「鑫世界 AI」
+
+- **版本与内容**：生产程序由 `c91644b` 切至 `7af38ac`（`c91644b..7af38ac` 增量发布包留档于 `/backup/sales-release-7af38ac/release.bundle`，238,766 bytes，SHA-256 `57b439a140c6f268b8c1846e4c439dd58e607867399ea2509da29bfb0f2cab1a`）。既有 `core.json`、`core.env`、`Caddyfile` 与全部 systemd drop-in 开关逐字节未改动。
+  - **公用品牌图标与网关直出**：新增 `deploy/linux/brand-icon.svg` 与 16×16/32×32 双帧 `deploy/linux/brand-favicon.ico`（`.gitattributes` 标记 `*.ico binary` 防止 EOL 损坏）；`deploy/linux/office-gateway.mjs` 对 `/favicon.svg` 与 `/favicon.ico` 的 `GET`/`HEAD` 直接返回 200（0 Harness 实例唤醒）；`deploy/linux/standalone-board.mjs` CSP 放行 `img-src 'self'`。
+  - **全站公用壳页与构建产物**：替换 `sales-inbox/web-sales/index.html`（标签页标题 `鑫世界 AI` + 侧栏左上品牌图标与 `鑫世界 AI`）、`deploy/linux/office-lobby.html`、`deploy/linux/office-admin.html`（移除旧鲸鱼 SVG）、`boss-board/web.html`（移除 `DeepSeek Harness`）、`boss-board/client-src/shell.js`、`boss-board/web-summary.html`、`sales-inbox/sales-team.html`、`mobile-client/src/index.html` 及 `main.js`；重建 `boss-board/client.js`、`boss-board/web-entry.js` 与 `mobile-client/dist/assets/app-27697743.js`。
+- **维护窗口与备份恢复点**：北京时间 16:43:27 确认 `inFlight=0` 后停网关与 Core，执行官方 `dsh-sales-backup.service` 全量快照（恢复点 `/backup/dsh-sales/20261230-164327`），16:43:48 完成原子切服（维护窗口 **21.29 秒**；前序版本保留于 `/opt/dsh-sales-workbench-prev-c91644b-7af38ac`；M1 与 Caddy 未重启）。
+- **预检与实况验收（2026-12-30 16:45 复核）**：
+  - **云端 Linux（Node 24.18.0，`dsh-sales`）**：4 项前端构建 `--check`、`verify.mjs --checks` 与 18 套回归套件 **146/146 全绿（0 失败，0 跳过）**；
+  - **运行稳态与公网 HTTPS 探活**：4 服务全 `active`，Core 存储 `ready`、27 项定时任务运行、`inFlight=0`、飞书机器人 `connected`（`failures=0`）、豆包语音 `volc.seedasr.auc`、切服后 Core/网关错误日志均为 **0**；`office.ipcontenthub.com` 上 `/favicon.svg` 200（`image/svg+xml`，含 `#D93F36`）、`/favicon.ico` 200（1487 B 合法 2 帧 ICO）、`/office-login` 200（含 `鑫世界 AI · 统一身份登录` 与 `/favicon.svg`）、`/?sales-entry=workbench` 302、`/boss-board` 401、`/healthz` 404；`sales.ipcontenthub.com` 上 `/sales/m/` 200（含 `鑫世界 AI`、内联鑫世界 SVG 图标及 `app-27697743.js` 200）、`/healthz` 404。
+- **回退方式**：停 `dsh-office-gateway` 与 `dsh-sales-core`，另取当前库快照，换回 `/opt/dsh-sales-workbench-prev-c91644b-7af38ac` 并重启两项服务。
 
 ### 2026-12-30 15:17 · 主工作台 c91644b，预授权/换人扫码有效期放宽至 24 小时与管理台交互优化
 
