@@ -8,7 +8,8 @@ export function handoffCustomer({ storage, lead, person, actor, reason, now = Da
   const owner = { id: person.id, name: person.name };
   const updated = storage.updateCustomer(lead.id, raw => {
     const current = project(raw);
-    const previousAccountOwner = current.wecomOwnerId ?? current.owner?.id;
+    const previousAccountOwner = handoffKind === 'account-seat-reassign' && !current.wecomOwnerId
+      ? current.owner?.id : current.wecomOwnerId ?? current.owner?.id;
     const wecom = { ...current.wecom };
     if (serviceAccount) {
       wecom.addedMemberId ||= wecom.memberId;

@@ -13,9 +13,9 @@ import { scanFixture } from './claim-m1.mjs';
 
 export const ref = ({id,version}) => ({id,version});
 
-export function fixture(t, count = 2) {
+export function fixture(t, count = 2, userId = 'inventory') {
   const folder = mkdtempSync(join(tmpdir(),'p3-claim-'));
-  const tenantKey = 'tenant-claim', corpId = 'wwClaim', userId = 'inventory', appId = 'cli_test';
+  const tenantKey = 'tenant-claim', corpId = 'wwClaim', appId = 'cli_test';
   const tenant = ()=>tenantKey, corp = ()=>corpId;
   const config = ()=>({corpId,secret:'fixture',agentId:'1000001',enabled:true,redirectUrl:'https://sales.example/sales/wecom-return'});
   const office = {employeeRoles:{}};
@@ -84,15 +84,15 @@ export function fixture(t, count = 2) {
   const prepare=()=>action('prepare',input);
   const authorize=async()=>action('authorize',ref(await prepare()));
   const bind=o=>f.orders.bind(target.session,f.orders.start(target.session,ref(o)),f.profile);
-  async function callback(o,code=userId) {
-    const start=await request('wecom/start',{claim:ref(o)},target);
+  async function callback(o,code=userId,kind='claim',who=target) {
+    const start=await request('wecom/start',{[kind]:ref(o)},who);
     const data=await start.json();
     assert.equal(start.status,200,JSON.stringify(data));
     const proof=start.headers.get('set-cookie').split(';')[0];
     const url=new URL(config().redirectUrl);
     url.search=new URLSearchParams({code,state:new URL(data.url).searchParams.get('state')});
     const ticket=new URL((await f.wecomLogin.officeCallback(url)).headers.get('location'));
-    return cookie=>request('wecom/finish'+ticket.search,undefined,{cookie:cookie??target.cookie+'; '+proof});
+    return cookie=>request('wecom/finish'+ticket.search,undefined,{cookie:cookie??who.cookie+'; '+proof});
   }
   const order=o=>f.storage.doc('wecom-claim-orders').get(o.id);
   return Object.assign(f,{restart,admin,target,other,slot,ids,id,add,scan,request,call,action,input,prepare,authorize,bind,callback,order});

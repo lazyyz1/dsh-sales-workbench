@@ -5,8 +5,10 @@ import { actorContext } from '../sales-inbox/platform/authorization.mjs';
 import { dailyInputs, dailyWindow, dailyPreview } from '../sales-inbox/daily-metrics.mjs';
 import { dailyAccountDirectory, dailyAccountPreview, dailyAccountId } from '../sales-inbox/daily-accounts.mjs';
 import { weComCustomerId } from '../sales-inbox/customer-keys.mjs';
+import { createAccountReassignment } from '../sales-inbox/core/account-reassignment.mjs';
+import { createSalesDaily } from '../sales-inbox/sales-daily.mjs';
 import { createOffboarding } from '../sales-inbox/core/offboarding.mjs';
-import { insertPerson } from '../sales-inbox/people.mjs';
+import { auditPerson, insertPerson } from '../sales-inbox/people.mjs';
 
 const tenant='tenant', date='2026-12-10';
 function setup(t){
@@ -223,4 +225,55 @@ test('旧占位身份和队列负责人冲突只保留已证实企业的匿名�
   assert.equal(b.byWecomAccount.find(r=>r.userId===null)?.newCustomers,1);
   assert.equal((await f.read([f.seller.id])).v2Summary.newCustomers,0);
   assert(!b.focus?.some(r=>r.id===weComCustomerId(corp,'same')));
+});
+
+test('R56 在职同号换人后原人保留历史业绩与回执，新人不得读写上一业务日日报',async t=>{
+  const f=setup(t), {storage,accounts,seller,manager,admin,corp,at,now}=f;
+  const id=f.customer('before-seat',{events:[{type:'follow',at,employeeId:seller.id,workMemberId:seller.name}]});
+  const recording={uploadedAt:at,businessOwner:seller.id,uploadedBy:seller.id,workMemberId:seller.name};
+  f.write(db=>db.prepare('INSERT INTO phone_recordings VALUES (?,?,?,?,?,?)').run('before-seat',id,tenant,'demo',at,JSON.stringify(recording)));
+  const accountId=dailyAccountId(corp,seller.name);
+  const deal={customerId:id,ownerId:seller.id,source:'manual',status:'confirmed',amount:1500,paid:500,
+    wecomAccountId:accountId,confirmedAt:at,createdAt:at};
+  storage.doc('customer-deals').set('before-seat',deal);
+  function verify(){
+    const {byPerson,byAccount}=f.daily();
+    const nums=r=>[r.wechatAdded,r.communicationConfirmed,r.phoneCalls,r.sales,r.saleAmount,r.payments,r.paymentAmount];
+    assert.deepEqual(nums(byPerson.rows.find(r=>r.id===seller.id)),[1,1,1,1,1500,1,500]);
+    assert.deepEqual(nums(byAccount.rows.find(r=>r.id===accountId)),[1,1,1,1,1500,1,500]);
+    assert.deepEqual(nums(byPerson.rows.find(r=>r.id===manager.id)),[0,0,0,0,0,0,0]);
+  }
+  verify();
+  f.advance(dailyWindow(date).end-now());
+  const name=manager.name;
+  const login=accounts.loginCompanyFeishu({tenantKey:tenant,appId:'app',userId:name,openId:'ou_'+name,name},{tenantKey:tenant},true);
+  const session=accounts.teamSession(login.headers.get('set-cookie').split(';')[0],'app',tenant);
+  const env={DSH_SALES_WECOM_SEAT_REASSIGN:'1'};
+  const seats=createAccountReassignment({...f,tenant:()=>tenant,corp:()=>corp,env,
+    salesRole:p=>accounts.officeRolesFor(p).sales,audit:auditPerson});
+  const p=seats.prepare(admin.id,{userId:seller.name,toEmployeeId:manager.id});
+  const order=seats.authorize(admin.id,{id:p.id,version:p.version,clearCustomAlias:false,acceptLastAccount:true});
+  const ref=seats.start(session,order);
+  const profile={corpId:corp,userId:seller.name,name:seller.name};
+  const result=seats.complete(session,ref,profile);
+  assert.equal(result.receipt.transferred,1);
+  assert.equal(storage.getCustomer(id).owner_id,manager.id);
+  env.DSH_SALES_WECOM_SEAT_REASSIGN='0';
+  assert.deepEqual(seats.complete(session,ref,profile).receipt,result.receipt);
+  verify();
+  const receipt={confirmedFields:{成交金额:1500}},writes=[];
+  const daily=createSalesDaily({storage,now,tenantForDaily:()=>tenant,
+    dailyPeople:()=>storage.read(db=>dailyAccountDirectory(db,tenant,corp)),
+    loadLeads:()=>[storage.getCustomer(id).body],peopleFor:()=>[seller,manager],readRecordings:()=>[recording],
+    deals:{all:()=>[deal]},dailyUpload:{accountIds:()=>[accountId],receipt:key=>key===accountId?receipt:null,
+      async upload(row,day,read,options){options.beforeWrite();writes.push(row.id);return receipt;}}});
+  const call=(actor,action)=>daily(new Request('https://fixture.test/daily?date='+date+'&view=receipt',
+    action?{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({date,accountId,action})}:{}),actor.id);
+  assert.deepEqual((await (await call(seller)).json()).receipt,receipt);
+  assert.equal((await (await call(manager)).json()).receipt,null);
+  for (const action of ['daily-upload','daily-confirm-upload','daily-finalize','daily-withdraw'])
+    assert.equal((await call(manager,action)).status,403);
+  assert.deepEqual(writes,[]);
+  assert.equal((await call(seller,'daily-finalize')).status,200);
+  assert.deepEqual(writes,[accountId]);
 });

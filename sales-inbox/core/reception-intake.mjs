@@ -2,9 +2,9 @@ import { receptionProtected, receptionProtectedTenant } from '../single-receptio
 
 // The host writes the reconciled fact and local card in the same transaction.
 // Intercept only new workbench cards. Never edit the feed, receipts or old owners.
-export function receptionIntakeStorage(storage, accounts, office) {
-  // A configured claim source can create protected bindings after this host starts.
-  if (!accounts.claimDatabase && !receptionProtectedTenant(office,office?.salesGovernance?.tenantKey) &&
+export function receptionIntakeStorage(storage, accounts, office, env = process.env) {
+  // Both scan flows can create protected bindings after this host starts.
+  if (env.DSH_SALES_WECOM_SEAT_REASSIGN !== '1' && !accounts.claimDatabase && !receptionProtectedTenant(office,office?.salesGovernance?.tenantKey) &&
       !storage.read(db=>db.prepare("SELECT 1 FROM documents WHERE namespace='wecom-binding-origins' LIMIT 1").get())) return storage;
   const { directory } = accounts;
   return {

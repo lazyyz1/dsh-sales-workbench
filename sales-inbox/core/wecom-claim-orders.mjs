@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { seatPermit } from './account-reassignment.mjs';
+import { scopeVersions } from './account-impact.mjs';
 import { validWeComId } from '../customer-keys.mjs';
 import { receptionProtectedTenant } from '../single-reception.mjs';
 import { claimEvidence, ClaimEvidenceUnavailable } from '../modules/intake-master/claim-evidence.mjs';
@@ -20,7 +22,7 @@ const permits = new WeakMap();
 export function assertBindingAvailable(db, employeeId, identity, at) {
   const lock = reservation(db,identity.corpId,identity.userId,at);
   if (!lock) return;
-  const permit = permits.get(identity);
+  const permit = permits.get(identity) ?? seatPermit(identity);
   if (permit?.id !== lock.key || permit.employeeId !== employeeId)
     throw new RequestError(409,'该工作号已有预授权，请由指定员工从领号入口扫码');
 }
@@ -49,20 +51,6 @@ function policyVersion(db, order, office, actor, employee) {
   return digest([policies,office.salesGovernance,office.employeeRoles?.[employeeId],office.employeeRoles?.[authorizedBy],
     office.feishuRoles?.[tenantKey]?.[actor.feishu_user_id],office.feishuRoles?.[tenantKey]?.[employee.feishu_user_id],
     db.prepare('SELECT * FROM people_access WHERE person_id IN (?,?) ORDER BY person_id').all(employeeId,authorizedBy)]);
-}
-
-function scopeVersions(db, customers) {
-  const ids = JSON.stringify(customers.map(c => c.customerId));
-  const archives = db.prepare(`SELECT key,version FROM documents WHERE namespace='customer-followup-bindings'
-    AND substr(key,1,instr(key,'|')-1) IN (SELECT value FROM json_each(?)) ORDER BY key`).all(ids);
-  const plans = db.prepare(`SELECT namespace,key,version FROM documents WHERE
-    (namespace='a-followup-plans-v1' AND json_valid(key) AND key->>'$[2]' IN (SELECT value FROM json_each(?))) OR
-    (namespace IN ('customer-followup','customer-followup-create-claims') AND key IN (SELECT value FROM json_each(?))) OR
-    (namespace='customer-followup-tasks' AND body->>'$.customerId' IN (SELECT value FROM json_each(?)))
-    ORDER BY namespace,key`).all(ids,ids,ids);
-  const jobs = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='customer_dossier_jobs'").get() ?
-    db.prepare('SELECT lead,generation FROM customer_dossier_jobs WHERE lead IN (SELECT value FROM json_each(?)) ORDER BY lead').all(ids) : [];
-  return { archiveVersion:digest([archives,jobs]), planVersion:digest(plans), archives:archives.length, plans:plans.length };
 }
 
 function summary(o) {

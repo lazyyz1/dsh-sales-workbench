@@ -1,3 +1,4 @@
+import { createAccountReassignment } from './account-reassignment.mjs';
 import { createClaimOrders } from './wecom-claim-orders.mjs';
 import { createAccountRetirement } from './account-retirement.mjs';
 import { createDirectorySync } from './wecom-directory-sync.mjs';
@@ -19,9 +20,10 @@ import { salesHandover } from './sales-handover.mjs';
 import { isMediaHotDisabled } from './external-proof.mjs';
 
 const methods = new Map([
-  ...['admin/wecom-claims', 'plugins', 'me', 'media-entry', 'wecom/finish', 'admin/employees', 'admin/unclaimed', 'admin/offboarding',
+  ...['admin/wecom-reassignments', 'admin/wecom-claims', 'plugins', 'me', 'media-entry', 'wecom/finish', 'admin/employees', 'admin/unclaimed', 'admin/offboarding',
     'admin/wecom-directory','admin/offboarding/details','admin/archive','admin/archive/overview'].map(path => [path, 'GET']),
   ...['login/start', 'login/poll', 'enter', 'logout', 'wecom/start', 'wecom/primary', 'wecom/unbind', 'admin/roles',
+    'admin/wecom-reassignments/prepare','admin/wecom-reassignments/authorize','admin/wecom-reassignments/cancel',
     'admin/wecom-claims/prepare','admin/wecom-claims/authorize','admin/wecom-claims/cancel','admin/wecom-claims/retry',
     'admin/wecom-directory/sync', 'admin/wecom-retirement/preview', 'admin/wecom-retirement/confirm',
     'admin/reception/preview', 'admin/reception/confirm',
@@ -50,6 +52,8 @@ export function createOfficeApi({ directorySync, accounts, feishuLogin, mobileFe
     config: wecomLoginConfig, env, now, fetchImpl:claimFetch });
   const claims = createClaimOrders({storage,accounts,tenant,corp:()=>wecomLoginConfig?.()?.corpId,
     office:officeConfig,salesRole:p=>baseRolesFor(p,false).sales,audit:auditPerson,readSyncConfig,fetchImpl:claimFetch,now,env});
+  const seats = createAccountReassignment({storage,accounts,tenant,corp:()=>wecomLoginConfig?.()?.corpId,
+    office:officeConfig,salesRole:p=>baseRolesFor(p,false).sales,audit:auditPerson,now,env});
   const retirementEnabled = () => env.DSH_SALES_WECOM_ACCOUNT_RETIRE === '1';
   const mediaLive = () => Boolean(external) && !isMediaHotDisabled(env, now);
   const pilot = () => salesEnabled && receptionPilot(officeConfig, tenant());
@@ -481,7 +485,7 @@ export function createOfficeApi({ directorySync, accounts, feishuLogin, mobileFe
       }
       if (path.startsWith('login/')) return await login(path, request, body);
       if (path === 'wecom/finish') return await wecomLogin.officeFinish(request, id => Boolean(baseRolesFor(localPerson(id),false).sales),
-        resolveSession, (id,task,profile)=>offboarding.verifyAccount(id,task,profile), claims);
+        resolveSession, (id,task,profile)=>offboarding.verifyAccount(id,task,profile), claims, seats);
       const session = await resolveSession(request.headers.get('cookie'));
       if (path === 'media-entry') {
         if (!mediaLive()) return errorReply(404,'找不到此操作');
@@ -511,6 +515,7 @@ export function createOfficeApi({ directorySync, accounts, feishuLogin, mobileFe
       if (path === 'me') {
         if (data.roles.sales) {
           data.wecomBindingEnabled=bindingSetup().enabled;
+          if (seats.available()) data.wecomReassignments = seats.list(accounts.currentSalesSession(session));
           if (claims.available() && wecomLoginConfig?.()?.corpId)
             data.wecomClaims = claims.list(accounts.currentSalesSession(session));
           data.pendingTransfers=storage.doc('sales-active-handovers').entries().filter(([,p])=>p.state==='pending' &&
@@ -564,6 +569,13 @@ export function createOfficeApi({ directorySync, accounts, feishuLogin, mobileFe
         if (path === 'wecom/start') {
           if (data.receptionState && !body.takeover && data.receptionState !== 'missing')
             return errorReply(409, '请先核对当前接待状态，不能添加第二个工作号');
+          if (Object.hasOwn(body,'reassign')) {
+            const ref = body.reassign;
+            if (url.search || Object.keys(body).length !== 1 || typeof ref?.id !== 'string' ||
+                !Number.isSafeInteger(ref.version) || Object.keys(ref).length !== 2)
+              return errorReply(400,'请只提交换人单编号及版本');
+            return wecomLogin.begin(session,url.origin,undefined,undefined,seats.start(session,ref));
+          }
           if (Object.hasOwn(body,'claim')) {
             if (url.search || Object.keys(body).length !== 1 || typeof body.claim?.id !== 'string' ||
                 !Number.isSafeInteger(body.claim.version) || Object.keys(body.claim).length !== 2)
@@ -602,12 +614,24 @@ export function createOfficeApi({ directorySync, accounts, feishuLogin, mobileFe
       if (data.salesManagement.governed && !data.salesManagement.manageSales &&
           !['admin/employees','admin/roles'].includes(path))
         return errorReply(403,'此操作需要销售管理权限');
-      if (path.startsWith('admin/wecom-claims')) {
+      if (path.startsWith('admin/wecom-claims') || path.startsWith('admin/wecom-reassignments')) {
         const check = () => {
           if (!salesEnabled || session.salesView || session.salesRevoked || accounts.currentSalesSession(session)!==actor ||
               baseRolesFor(localPerson(actor),false).sales!=='admin') throw new RequestError(403,'请使用本公司销售超级管理员身份');
         };
         check();
+        if (path.startsWith('admin/wecom-reassignments')) {
+          if (url.search) return errorReply(400,'换人操作不接受查询参数');
+          if (path==='admin/wecom-reassignments') return reply(200,{orders:seats.list()});
+          const action = path.split('/').at(-1);
+          const prepare = action==='prepare' && !Object.hasOwn(body,'id');
+          const allowed = prepare ? ['userId','fromEmployeeId','toEmployeeId','clearCustomAlias']
+            : action==='authorize' ? ['id','version','clearCustomAlias','acceptCoachLoss','acceptLastAccount'] : ['id','version'];
+          if (Object.keys(body).some(k=>!allowed.includes(k)) ||
+              ['clearCustomAlias','acceptCoachLoss','acceptLastAccount'].some(k=>Object.hasOwn(body,k) && typeof body[k]!=='boolean'))
+            return errorReply(400,'请仅提交换人所需的员工、工作号或确认选项');
+          return reply(200,seats[action](actor,body));
+        }
         if (path==='admin/wecom-claims') return reply(200,{orders:claims.list()});
         const action = path.split('/').at(-1);
         const fields = action==='prepare' && !Object.hasOwn(body,'id') ? ['userId','employeeId'] : ['id','version'];
@@ -631,7 +655,7 @@ export function createOfficeApi({ directorySync, accounts, feishuLogin, mobileFe
         };
         check();
         if (path === 'admin/wecom-directory') {
-          if (!workDirectory.enabled() && !retirementEnabled()) return errorReply(404, '工作号管理未启用');
+          if (!workDirectory.enabled() && !retirementEnabled() && (!seats.available() || session.salesView)) return errorReply(404, '工作号管理未启用');
           return reply(200, { ...workDirectory.read(), retireEnabled:retirementEnabled() });
         }
         if (path === 'admin/wecom-directory/sync') {
@@ -918,7 +942,8 @@ export function createOfficeApi({ directorySync, accounts, feishuLogin, mobileFe
           salesSetup:{binding:bindingSetup(),
             ...(salesEnabled && !session.salesView && data.roles.sales==='admin' && claims.available() &&
               wecomLoginConfig?.()?.corpId && {preauthorizedClaim:true}),
-            ...(salesEnabled && data.roles.sales === 'admin' && (workDirectory.enabled() || retirementEnabled()) && { workDirectory:true }), ...(pilot() && { singleReception:true }),companyAdmins:employees.filter(p=>p.status==='active' && p.roles.company==='admin').length,
+            ...(salesEnabled && !session.salesView && data.roles.sales==='admin' && seats.available() && {seatReassignment:true}),
+            ...(salesEnabled && data.roles.sales === 'admin' && (workDirectory.enabled() || retirementEnabled() || (!session.salesView && seats.available())) && { workDirectory:true }), ...(pilot() && { singleReception:true }),companyAdmins:employees.filter(p=>p.status==='active' && p.roles.company==='admin').length,
             salesSuperAdmins:employees.filter(p=>p.status==='active' && p.roles.sales==='admin').length},
           unboundHrAccounts: data.roles.company === 'admin' ? hrRoles?.unboundActors() || [] : [] });
       }

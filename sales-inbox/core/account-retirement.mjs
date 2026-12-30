@@ -1,5 +1,5 @@
 import { createHmac, randomBytes } from 'node:crypto';
-import { customerLifecycle } from '../customer-lifecycle.mjs';
+import { accountImpact } from './account-impact.mjs';
 import { followupPool } from '../followup-pool.mjs';
 import { pendingTakeover } from '../wecom-takeovers.mjs';
 import { RequestError } from './request-error.mjs';
@@ -8,47 +8,6 @@ import { directoryKey, deletionEvidence } from './wecom-directory-sync.mjs';
 const secret = randomBytes(32);
 const conflict = message => new RequestError(409, message);
 const lifetime = 5 * 60_000;
-
-function impact(db, binding, tenant, inPool, now) {
-  const { employee_id, corp_id, user_id, id } = binding;
-  let legacyPlans = 0;
-  const refs = db.prepare(`SELECT id,version,body FROM customers WHERE owner_id=?
-    AND (body->>'$.tenantKey' IS NULL OR body->>'$.tenantKey'=?)
-    AND body->>'$.wecom.corpId'=? AND body->>'$.wecom.memberId'=? ORDER BY id`)
-    .all(employee_id, tenant, corp_id, user_id)
-    .map(row => {
-      const lead = JSON.parse(row.body);
-      const { activePlan } = customerLifecycle(lead);
-      if (activePlan.nextAt || activePlan.nextStep) legacyPlans++;
-      return [row.id, row.version, inPool(lead)];
-    });
-  const activeCustomers = refs.filter(row => row[2]).length;
-  const ids = JSON.stringify(refs.map(row => row[0]));
-  const has = table => db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(table);
-  // OR on a single row set counts each turn once, including PC turns without a binding.
-  const turns = !has('coach_chat_turns') ? [] : db.prepare(`SELECT id,
-    (person_id=? AND binding_id IS ?) AS removed FROM coach_chat_turns
-    WHERE (person_id=? AND binding_id=?) OR customer_id IN (SELECT value FROM json_each(?)) ORDER BY id`)
-    .all(employee_id, id, employee_id, id, ids);
-  const batches = new Set();
-  for (const [table, condition] of [['screenshot_jobs', "state IN ('queued','running')"],
-    ['pending_screenshot_batches', 'confirmed_at IS NULL AND expires_at>?']]) {
-    if (!has(table)) continue;
-    const rows = db.prepare(`SELECT batch_id FROM ${table} WHERE tenant_key=? AND corp_id=?
-      AND ((person_id=? AND binding_id=?) OR customer_id IN (SELECT value FROM json_each(?))) AND ${condition}`)
-      .all(tenant, corp_id, employee_id, String(id), ids, ...(table === 'screenshot_jobs' ? [] : [now]));
-    for (const row of rows) batches.add(row.batch_id);
-  }
-  const plans = db.prepare(`SELECT d.key,d.version,p.key AS ordinal FROM json_each(?) c JOIN documents d
-    ON d.namespace='a-followup-plans-v1' AND d.key=json_array(?,?,c.value), json_each(d.body) p
-    WHERE p.value->>'$.state' IN ('open','retry') ORDER BY d.key,p.key`).all(ids,tenant,corp_id);
-  const archives = db.prepare(`SELECT key,version FROM documents WHERE namespace='customer-followup-bindings'
-    AND substr(key,1,instr(key,'|')-1) IN (SELECT value FROM json_each(?)) ORDER BY key`).all(ids);
-  return { proof: [refs, turns, [...batches].sort(), plans, archives],
-    counts: { activeCustomers, historicalHold: refs.length - activeCustomers,
-      coachTurns: turns.length, removedCoachTurns: turns.filter(t => t.removed).length,
-      pendingScreenshots: batches.size, openPlans: plans.length + legacyPlans, archives: archives.length } };
-}
 
 export function createAccountRetirement({ storage, directory, tenant, corp, authorize,
   env = process.env, now = Date.now, pool = followupPool, deletion = binding => deletionEvidence(storage,binding) }) {
@@ -79,13 +38,8 @@ export function createAccountRetirement({ storage, directory, tenant, corp, auth
     if (!note || note.length > 200) throw new RequestError(400, '请填写核实依据，最多 200 字');
     const evidence = proofOfDeletion ? { source:'delete_user', ...proofOfDeletion, note }
       : { source:'admin_decision', note };
-    const remaining = rows.filter(row => row !== target);
-    const primary = target.is_primary ? remaining.find(row => row.binding_status === 'verified') || remaining[0]
-      : remaining.find(row => row.is_primary);
-    const { counts, proof } = impact(db, target, tenantKey, pool(storage), now());
-    const view = { employeeId, corpId, userId, reason, ...counts, expiresAt, lastAccount: !remaining.length,
-      primary: primary ? { corpId:primary.corp_id, userId:primary.user_id, name:primary.name,
-        verified:primary.binding_status === 'verified' } : null };
+    const { counts, proof } = accountImpact(db, target, rows, tenantKey, pool(storage), now(), 'retire');
+    const view = { employeeId, corpId, userId, reason, ...counts, expiresAt };
     const signature = createHmac('sha256', secret).update(JSON.stringify([tenantKey, actorId, actor.sales_epoch,
       employee.sales_epoch, rows, view, evidence, observation, proof])).digest('hex');
     return { view, evidence, bindingId:target.id, primary:Boolean(target.is_primary), tenantKey, preview: expiresAt + '.' + signature };

@@ -175,7 +175,7 @@ node scripts/verify-boss-4a-cohort.mjs --db snapshot.sqlite --context context.js
 
 | 接口 | 行为 |
 | --- | --- |
-| `GET /office-api/admin/wecom-directory` | 任一开关开启时可用。返回 `items`、`syncEnabled`、`retireEnabled` 和 `breaker`。只开退役时显示可核对的在用绑定。 |
+| `GET /office-api/admin/wecom-directory` | 目录、退役或在职换人任一入口可用时可查。返回 `items`、`syncEnabled`、`retireEnabled` 和 `breaker`。仅开启退役或在职换人时显示可核对的在用绑定。 |
 | `POST /office-api/admin/wecom-directory/sync` | 提交空对象。仅在 `DSH_SALES_WECOM_DIRECTORY_SYNC=1` 时执行。手工与每 30 分钟的独立任务共享一次运行。返回检查数和失败数。 |
 | `POST /office-api/admin/wecom-retirement/preview` | 仅在 `DSH_SALES_WECOM_ACCOUNT_RETIRE=1` 时受理。提交 `employeeId`、`corpId`、`userId`、`reason` 和 1 至 200 字的核实依据 `note`。返回 5 分钟有效的 `preview`、影响数、剩余主号 `primary` 和末号标记 `lastAccount`。 |
 | `POST /office-api/admin/wecom-retirement/confirm` | 同一管理员在退役开关开启时提交原参数与 `preview`。有不可逆清理时必须传 `acceptCoachLoss: true`，末号必须传 `acceptLastAccount: true`。事务内重算权限、任期、证据和影响范围，匹配后返回 `ok`、`bindingId`、`retiredAt`。范围变化或过期需重做预览。 |
@@ -212,9 +212,29 @@ node scripts/verify-boss-4a-cohort.mjs --db snapshot.sqlite --context context.js
 
 沿用办公错误码，参数不符返回 400 `INVALID_INPUT`，失去登录返回 401 `LOGIN_REQUIRED`，无权办理返回 403 `ACCESS_DENIED` 或原销售撤权码，未开启或找不到订单返回 404 `NOT_FOUND`，试点保护、证据不足、过期或版本冲突返回 409 `CONFLICT`。已绑定后的业务结果以订单状态为准。
 
+### V3 第四期 · 在职公司工作号换人（功能分支，未部署）
+
+仅字符串 `DSH_SALES_WECOM_SEAT_REASSIGN=1` 开启，默认关闭。公司正在单接待试点或处于 `guardOnly` 时禁止办理。销售超级管理员在「员工与权限 → 公司企微工作号」选择在用已核验的工作号和另一位本公司在职销售。预览和授权需要有效的管理会话，开关独立于目录同步、退役和预授权领号。企业、租户和绑定取自服务端。
+
+| 办公接口 | 输入与返回 |
+| --- | --- |
+| `GET /office-api/admin/wecom-reassignments` | 返回本公司的换人记录 `orders`，含状态、有效期、影响摘要及已完成回执。不展示未提交的准备单。 |
+| `POST /office-api/admin/wecom-reassignments/prepare` | 提交 `userId`、`toEmployeeId`，可传 `fromEmployeeId` 核对原使用人。`clearCustomAlias` 默认 false。也可传失效范围单的 `id`、`version` 重新计算。返回新准备单的 `id`、`version` 和影响。 |
+| `POST /office-api/admin/wecom-reassignments/authorize` | 原预览超管只传 `id`、`version`、与预览一致的布尔值 `clearCustomAlias` 及必要的确认项。有永久清理时须 `acceptCoachLoss: true`，无剩余已核验号时须 `acceptLastAccount: true`。 |
+| `POST /office-api/admin/wecom-reassignments/cancel` | 只传 `id`、`version`，取消未完成换人。 |
+| `GET /office-api/me`、`POST /office-api/wecom/start`、`GET /office-api/wecom/finish` | 指定接手人从 `wecomReassignments` 读取本人任务，只提交 `{"reassign":{"id":"…","version":2}}`。用指定公司号扫码一次，沿用办公回跳票据、原浏览器证明和飞书会话。回跳页按本人服务端状态提示，只有 `completed` 才展示实际转交数。 |
+
+- 预览的 `transferable` 等于 `activeCustomers` 加 `historicalHold`。逐户核对索引与卡片主责、企微归属、企业和成员、规范客户键及租户。异常、已移除、本地卡、试点卡、待交接或冲突记录列入 `anomalies` / `excluded`，按 `breakdown` 分组，保留原状。另列未完计划 `openPlans`、档案绑定 `archives`、原员工剩余主号 `primary`、末号风险 `lastAccount` 和自定义别名 `customAlias`。
+- 释放绑定清理原员工该号的私人军师记录。客户换主责还会触发 `coach_chat_transfer`，清除转交客户的全部军师记录，含电脑无绑定和其他工作号。两者按记录去重，`coachTurns` 与 `removedCoachTurns` 相等，不迁移给接手人。同范围识别中和有效待确认截图按批去重，`pendingScreenshots` 非零阻断授权与完成。
+- `wecom-seat-reassignments` 保存 `preparing` 和 `authorized`，两阶段分别有效 30 分钟，`expiresAt` 为整数毫秒。授权后原人继续办理和接收新客。工作号仅防止其他绑定、领号和换人，不计入离职待接管。优先顺序为正式离职撤权、企微正式删除成员、在职换人、普通绑定与认领。离职、正式删除、原号解绑在撤权事务内将相关未完成单置为 `superseded`，关开关仍执行。到期 `expired`、取消 `cancelled` 和被取代单不可扫码执行。
+- 企微核验在事务外进行。扫码完成在一次 SQLite 写事务内复验开关、公司策略、本人飞书及销售会话、超管资格、三方销售任期、原绑定和正式接管锁。重算客户、计划、档案、军师、截图、剩余号和别名版本。新增客户或范围变化整单转 `stale`，原号与客户保持原状，超管重新预览授权后再扫码。客户端不得提交客户清单、计数或交接来源。
+- 成功时统一使用同一毫秒的 ISO 时间 `T`，原号 `unbound_at`、新号 `bound_at`、每户 `handoff.at`、回执 `effectiveAt` 相等。仅撤销旧绑定的移动会话、交换码和在途流，优先保留双方其他已核验主号。原获客人和原添加成员保留，客户主责与企微归属转给接手人，写入 `archiveReview`，飞书权限另核。仅明确选中清除且别名及更新时间仍匹配时清空显示名。
+- `wecom-binding-origins` 保存新绑定来源，早于 T 的迟到新卡进入待核。`wecom-seat-reassignment-receipts` 按单保存 `orderId`、`effectiveAt`、`oldBindingId`、`newBindingId`、`transferred`。重复完成返回原回执。关开关停止新单和待办执行，原有期限不延长，已完成业务、历史池及历史日报任期规则永久保留。
+- 沿用办公错误码。参数错误返回 400 `INVALID_INPUT`，登录失效返回 401 `LOGIN_REQUIRED`，资格不足返回 403 `ACCESS_DENIED`，未开启或找不到订单返回 404 `NOT_FOUND`，范围、在途截图或确认冲突返回 409 `CONFLICT`。OAuth 完成沿用 303 回跳。
+
 ### 历史沉睡池兼容（永久生效）
 
-服务端在原 `handoff` 事件上记录 `handoffKind`。仅 `account-inventory-claim` 及预留的 `account-seat-reassign` 不唤醒历史客户。连续静默交接仍保留历史池，普通交接、真实跟进、尝试、触达、新关系、材料、计划和成交按原规则唤醒。撤销事件不生效。客户列表、4A、4B、老板看板和大脑检索沿用同一判定。关开关和重启不改变已保存的标记，不修改历史名单。本期不提供在职换人或归属差异核对入口。
+服务端在原 `handoff` 事件上记录 `handoffKind`。仅 `account-inventory-claim` 及 `account-seat-reassign` 不唤醒历史客户。连续静默交接仍保留历史池，普通交接、真实跟进、尝试、触达、新关系、材料、计划和成交按原规则唤醒。撤销事件不生效。客户列表、4A、4B、老板看板和大脑检索沿用同一判定。关开关和重启不改变已保存的标记，不修改历史名单。归属差异核对仍未开放。
 
 ### 日报授权（永久生效）
 

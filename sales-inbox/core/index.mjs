@@ -1386,7 +1386,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   let nextRecordingCleanupAt = 0;
   const scheduledFollowup = config.followupHarness || config.followupBridge || !portraitAcceptance && followup.automatic();
   const intakeHostSync = automaticJobs && eventFeed
-    ? createIntakeHostSync({ storage: receptionIntakeStorage(storage, accounts, officeConfig), deals, now, tenantKey: () => companyIdentity()?.tenantKey,
+    ? createIntakeHostSync({ storage: receptionIntakeStorage(storage, accounts, officeConfig, sourceEnv), deals, now, tenantKey: () => companyIdentity()?.tenantKey,
       configuredCorps: () => [...configuredCorps(), readSyncConfig().corpId, ...(masterConfig.ownedCorpIds ?? [])],
       resolveOwner: (...args) => accounts.directory.leadOwner(...args),
       fetchEvents: masterConfig.fetchEvents ?? intakeEventsFetcher(masterConfig, fetchImpl),

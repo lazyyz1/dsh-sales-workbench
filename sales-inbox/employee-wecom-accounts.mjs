@@ -5,7 +5,8 @@ import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { clearEmptyQueue, validateClaimAuthority, collectClaimCandidates, commitClaimBatch } from './core/wecom-claim-scope.mjs';
 import { RequestError } from './core/request-error.mjs';
 import { assertBindingAvailable, supersedeClaims } from './core/wecom-claim-orders.mjs';
-import { pendingTakeover, requireFreeAccount } from './wecom-takeovers.mjs';
+import { seatPermit } from './core/account-reassignment.mjs';
+import { pendingTakeover, requireFreeAccount, supersedeReassignments } from './wecom-takeovers.mjs';
 import { accountHistory, syncAccountName } from './wecom-account-history.mjs';
 import { revokeMobilePerson } from './modules/auth/mobile-sessions.mjs';
 
@@ -164,7 +165,8 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
       const employee = get(id);
       if (employee?.status !== 'active' || employee.sales_removed) throw new RequestError(409, '人员已停用或已移出销售岗位');
       if (!validId(corpId) || !validId(userId)) throw new RequestError(400, '企微账号标识无效');
-      assertBindingAvailable(db,id,identity,now());
+      const permit = seatPermit(identity);
+      assertBindingAvailable(db,id,identity,permit?.atMs ?? now());
       const single = singleReception(office, employee);
       if (!single && receptionProtected(office, employee)) throw legacyOperation();
       if (single) {
@@ -193,8 +195,8 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
         const label = name || slot?.name || userId;
         const primary = Number(employee.wecomAccounts.length === 0);
         db.prepare(`INSERT INTO employee_wecom_accounts (employee_id, corp_id, user_id, name, is_primary, method, status, binding_status, bound_at)
-          VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)`).run(id, corpId, userId, label, primary, admin ? 'admin' : 'scan', bindingStatus, timestamp());
-        audit(db, id, actorId, 'bind', timestamp(), { corpId, userId, bindingStatus });
+          VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)`).run(id, corpId, userId, label, primary, admin ? 'admin' : 'scan', bindingStatus, permit?.at ?? timestamp());
+        audit(db, id, actorId, 'bind', permit?.at ?? timestamp(), { corpId, userId, bindingStatus });
       } else if (bindingStatus === 'verified') {
         db.prepare(`UPDATE employee_wecom_accounts SET binding_status = 'verified' WHERE corp_id = ? AND user_id = ? AND status = 'active'`)
           .run(corpId, userId);
@@ -228,10 +230,11 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
     });
   }
 
-  function release(db, id, account, reason) {
+  function release(db, id, account, reason, permit) {
     const released = db.prepare(`UPDATE employee_wecom_accounts SET status = 'unbound', unbound_at = ?, unbind_reason = ?
-      WHERE employee_id = ? AND corp_id = ? AND user_id = ? AND status = 'active' RETURNING id`).get(timestamp(), reason, id, account.corpId, account.userId);
+      WHERE employee_id = ? AND corp_id = ? AND user_id = ? AND status = 'active' RETURNING id`).get(permit?.at ?? timestamp(), reason, id, account.corpId, account.userId);
     if (released) {
+      supersedeReassignments(storage,permit?.atMs ?? now(),o => o.oldBindingId === released.id && o.id !== permit?.id);
       supersedeClaims(storage,now(),order => order.bindingId === released.id);
       revokeMobilePerson(storage, id, { bindingId: released.id });
     }
@@ -242,12 +245,29 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
     for (const account of wecomAccounts(id)) release(db, id, account, reason);
   }
 
-  function replaceReleasedPrimary(db, id, account) {
+  function replaceReleasedPrimary(db, id, account, verifiedOnly = false) {
     if (!account.primary) return;
     const remaining = wecomAccounts(id);
-    const successor = remaining.find(row => row.bindingStatus === 'verified') ?? remaining[0];
+    const successor = remaining.find(row => row.bindingStatus === 'verified') ?? (verifiedOnly ? null : remaining[0]);
     if (successor) db.prepare("UPDATE employee_wecom_accounts SET is_primary=1 WHERE employee_id=? AND corp_id=? AND user_id=? AND status='active'")
       .run(id, successor.corpId, successor.userId);
+  }
+
+  // A browser-provided identity cannot carry this transaction-local permit.
+  function reassignBinding(db, identity) {
+    const permit = seatPermit(identity);
+    if (!permit) throw new RequestError(403,'请从指定换人单扫码');
+    const { fromEmployeeId, employeeId, oldBindingId, at, authorizedBy, primary } = permit;
+    const { corpId, userId } = identity;
+    const account = { corpId, userId, primary };
+    const reason = '在职工作号换人';
+    if (release(db, fromEmployeeId, account, reason, permit) !== oldBindingId)
+      throw new RequestError(409,'原使用人已变化');
+    replaceReleasedPrimary(db, fromEmployeeId, account, true);
+    audit(db, fromEmployeeId, authorizedBy, 'wecom-unbind', at, { corpId,userId,reason,orderId:permit.id });
+    add(employeeId,identity);
+    return db.prepare(`SELECT id FROM employee_wecom_accounts WHERE employee_id=? AND corp_id=? AND user_id=?
+      AND status='active' AND binding_status='verified' AND bound_at=?`).get(employeeId,corpId,userId,at).id;
   }
 
   function retireBinding(db, id, account, actorId, reason) {
@@ -486,7 +506,7 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
   }
 
   return {
-    wecomAccounts, bindingOwner, forWeCom, leadOwner, retireBinding, add, releaseAll, releasePrimary, releaseUnverified, removeDirectoryAccount, clearEmptyQueue, pendingClaimChecks, previewClaim,
+    wecomAccounts, bindingOwner, forWeCom, leadOwner, retireBinding, reassignBinding, add, releaseAll, releasePrimary, releaseUnverified, removeDirectoryAccount, clearEmptyQueue, pendingClaimChecks, previewClaim,
     receptionRevision, previewReception, confirmReception,
     primaryWecom, unbindWecom, unclaimed, assignUnclaimed,
     ignoreUnclaimed: (corp, user, actor) => setIgnored(corp, user, actor, true),
