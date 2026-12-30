@@ -240,6 +240,38 @@ node scripts/verify-boss-4a-cohort.mjs --db snapshot.sqlite --context context.js
 
 按北京时间前日 22:00 至当日 22:00 的左闭右开窗口核对已验证任期 `[bound_at, unbound_at)`、当前销售资格和实际经办证据。覆盖 `receipt`、`reviewRows`、`personnel-preview`、`deal-details` 以及 `daily-upload`、`daily-confirm-upload`、`daily-finalize`、`daily-withdraw`。当前持号人不继承前任历史回执。归属断档、冲突或经办依据不足时不开放个人整号权限。获客、有效沟通、录音或核实通话、成交和收款共同判定 `mixedOperators`。同日多人经办时保留个人事实统计，整号混合回执仅在获准的公司范围内可读。自动上传与全员补传保留系统范围，继续遵守手工定版和撤回锁。飞书写入前复验权限、上传目标与业务版本。
 
+### V3 第五期 · 客户归属差异核对（功能分支，未部署）
+
+两个开关默认均为 `0`，仅字符串 `1` 开启，互不授权。
+
+| 开关 | 范围 |
+|---|---|
+| `DSH_SALES_WECOM_OWNERSHIP_REVIEW` | 本公司在职销售超级管理员的管理会话可在「员工与权限」核对。启用时 `admin/employees` 返回 `salesSetup.ownershipReview=true`。关闭后两个新接口返回 404。 |
+| `DSH_SALES_WECOM_TRANSFER_CHECK_JOB` | 每 30 分钟核验候选回执，要求允许自动任务且沙箱关闭。关闭只停定时查询，保留面板开关控制的手动核验。独立于原企微客户轮询。 |
+
+| 接口 | 行为 |
+|---|---|
+| `GET /office-api/admin/wecom-ownership-review` | 无参数，返回 `reviewEnabled`、`jobEnabled`、`available`、`corpId`、七项 `summary`、脱敏 `items` 和 `lastCheck`。只读取本地工作台和 M1，不查询企微。 |
+| `POST /office-api/admin/wecom-ownership-review/check` | 提交空对象。仅按候选原号和目标号组合查询企微在职接替回执及实际接待人，返回更新后的面板。与后台任务互斥，沙箱内暂停。核验失败时不提供确认按钮。 |
+
+按本公司企微客户卡逐户唯一分类，身份冲突不展示客户或人员信息。
+
+| 分类 | 处理 |
+|---|---|
+| `aligned` | 当前主责、已核验工作号与唯一活动关系一致，无需操作。 |
+| `multipleValid` | 本人工作号仍在接待，另有其他公司号共同接待。正常共存，不列为异常。 |
+| `transferCandidate` | 原号不再接待，唯一活动号绑定另一名在职销售。两端绑定、资格与客户均无冲突，仍须核验。 |
+| `missingEvidence` | 无活动关系、存在 `unknown_missing`、M1 不可用、完整扫描超过五分钟、部分扫描或该户依据不全。等待恢复。 |
+| `unboundTarget` | 唯一接待号缺少有效销售绑定，按需另走工作号核验与认领。 |
+| `protectedWon` | 成交终态、成交阶段或已确认成交单，独立处理。 |
+| `manualConflict` | 身份或租户冲突、原号不匹配且有多个接待人、待交接或接管等，人工核对。 |
+
+M1 以只读连接和 `query_only` 快照读取，不写 `intake_ledger`、`master_meta` 或消费游标。进线消费不执行交接。面板和定时、手动核验均不调用 `scope.viewed()`，不产生 `customer_view_audit`，不写客户。核验只在工作台 `wecom-ownership-review-state` 保存摘要、核验时间与状态，不存回执原文、客户姓名或外部联系人编号。网络请求在写事务外完成，配置、权限或候选版本改变时丢弃在途结果。
+
+仅回执符合的候选可点击单户确认。面板携带 `customerId`、`version`、`reviewKey`、`corpId`、`from`、`to`、`mode=active` 调用原 `POST /office-api/admin/transfer/check`，取得绑定本次核对的五分钟 `confirmation` 后，连同原参数提交 `POST /office-api/admin/transfer/confirm`。仅对所选客户按原规则留痕。两次均实时查询回执和接待人，复核当前客户版本、双方资格和绑定、M1 关系、成交和交接保护。缓存不能代替复验。无法确认时保留原主责，无批量改派入口。成功后沿用原交接和私人军师记录清理规则，档案权限另验。原工作号组合查询仍可独立使用。
+
+离线 `scripts/audit-sales-intake.mjs` 在原输出中增加 `counts.ownershipReview`，以副本采集时刻计算七类总数，不导出明细。离线只能核对副本可见的岗位授权，运行配置独立授予的资格须在管理端复验。
+
 ## 日报与看板
 
 调岗、离职与工作号接管后的公司历史数、原经办人与匿名归属规则见[全公司历史业绩与在岗范围](sales-v4-intake.md#全公司历史业绩与在岗范围)。

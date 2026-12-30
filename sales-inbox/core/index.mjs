@@ -35,6 +35,7 @@ import { createAccountServices, createAccountsRoute } from './accounts.mjs';
 import { externalGrants } from './external-grants.mjs';
 import { createExternalDelivery } from './external-outbox.mjs';
 import { createDirectorySync, directoryInterval } from './wecom-directory-sync.mjs';
+import { createOwnershipReview, transferCheckInterval } from './wecom-ownership-review.mjs';
 import { createOfficeApi } from './office-api.mjs';
 import { receptionIntakeStorage } from './reception-intake.mjs';
 import { createLeadServices, createLeadCallback } from './leads.mjs';
@@ -1087,6 +1088,10 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     onEmploymentRevoked: journal?.revoke,
     platforms,
     publish: (...args) => platform.context('sales').publish(...args) });
+  const ownershipReview = createOwnershipReview({ storage, accounts, customerAccess, offboarding, office:officeConfig,
+    tenant:()=>companyIdentity()?.tenantKey, config:wecomLoginConfig, database:claimDatabase,
+    credentials:corp=>config.resolveWeComCorpCredentials?.(corp) ?? readSyncConfig(),
+    env:sourceEnv, now, automaticJobs, paused:()=>!accounts?.directory || sandbox.settings().enabled || portraitAcceptance });
   const directoryCallback = createFeishuEventCallback({ now, allowed: botEditable, ingest: payload => {
     if (isEmployeeDirectoryEvent(payload)) return offboarding.feishuEvent(payload);
     return feishuBot.ingest(payload, 'callback');
@@ -1471,6 +1476,10 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     });
   }
   const scheduler = createScheduler(storage.readOnly ? [] : [
+    ...(automaticJobs && ownershipReview.jobEnabled() ? [
+      ['wecom-transfer-check', transferCheckInterval, stopped => ownershipReview.jobEnabled() &&
+        !sandbox.settings().enabled && ownershipReview.checkTransfers({stopped}), '企微接替回执核验失败'],
+    ] : []),
     ...(automaticJobs && directorySync.enabled() ? [
       ['wecom-directory', directoryInterval, stopped => directorySync.enabled() &&
         !sandbox.settings().enabled && directorySync.sync(stopped), '企微工作号目录同步失败'],
@@ -1808,7 +1817,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
         alert: config.onOfficeDeliveryAlert ?? (detail => logger.error('[office] external delivery', detail)) });
     } catch { external = undefined; logger.error('[office] external delivery disabled, check signer configuration'); }
   }
-  const office = createOfficeApi({ directorySync, external, env: sourceEnv, accounts, feishuLogin, wecomLogin, wecomLoginConfig, companyIdentity, storage,
+  const office = createOfficeApi({ directorySync, ownershipReview, external, env: sourceEnv, accounts, feishuLogin, wecomLogin, wecomLoginConfig, companyIdentity, storage,
     verifyDesktop: request => mobileLogin.mobileAuth(request),
     readSyncConfig, claimFetch: fetchImpl,
     mobileFeishu: { callback: callbackUrl(mobileRedirect), getApp: officeApp, fetchImpl,

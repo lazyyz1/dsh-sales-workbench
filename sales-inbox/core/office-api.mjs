@@ -2,6 +2,7 @@ import { createAccountReassignment } from './account-reassignment.mjs';
 import { createClaimOrders } from './wecom-claim-orders.mjs';
 import { createAccountRetirement } from './account-retirement.mjs';
 import { createDirectorySync } from './wecom-directory-sync.mjs';
+import { createOwnershipReview } from './wecom-ownership-review.mjs';
 import { verifyClaimDetails } from '../modules/intake-master/claim-details.mjs';
 import { accountHistory } from '../wecom-account-history.mjs';
 import { createHash, randomBytes } from 'node:crypto';
@@ -20,12 +21,12 @@ import { salesHandover } from './sales-handover.mjs';
 import { isMediaHotDisabled } from './external-proof.mjs';
 
 const methods = new Map([
-  ...['admin/wecom-reassignments', 'admin/wecom-claims', 'plugins', 'me', 'media-entry', 'wecom/finish', 'admin/employees', 'admin/unclaimed', 'admin/offboarding',
+  ...['admin/wecom-ownership-review', 'admin/wecom-reassignments', 'admin/wecom-claims', 'plugins', 'me', 'media-entry', 'wecom/finish', 'admin/employees', 'admin/unclaimed', 'admin/offboarding',
     'admin/wecom-directory','admin/offboarding/details','admin/archive','admin/archive/overview'].map(path => [path, 'GET']),
   ...['login/start', 'login/poll', 'enter', 'logout', 'wecom/start', 'wecom/primary', 'wecom/unbind', 'admin/roles',
     'admin/wecom-reassignments/prepare','admin/wecom-reassignments/authorize','admin/wecom-reassignments/cancel',
     'admin/wecom-claims/prepare','admin/wecom-claims/authorize','admin/wecom-claims/cancel','admin/wecom-claims/retry',
-    'admin/wecom-directory/sync', 'admin/wecom-retirement/preview', 'admin/wecom-retirement/confirm',
+    'admin/wecom-ownership-review/check', 'admin/wecom-directory/sync', 'admin/wecom-retirement/preview', 'admin/wecom-retirement/confirm',
     'admin/reception/preview', 'admin/reception/confirm',
     'admin/unclaimed/preview', 'admin/unclaimed/assign', 'admin/unclaimed/ignore', 'admin/unclaimed/restore', 'admin/settings',
     'admin/sales-policy', 'admin/sales-policy/preview', 'admin/sales-access', 'admin/sales-manager', 'wecom/restriction', 'admin/wecom-restriction',
@@ -42,12 +43,14 @@ const showAccount = ({ corpId, userId, name, primary, status }) => ({ corpId, us
 const ok = () => reply(200, { ok: true });
 const denied = plugin => '你没有' + plugin.name + '岗位权限，请联系管理员';
 
-export function createOfficeApi({ directorySync, accounts, feishuLogin, mobileFeishu, readSyncConfig, claimFetch, wecomLogin, wecomLoginConfig, companyIdentity, verifyDesktop,
+export function createOfficeApi({ directorySync, ownershipReview, accounts, feishuLogin, mobileFeishu, readSyncConfig, claimFetch, wecomLogin, wecomLoginConfig, companyIdentity, verifyDesktop,
   offboarding, followup, customerAccess, publish, hrRoles, storage, officeConfig = {}, workPulseAvailable = false, workJournalAvailable = false,
   external, env = process.env, salesEnabled = true, now = Date.now, logger = console }) {
   const flows = new Map();
   const directory = accounts.directory;
   const tenant = () => companyIdentity()?.tenantKey;
+  const review = ownershipReview ?? createOwnershipReview({storage,accounts,customerAccess,offboarding,tenant,
+    config:wecomLoginConfig,office:officeConfig,credentials:readSyncConfig,env,now});
   const workDirectory = directorySync ?? createDirectorySync({ storage, directory, tenant,
     config: wecomLoginConfig, env, now, fetchImpl:claimFetch });
   const claims = createClaimOrders({storage,accounts,tenant,corp:()=>wecomLoginConfig?.()?.corpId,
@@ -468,6 +471,8 @@ export function createOfficeApi({ directorySync, accounts, feishuLogin, mobileFe
       const url = new URL(request.url);
       const path = url.pathname.slice('/office-api/'.length);
       if (!methods.has(path)) return errorReply(404, '找不到此操作');
+      const reviewPath = path.startsWith('admin/wecom-ownership-review');
+      if (reviewPath && (!salesEnabled || !review.reviewEnabled())) return errorReply(404,'客户归属核对未启用');
       if (!salesEnabled && (path.startsWith('wecom/') || path.startsWith('admin/unclaimed') ||
           path === 'admin/offboarding/wecom-confirm' || path === 'admin/offboarding/account' || path === 'admin/offboarding/successor')) return errorReply(404, '找不到此操作');
       if (methods.get(path) !== request.method) return errorReply(405, '操作方式不支持');
@@ -614,6 +619,21 @@ export function createOfficeApi({ directorySync, accounts, feishuLogin, mobileFe
       if (data.salesManagement.governed && !data.salesManagement.manageSales &&
           !['admin/employees','admin/roles'].includes(path))
         return errorReply(403,'此操作需要销售管理权限');
+      const requireReviewAdmin = () => {
+        if (!salesEnabled || !review.reviewEnabled()) throw new RequestError(404,'客户归属核对未启用');
+        const person = localPerson(actor);
+        if (!tenant() || !person || person.status!=='active' || person.sales_removed || session.salesView || session.salesRevoked ||
+            data.roles.sales!=='admin' || accounts.currentSession(session)!==actor || accounts.currentSalesSession(session)!==actor ||
+            baseRolesFor(person,false).sales!=='admin') throw new RequestError(403,'请使用本公司销售超级管理员身份');
+      };
+      if (reviewPath) {
+        requireReviewAdmin();
+        if (url.search || Object.keys(body).length) return errorReply(400,'归属核对不接受筛选或改派参数');
+        const result = path.endsWith('/check')
+          ? await review.checkTransfers({manual:true,check:requireReviewAdmin}) : review.read();
+        requireReviewAdmin();
+        return reply(200,result);
+      }
       if (path.startsWith('admin/wecom-claims') || path.startsWith('admin/wecom-reassignments')) {
         const check = () => {
           if (!salesEnabled || session.salesView || session.salesRevoked || accounts.currentSalesSession(session)!==actor ||
@@ -757,20 +777,28 @@ export function createOfficeApi({ directorySync, accounts, feishuLogin, mobileFe
           const confirming = path.endsWith('/confirm');
           if (confirming && (body.mode!=='active' || session.salesView || typeof body.confirmation!=='string'))
             return errorReply(403,'请由管理员核对在职转接回执');
+          const reviewing = Object.hasOwn(body,'reviewKey');
+          if (reviewing) {
+            requireReviewAdmin();
+            review.requireCandidate(body);
+          }
           const result = await offboarding.reviewPair(corp,body.from,body.to,body.mode==='resigned',()=>{
             check();
+            if (reviewing) requireReviewAdmin();
             if (wecomLoginConfig().corpId !== corp) throw new RequestError(409,'工作号所属企业已变化');
-          });
+          }, reviewing || confirming ? new Set([body.customerId]) : undefined);
           return read(scope => {
             if (wecomLoginConfig().corpId!==corp) throw new RequestError(409,'企微企业已变化');
+            if (reviewing) requireReviewAdmin();
             const service=transfers(corp);
             const rows=[];
             for (const r of result.rows) {
-              if (confirming && r.customerId!==body.customerId) continue;
+              if ((reviewing || confirming) && r.customerId!==body.customerId) continue;
+              if (reviewing) review.requireCandidate(body,r);
               const row=storage.getCustomer(r.customerId);
               if (!scope.viewed(row?.body,'transfer')) continue;
               if (confirming) return reply(200,service.confirm(actor,scope,body,r));
-              rows.push(body.mode==='active' && !session.salesView ? service.describe(actor,row,r,body.from,body.to) : r);
+              rows.push(body.mode==='active' && !session.salesView ? service.describe(actor,row,r,body.from,body.to,body.reviewKey) : r);
             }
             if (confirming) throw new RequestError(409,'接替记录已变化，请重新查询');
             return reply(200,{ ...result, rows, unmatched:result.total-rows.length });
@@ -940,6 +968,8 @@ export function createOfficeApi({ directorySync, accounts, feishuLogin, mobileFe
         });
         return reply(200, { employees, ...(canSeeReception && {wecomCorpId:wecomLoginConfig?.()?.corpId}), salesPolicy: accounts.salesPolicy.policy(tenant()),
           salesSetup:{binding:bindingSetup(),
+            ...(salesEnabled && !session.salesView && !session.salesRevoked && data.roles.sales==='admin' &&
+              review.reviewEnabled() && {ownershipReview:true}),
             ...(salesEnabled && !session.salesView && data.roles.sales==='admin' && claims.available() &&
               wecomLoginConfig?.()?.corpId && {preauthorizedClaim:true}),
             ...(salesEnabled && !session.salesView && data.roles.sales==='admin' && seats.available() && {seatReassignment:true}),

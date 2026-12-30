@@ -74,10 +74,11 @@ export function offboardingPlatforms({ getApp, readSyncConfig, fetchImpl, now, e
   };
 }
 
-async function pages(api, path, body, key) {
+async function pages(api, path, body, key, check) {
   const rows = [], seen = new Set();
   let cursor = '';
   do {
+    check?.();
     const result = await api.post(path, { ...body, cursor });
     if (!Array.isArray(result[key])) throw new Error('企微返回的客户列表不完整');
     rows.push(...result[key]);
@@ -946,9 +947,9 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
     });
     return ok();
   }
-  function reviewPair(corp, from, to, resigned, check) {
+  function reviewPair(corp, from, to, resigned, check, customerIds) {
     return checkPair({api:platforms.wecom(corp),pages,tenant:tenant(),corp,from,to,resigned,
-      storage,directory,eligible,now,check});
+      storage,directory,eligible,now,check,customerIds});
   }
   async function activeFollowers(corp, externalId) {
     const detail = await platforms.wecom(corp).detail(externalId);

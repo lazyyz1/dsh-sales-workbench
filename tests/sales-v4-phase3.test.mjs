@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { weComCustomerId, applyWeComLifecycle } from '../sales-inbox/wecom-leads.mjs';
-import { evaluateTransfer, transferResults } from '../sales-inbox/core/transfer-results.mjs';
+import { checkPair, evaluateTransfer, transferResults } from '../sales-inbox/core/transfer-results.mjs';
 import { reconcileFollowupAcl } from '../sales-inbox/followup-acl.mjs';
 import { fakeFeishu } from './fixtures/followup-data.mjs';
 import { handoffCustomer } from '../sales-inbox/core/customer-handoff.mjs';
@@ -64,6 +64,23 @@ test('V4 空结果、冲突、未核验、跨公司、迟到以及同人换号�
   assert.equal(check({submittedAt:now+2000}),'stale');
   assert.equal(check({card:{...card('x'),owner:receiver}}),'matched');
   assert.equal(check({card:{...card('x'),owner:{id:'manual'}}}),'manual');
+});
+
+test('V3 归属核对限定单户后仍拒绝多接待、矛盾回执和失权接手人，原整对查询保持兼容',async()=>{
+  const detail=[];
+  const run=(extra={})=>checkPair({corp,tenant,from,to,now:()=>now,check:()=>{},
+    customerIds:new Set([card('selected').id]),
+    api:{detail:async id=>{detail.push(id);return {follows:[{userid:to},{userid:from}]};}},
+    pages:async()=>[row('selected'),row('other')],
+    storage:{read:fn=>fn({prepare:()=>({get:()=>({employee_id:'P-old'})})}),
+      getCustomer:id=>({body:card(id===card('selected').id?'selected':'other')})},
+    directory:{bindingOwner:()=>({...receiver,wecomAccounts:[{corpId:corp,userId:to,bindingStatus:'verified',
+      boundAt:new Date(now-1000).toISOString()}]})},eligible:()=>true,...extra});
+  assert.deepEqual((await run()).rows.map(r=>r.relation),['multiple']);
+  assert.deepEqual(detail,['selected']);
+  assert.equal((await run({pages:async()=>[row('selected'),row('selected',3)]})).rows[0].relation,'ambiguous');
+  assert.equal((await run({eligible:()=>false})).rows[0].relation,'unbound');
+  assert.equal((await run({customerIds:undefined})).rows.length,2);
 });
 
 test('V4 轮询观察到转接或多人关系，待核期间不抢主责、不改旧约定和获客来源', () => {
