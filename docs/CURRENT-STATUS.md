@@ -1,13 +1,13 @@
 # 线上现状
 
 > 开发、排查或上线前先读这份。线上状态以这里记录的部署为准。每次部署或切换开关后都要更新。
-> 2026-12-30 16:50 复核。主工作台运行 **`4e4bf0d`**（在 `c91644b` 基础上将全站公用浏览器 favicon、桌面主工作台外壳、统一登录页、公司管理页、老板看板/只读汇总页及手机 H5 统一替换为「鑫世界 AI」官方矢量图标与宋黑体品牌头，彻底移除旧鲸鱼与 `DeepSeek Harness` 残留；既有配置、Caddyfile 及 `30-wecom-governance.conf` 等全部开关未改动），独立进线运行 `92f417f`。两套程序独立发布，夜间备份使用单独的服务覆盖配置。
+> 2026-12-30 20:45 复核。主工作台运行 **`fc8fc5a`**（在 `4e4bf0d` 基础上上线完整版老板看板安全直连 Core + 消除首屏 JS/API 串行瀑布与内容指纹不可变缓存，新增办公网关可逆 drop-in `zz-boss-full-direct.conf` 启用 `DSH_OFFICE_FULL_BOSS_DIRECT=1`，并将 `/etc/dsh-sales/boss-board-departments.json` 中已于 12-22 停用的 `work-pulse / am / production` 三项标为 `"enabled": false`；既有 `core.json`、`core.env`、`Caddyfile` 及其他全部生产开关未改动），独立进线运行 `92f417f`。两套程序独立发布，夜间备份使用单独的服务覆盖配置。
 
 ## 一、线上版本与服务
 
 | 服务 | 目录 / 单元 | 线上版本 | 说明 |
 |---|---|---|---|
-| 主工作台（电脑、手机 H5、企微侧栏、老板看板与 AI 公司大脑、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`、`dsh-office-gateway.service` | **`4e4bf0d`**（2026-12-30 16:49 同步至线上，接续 16:43 `7af38ac` 切服；沿用 `c91644b` 及既有全部生产配置与开关未变动） | 在 `c91644b` 基础上按《鑫世界商学 | 品牌与 UI 设计规范 V1.0》（朱红 `#D93F36` + 石墨黑 `#25272D`，深色模式深底反白）统一全站公用品牌识别：① 新增公用 `deploy/linux/brand-icon.svg` 与双分辨率 `brand-favicon.ico`，办公网关直接以 200 返回 `/favicon.svg` 与 `/favicon.ico` 且不唤醒 Harness；② 桌面销售外壳（左栏 `224px`、品牌头 `74px`、图形 `48×33px` + 宋黑 `19px`「鑫世界 AI」+ `XIN WORLD` 副标）、统一登录大厅、公司管理页、老板看板/只读汇总页及手机 H5 统一切换为鑫世界标志与「鑫世界 AI」，移除旧鲸鱼 SVG 与 `DeepSeek Harness` 文案；③ 重建 `boss-board/client.js`、`boss-board/web-entry.js` 与 `mobile-client/dist/assets/app-27697743.js`。 |
+| 主工作台（电脑、手机 H5、企微侧栏、老板看板与 AI 公司大脑、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`、`dsh-office-gateway.service` | **`fc8fc5a`**（2026-12-30 20:44 切服上线，启用 `DSH_OFFICE_FULL_BOSS_DIRECT=1` 并停用退役 `3494` 部门探测；既有 `core.json`、`core.env`、`Caddyfile` 及其他全部生产开关逐字节未改动） | 在 `4e4bf0d` 基础上彻底消除老板看板 7.55–9.50s 个人 Harness 冷启动与首屏串行瀑布：① 新增 `deploy/linux/standalone-full-boss.mjs` 与 Core 回环只读通道 `/internal/boss-board/office*`，由办公网关经实时验权（禁用 10 分钟宽限缓存）将完整版 `/boss-board`、`/boss-board-static/*`、`/api/boss-board/v1*` 与 `/sales/team-api/boss-radar` 直连 Core，保留 4A 纯桌面 Cookie 来源核验、`office_workspace=boss` Cookie、`Server-Timing` 及 HR/汇总分流隔离；② `/boss-board` HTML 自动注入 `<link rel="preload">` + 双 `<script defer>` 并行拉取 16 位 SHA-256 指纹脚本（`web-entry-4d46a1cc3ebab110.js`、`boss-board-9e155c83d982f72c.js`，`private, max-age=31536000, immutable`，旧路径保留 `no-cache + ETag` 兼容）；③ 前端 `shell.js` 取消 `/departments` 对首屏渲染的阻塞并与 `brain.probe()` 并行启动；④ 修复 `v2:redline:*` 聚合红线下钻至 `#sales-redline`。 |
 | 夜间备份 | `dsh-sales-backup.timer` 和 `dsh-sales-backup.service` | 12 月 23 日起使用[只报告模式](../deploy/linux/backup/README.md) | 独立保留历史归档，观察期暂停自动到期删除。 |
 | 独立企微进线（M1） | `/opt/dsh-sales-intake` · `dsh-sales-intake.service`（`127.0.0.1:8091`） | `92f417f`（2026-12-18 切表） | 负责企微客户联系轮询、接待核验和进线事件供给。发布目标与发布权已切至新客户总表（`XTgub7EhgaV1UNsmOxbcC4qlnFe` / `tblZCYUw01caeJ7P`） |
 | Work Pulse | `plugins/dsh-work-pulse/` · `dsh-work-pulse-core.service` 等 | `da3cca2`（**2026-12-22 12:36 已停用**） | 员工工作脉搏与日报。近期不使用，已停止并取消开机自启，数据和配置保留。恢复前先看下方停用记录 |
@@ -16,7 +16,7 @@
 
 ### 集成版本与分阶段启用范围
 
-本次先部署已验收提交 `4e4bf0d`，待人工确认后再同步 `integration/sales-rebuild`、`main` 与 GitHub 远端。运行版本以主机实际程序、开关和部署记录为准。独立 M1 保持 `92f417f`，事件消费开关独立管理。
+本地 `main` 已对齐主工作台线上版本 `fc8fc5a`，`integration/sales-rebuild` 另含本次发布记录（待确认后推送 GitHub 远端）。运行版本以主机实际程序、开关和部署记录为准。独立 M1 保持 `92f417f`，事件消费开关独立管理。
 
 | 范围 | 当前能力 | 下一步核对 |
 |---|---|---|
@@ -26,6 +26,23 @@
 | 登录与媒体 | 保留移动端同页回跳和大录音上传 | 在手机及电脑的已登录会话核对上传、重复提交、外部转写、回放和撤权 |
 
 ## 二、上线记录
+
+### 2026-12-30 20:44 · 主工作台 fc8fc5a，上线完整版老板看板直连 Core 与首屏瀑布流优化，启用 `DSH_OFFICE_FULL_BOSS_DIRECT=1`
+
+- **版本与内容**：生产程序由 `4e4bf0d` 切至 `fc8fc5a`（合入 `feat/boss-board-fast-direct @ bd78a00`，13 文件；`4e4bf0d..fc8fc5a` 增量发布包留档于 `/backup/sales-release-fc8fc5a/release.bundle`，17,359 bytes）。既有 `core.json`、`core.env`、`Caddyfile` 与原有全部 drop-in 开关逐字节未改动。
+  - **P0 完整版直连 Core（零 Harness 冷启动）**：新增 `deploy/linux/standalone-full-boss.mjs` 与 `sales-inbox/server.mjs` 回环内部只读通道 `/internal/boss-board/office*`（拒绝浏览器 `origin`/`sec-fetch-*` 头直连），在 `deploy/linux/office-gateway.mjs` 接入默认关闭开关 `DSH_OFFICE_FULL_BOSS_DIRECT=1` 与可选原子灰度名单 `DSH_OFFICE_FULL_BOSS_ROLLOUT_FILE`（从 Harness 子进程环境剥离）；直连通道全程实时向 Core 核验身份（不走 10 分钟 `lastGoodSessions` 宽限缓存），保持 4A 纯桌面 Cookie 来源校验、`office_workspace=boss` Cookie、`Server-Timing` 观测及 HR 限定看板 / 独立汇总分流隔离，并补齐 `POST/GET /sales/team-api/boss-radar` 直连办理通路。
+  - **P1 消除首屏 JS/API 瀑布与聚合红线下钻修复**：`boss-board/service.mjs` 与 `boss-board/web-src/mount.js` 将 `/boss-board` HTML 升级为 `<link rel="preload">` + 双 `<script defer>` 并行下载带 16 位 SHA-256 指纹的不可变强缓存脚本（`web-entry-4d46a1cc3ebab110.js`、`boss-board-9e155c83d982f72c.js`，`Cache-Control: private, max-age=31536000, immutable`；保留旧固定路径 `no-cache + ETag` 兼容并放行 `sales-team-gateway.mjs`）；`boss-board/client-src/shell.js` 解除 `/departments` 对首屏的阻塞并与 `brain.probe()` 并行启动；`boss-board/board.mjs` 与 `sales-inbox/modules/shared/drilldowns.mjs` 修复 `v2:redline:*` 聚合提醒下钻至 `#sales-redline`；重建 `boss-board/client.js` 与 `boss-board/web-entry.js`。
+- **新增可逆开关与停用部门探测清理**：
+  - 新增独立 drop-in `/etc/systemd/system/dsh-office-gateway.service.d/zz-boss-full-direct.conf`（留档于 `/backup/sales-release-fc8fc5a/zz-boss-full-direct.conf`），启用 `DSH_OFFICE_FULL_BOSS_DIRECT=1`；
+  - 备份原 `/etc/dsh-sales/boss-board-departments.json` 至 `/backup/sales-release-fc8fc5a/boss-board-departments.json.before`（`0600`），将已于 2026-12-22 停用的 `work-pulse / am / production`（`127.0.0.1:3494`）三项标记 `"enabled": false`（保持 `root:dsh-sales 0640`）。
+- **维护窗口与备份恢复点**：北京时间 20:43:41 确认 `inFlight=0` 后停网关与 Core，执行官方 `dsh-sales-backup.service` 只报告全量快照与校验（恢复点 `/backup/dsh-sales/20261230-204342`，5 库 + 静态归档 `sales-static-1223-v1`，`deleted=0`，227.8 MB），20:44:03 完成原子切服与健康就绪（总维护窗口 **22.17 秒**；前序版本保留于 `/opt/dsh-sales-workbench-prev-4e4bf0d-fc8fc5a`；M1 `92f417f` 与 Caddy 未重启）。
+- **预检与上线后实况验收（2026-12-30 20:45 复核）**：
+  - **Windows（Node 24.20.0）**：`verify.mjs --checks` 与 27 套专项/老板看板/网关/4A/4C/4D/契约套件 **213/213 全绿（0 失败，0 跳过）**；
+  - **云端 Linux（Node 24.18.0，`dsh-sales`）**：候选目录 `verify.mjs --checks` 与 18 套 Linux 原生回归套件 **153/153 全绿（0 失败，0 跳过）**；
+  - **运行稳态与公网 HTTPS 探活**：4 服务（`dsh-sales-core`、`dsh-office-gateway`、`dsh-sales-intake`、`caddy`）全 `active`，Core 存储 `ready`、27 项定时任务运行、`inFlight=0`、豆包语音 `volc.seedasr.auc`、飞书机器人 `connected`（`failures=0`）、`model.configured=true`；切服后 Core 与网关错误日志均为 **0**，`DSH_OFFICE_FULL_BOSS_DIRECT=1` 已生效且 Harness 进程数为 **0**；`office.ipcontenthub.com` 上 `/office-login` 200、`/?sales-entry=workbench` 302、`/boss-board` 302（50 ms）、`/api/boss-board/v1/board` 401（46 ms）、`/api/boss-board/v1/departments` 401、`/boss-board-static/web-entry.js` 401、`POST /sales/team-api/boss-radar` 403、`/healthz` 404；`sales.ipcontenthub.com` 上 `/sales/m/` 200、指纹静态资源 `web-entry-4d46a1cc3ebab110.js` 与 `boss-board-9e155c83d982f72c.js` 均返回 HTTP/2 200 + `cache-control: private, max-age=31536000, immutable`、`/healthz` 404。
+- **回退方式**：
+  - **秒级关闭直连开关（恢复原 Harness 路径）**：`sudo rm /etc/systemd/system/dsh-office-gateway.service.d/zz-boss-full-direct.conf && sudo systemctl daemon-reload && sudo systemctl restart dsh-office-gateway.service`；
+  - **回退程序至 `4e4bf0d`**：停 `dsh-office-gateway` 与 `dsh-sales-core`，另取当前库快照（严禁覆盖发布后业务数据），移除 `zz-boss-full-direct.conf`、按需还原 `/backup/sales-release-fc8fc5a/boss-board-departments.json.before` 并换回 `/opt/dsh-sales-workbench-prev-4e4bf0d-fc8fc5a`，重载并重启两项服务。
 
 ### 2026-12-30 16:43 · 主工作台 7af38ac，全站公用入口品牌图标与名称替换为「鑫世界 AI」
 
