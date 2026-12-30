@@ -50,6 +50,10 @@ const RETIRED_HR_LOGIN = new Set(['start', 'poll', 'activity'].map(action => HR_
 const HR_COOKIE_AGE = 8 * 60 * 60;
 const officeCookie = (name, value, age) => `${name}=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${age}`;
 const lobbyTemplate = readFileSync(join(HERE, 'office-lobby.html'), 'utf8');
+const brandIcons = new Map([
+  ['/favicon.ico', { type: 'image/x-icon', body: readFileSync(join(HERE, 'brand-favicon.ico')) }],
+  ['/favicon.svg', { type: 'image/svg+xml; charset=utf-8', body: readFileSync(join(HERE, 'brand-icon.svg')) }],
+]);
 const pluginNames = Object.fromEntries(officePlugins.map(({ id, name }) => [id, name]));
 
 function cookieValue(header, name) {
@@ -922,11 +926,18 @@ export function createOfficeGateway({
           return errorReply(res,400,'INVALID_ARGUMENT','此查询不接收请求体');
       }
 
-      // A browser may fetch the icon separately. It needs no personal instance.
-      if ((desktop || standaloneBossBoard) && pathname === '/favicon.ico' &&
-          (req.method === 'GET' || req.method === 'HEAD')) {
-        res.writeHead(204, { 'cache-control': 'no-store' });
-        return res.end();
+      // A browser may fetch the shared brand icon separately. It needs no personal instance.
+      const brandIcon = brandIcons.get(pathname);
+      if (brandIcon && (req.method === 'GET' || req.method === 'HEAD')) {
+        res.writeHead(200, {
+          'content-type': brandIcon.type,
+          'content-length': brandIcon.body.length,
+          'cache-control': 'public, max-age=86400',
+          'x-content-type-options': 'nosniff',
+          'cross-origin-resource-policy': 'same-origin',
+          'content-security-policy': "default-src 'none'; sandbox",
+        });
+        return res.end(req.method === 'HEAD' ? undefined : brandIcon.body);
       }
 
       const cookies = req.headers.cookie || '';

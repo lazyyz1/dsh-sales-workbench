@@ -153,7 +153,7 @@ test('页面与资源分开缓存，支持 HEAD、条件请求及启动时快照
     assert.equal(page.headers.get('cache-control'), 'no-store');
     assert.equal(page.headers.get('referrer-policy'), 'no-referrer');
     assert.match(page.headers.get('content-security-policy'), /script-src 'self' https:\/\/wwcdn\.weixin\.qq\.com/);
-    assert.match(await page.text(), /<title>销售工作台<\/title>/);
+    assert.match(await page.text(), /<title>鑫世界 AI<\/title>/);
     assert.equal(read(path, { method: 'HEAD' }).body, null);
   }
   for (const file of readdirSync(join(dist, 'assets'))) {

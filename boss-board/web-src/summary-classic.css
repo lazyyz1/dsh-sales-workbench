@@ -109,11 +109,13 @@ header { border-bottom: 1px solid var(--ui-line); }
   gap: 12px;
 }
 .bar { min-height: 60px; }
-.brand { gap: 9px; font-size: 17px; font-weight: 650; }
-.mark { align-items: end; gap: 3px; }
-.mark i { background: var(--board-accent); border-radius: 1px; width: 4px; height: 9px; }
-.mark i:nth-child(2) { height: 19px; }
-.mark i:last-child { height: 14px; }
+.brand { gap: 9px; font-size: 17px; font-weight: 700; color: #25272d; }
+:root[data-theme="dark"] .brand { color: #ffffff; }
+.brand-ai { color: #d93f36; font-weight: 800; }
+.mark { display: block; width: 32px; height: 22px; flex: none; }
+.mark .brand-bars { fill: #25272d; stroke: #25272d; stroke-width: .9; stroke-linejoin: round; }
+.mark .brand-dot { fill: #d93f36; }
+:root[data-theme="dark"] .mark .brand-bars { fill: #ffffff; stroke: #ffffff; }
 .read-only { padding-left: 12px; border-left: 1px solid var(--ui-line); color: var(--ui-muted); font-size: 13px; }
 #logout { margin-left: auto; font-size: 13px; color: var(--ui-muted); padding: 9px 0; }
 .toolbar { justify-content: space-between; flex-wrap: wrap; padding: 29px 0 20px; }

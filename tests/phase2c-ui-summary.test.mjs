@@ -57,7 +57,7 @@ function fixture(replies, search = '', BroadcastChannel) {
 test('2C summary page has its own allowlisted assets and requests only the aggregate endpoint', async () => {
   const html = file('web-summary.html');
   assert.deepEqual([...html.matchAll(/(?:src|href)="([^"]+)"/g)].map(m => m[1]), [
-    '/boss-board-static/summary.css', '/boss-board-static/summary.js', '/office-logout', '/boss-board',
+    '/favicon.svg', '/boss-board-static/summary.css', '/boss-board-static/summary.js', '/office-logout', '/boss-board',
   ]);
   assert.doesNotMatch(script, /localStorage|sessionStorage|innerHTML|\/sales\/|POST|Harness|\.members\b|\.focus\[/);
   const data = snapshot('week');

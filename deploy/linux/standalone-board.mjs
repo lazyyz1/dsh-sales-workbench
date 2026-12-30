@@ -15,7 +15,7 @@ export function summaryRoute(path) {
 const headers = {
   'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff',
   'referrer-policy': 'no-referrer', 'cross-origin-resource-policy':'same-origin',
-  'content-security-policy': "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'",
+  'content-security-policy': "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'",
 };
 
 // Only the company cookie crosses to Core. Never use a cached office session for this view.

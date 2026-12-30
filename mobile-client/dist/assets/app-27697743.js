@@ -16878,14 +16878,14 @@ function startMobile() {
     clearTimeout(expiryTimer);
   }
   function show(state, ...actions) {
-    app.replaceChildren(state.workbenchHeader || topBar('销售工作台'), state);
+    app.replaceChildren(state.workbenchHeader || topBar('鑫世界 AI'), state);
     if (actions.length) app.append(bottomBar(...actions));
-    document.title = (state.querySelector('h1')?.textContent || '首页') + ' · 销售工作台';
+    document.title = (state.querySelector('h1')?.textContent || '首页') + ' · 鑫世界 AI';
   }
   function showBoss(state, ...actions) {
     app.replaceChildren(topBar('老板驾驶舱', null, { defaultTheme: 'light' }), state);
     if (actions.length) app.append(bottomBar(...actions));
-    document.title = (state.querySelector('h1')?.textContent || '销售汇总') + ' · 老板看板';
+    document.title = (state.querySelector('h1')?.textContent || '销售汇总') + ' · 鑫世界 AI';
   }
   function authState(title, detail, ...actions) {
     const main = emptyState(title, detail);

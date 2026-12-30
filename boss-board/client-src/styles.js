@@ -271,6 +271,8 @@
         --bb-gold-fill: rgba(245, 158, 11, 0.10);
         --bb-gold-stroke: rgba(217, 119, 6, 0.28);
         --bb-coral: #e5484d;
+        --bb-brand-ink: #25272d;
+        --bb-brand-dot: #d93f36;
         --bb-radius: 10px;
         --bb-radius-sm: 7px;
         font-family: -apple-system, BlinkMacSystemFont, "Inter", "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
@@ -335,6 +337,8 @@
         --bb-gold-fill: rgba(251, 191, 36, 0.13);
         --bb-gold-stroke: rgba(251, 191, 36, 0.30);
         --bb-coral: #f87171;
+        --bb-brand-ink: #ffffff;
+        --bb-brand-dot: #d93f36;
       }
 
       .bb-root *, .bb-root *::before, .bb-root *::after { box-sizing: border-box; }
@@ -376,12 +380,11 @@
       }
       .bb-nav-head { display:flex; flex:none; height:56px; padding:0 12px 0 18px;
         align-items:center; justify-content:space-between; border-bottom:1px solid var(--bb-line); }
-      .bb-brand-bars { display:inline-flex; align-items:flex-end; justify-content:center; gap:3px;
-        width:26px; height:26px; padding-bottom:6px; border-radius:7px; background:var(--bb-blue); }
-      .bb-brand-bars i { width:2px; height:10px; background:var(--bb-bg); border-radius:2px; }
-      .bb-brand-bars i:nth-child(2) { height:14px; }
-      .bb-brand-bars i:nth-child(3) { height:7px; }
-      .bb-brand-title { display:inline-flex; align-items:center; gap:9px; font-size:15px; font-weight:650; white-space:nowrap; }
+      .bb-brand-mark { display:block; width:32px; height:22px; flex:none; }
+      .bb-brand-bars-path { fill:var(--bb-brand-ink); stroke:var(--bb-brand-ink); stroke-width:0.9; stroke-linejoin:round; }
+      .bb-brand-dot { fill:var(--bb-brand-dot); }
+      .bb-brand-title { display:inline-flex; align-items:center; gap:9px; font-size:15px; font-weight:700; white-space:nowrap; color:var(--bb-brand-ink); }
+      .bb-brand-ai { color:var(--bb-brand-dot); font-weight:800; }
       .bb-dept-nav { display:flex; flex-direction:column; gap:4px; padding:14px 10px; overflow:auto; }
       .bb-nav-label { margin:6px 10px 4px; color:var(--bb-muted); font-size:11.5px; font-weight:500; }
       .bb-nav-label:not(:first-child) { padding-top:18px; margin-top:12px; border-top:1px solid var(--bb-line); }
