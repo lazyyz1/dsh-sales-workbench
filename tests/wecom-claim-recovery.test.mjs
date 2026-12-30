@@ -73,14 +73,15 @@ test('重复扫码回调及并发重试共享原回执，CAS 不重写交接',as
   assert.equal(g.storage.doc('wecom-claim-receipts').entries().length,1);
 });
 
-test('5 分钟证据与 30 分钟授权独立，过期停止，关开开关和重启均不续期',async t=>{
+test('5 分钟证据与 24 小时授权独立，过期停止，关开开关和重启均不续期',async t=>{
   const f=fixture(t);
   const o=await f.authorize();
   f.advance(300001);
   const retry=await f.orders.execute(f.bind(o));
   assert.equal(retry.status,'retryable');
   assert.equal(retry.expiresAt,o.expiresAt);
-  f.advance(1499999);
+  f.advance(24*60*60_000-300001);
+  f.relogin();
   f.scan();
   const expired=await f.action('retry',ref(retry));
   assert.equal(expired.status,'expired');
@@ -149,7 +150,8 @@ test('提交前最后一次本地复核失败回滚整批、审计和回执，�
 test('扫码前过期记录为 expired，重新开启仍拒绝旧单，释放普通入口',async t=>{
   const f=fixture(t);
   const o=await f.authorize();
-  f.advance(1800000);
+  f.advance(24*60*60_000);
+  f.relogin();
   await f.call('wecom/start',{claim:ref(o)},f.target,409);
   assert.equal(f.order(o).status,'expired');
   f.restart();

@@ -66,7 +66,7 @@ test('严格开关、超级管理员、试点、角色与浏览器白名单',asy
   await f.action('authorize',{...ref(p),clearCustomAlias:false,transferable:2},f.admin,400);
   await f.action('authorize',{...ref(p),clearCustomAlias:true},f.admin,409);
   const o=await f.authorize(p);
-  assert.equal(o.expiresAt,f.now()+1800000);
+  assert.equal(o.expiresAt,f.now()+24*60*60_000);
   await f.call('wecom/start',{reassign:ref(o),claim:ref(o)},f.liu,400);
   await f.call('wecom/start',{reassign:{...ref(o),userId:f.userId}},f.liu,400);
   await f.call('wecom/start',{reassign:ref(o)},f.wang,403);
@@ -228,7 +228,8 @@ test('关开关、超管降权、失效登录、到期、解绑均不能完成�
   assert.equal(f.order(o).status,'superseded');
   f.office.employeeRoles[f.admin.id].sales='admin';
   const next=await f.authorize(await f.prepare());
-  f.advance(1800000);
+  f.advance(24*60*60_000);
+  f.relogin();
   await f.call('wecom/start',{reassign:ref(next)},f.liu,409);
   assert.equal(f.order(next).status,'expired');
   const last=await f.authorize(await f.prepare());

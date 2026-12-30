@@ -564,7 +564,7 @@
       applyTheme(next);
     });
 
-    const state = { tab: 'offboarding', offFilter: 'all', employees: [], unboundHrAccounts: [], canAssignHr: false, unclaimed: [], offboarding: { settings: {}, items: [] }, query: '', showIgnored: false };
+    const state = { tab: 'offboarding', offFilter: 'all', dirOpen: false, employees: [], unboundHrAccounts: [], canAssignHr: false, unclaimed: [], offboarding: { settings: {}, items: [] }, query: '', showIgnored: false };
     const stateLabels = {
       detected: ['已检测到离职', 'a'], disabled: ['已停用', 'a'], transferred: ['客户已交接', 'g'],
       'wecom-waiting': ['等待企微处理', 'a'], 'wecom-done': ['企微已处理', 'g'], 'wecom-failed': ['企微待核对', 'r'],
@@ -1155,8 +1155,12 @@ const reviewLabels = {
       syncStatus();
       try {
         const result = await api(claimPath+'/'+action,claimRef(order));
-        notice(result.status==='completed' ? '已承接 '+result.receipt.transferred+' 位客户。' : claimStates[result.status],
-          ['completed','authorized','cancelled'].includes(result.status));
+        const empName = state.employees.find(e=>e.id===result.employeeId)?.name || '指定员工';
+        const text = result.status==='completed' ? '已承接 '+result.receipt.transferred+' 位客户。'
+          : result.status==='authorized' ? '已预授权 '+empName+' 承接 '+result.eligible+' 位客户，请在 '+when(result.expiresAt)+' 前由本人用指定工作号扫码。'
+          : result.status==='cancelled' ? '已取消预授权。'
+          : claimStates[result.status] || '操作已完成。';
+        notice(text, ['completed','authorized','cancelled'].includes(result.status));
       } catch (error) {
         notice(error.name==='TimeoutError' ? '提交结果待核实，请查看订单状态。' : error.message,false);
       } finally {
@@ -1169,7 +1173,7 @@ const reviewLabels = {
     function prepareClaim(row, prior) {
       const {dialog,content} = openReview('预授权 · '+row.name+'（'+row.userId+'）',
         prior?.bound ? '已核验的绑定保持不变。授权后立即复核并承接本次范围。' :
-          '指定员工在 30 分钟内用该工作号扫码后自动承接。新增客户不会加入本次授权。');
+          '指定员工在 24 小时内用该工作号扫码后自动承接（扫码时仍严格实时复核 M1 与客户版本）。新增客户不会加入本次授权。');
       const picker = staffSelect(prior?.employeeId);
       picker.disabled = Boolean(prior);
       const result = el('div',{role:'status'});
@@ -1210,17 +1214,21 @@ const reviewLabels = {
     }
 
     function unclaimedView() {
-      const rows = state.unclaimed.filter(row => state.showIgnored || !row.ignored);
+      const rows = state.unclaimed.filter(row => state.showIgnored || !row.ignored)
+        .slice().sort((a,b)=>(b.customerCount||0)-(a.customerCount||0) || String(b.discoveredAt||'').localeCompare(String(a.discoveredAt||'')));
       const pilot = state.singleReception;
       if (pilot && !rows.length) return [el('div',{class:'empty'},'暂无待分配客户。')];
       if (!rows.length) return [el('div', { class: 'empty' }, '没有未认领的企微账号。企微通讯录里新出现、尚未绑定员工的号会出现在这里。')];
-      return [el('div', { class: 'scroll' }, el('table', { class: 'stack' },
+      const people = new Map(state.employees.map(p=>[p.id,p.name]));
+      const renderTable = list => el('div', { class: 'scroll' }, el('table', { class: 'stack' },
         el('thead', {}, el('tr', {}, (pilot ? ['接待号','待分配客户','待核原因','处理'] :
           ['企微账号', '名下客户', '发现时间', '指派给员工']).map(text => el('th', {}, text)))),
-        el('tbody', {}, rows.map(row => {
+        el('tbody', {}, list.map(row => {
           const picker = staffSelect(row.customerOnly ? '' : row.boundEmployeeId || '');
           const conflict = pilot && state.employees.some(e=>e.id===row.boundEmployeeId && e.receptionState==='conflict');
           const claimable = (row.customerOnly || row.verified) && !conflict && (!pilot || state.rights?.manageManagers);
+          const openOrder = !pilot && state.claims?.find(o=>o.userId===row.userId && claimOpen(o));
+          const canPreauth = Boolean(!pilot && state.claims && !row.boundEmployeeId && !row.customerOnly && !openOrder && (row.customerCount || 0) > 0);
           const reason = row.ignored ? '已忽略' : conflict ? '接待号冲突' : row.customerOnly ? '停用期间新客' :
             row.verified ? '待逐户复核' : '待本人核验';
           picker.disabled = !row.customerOnly;
@@ -1237,11 +1245,13 @@ const reviewLabels = {
               : (row.customerCount || 0) + ' 位'),
             el('td', { 'data-l': pilot ? '待核原因' : '发现时间' }, pilot ? reason : when(row.discoveredAt)),
             el('td', { 'data-l': '指派给员工' }, pilot && !state.rights?.manageManagers ? '由销售超管核对' : row.ignored ? el('div', { class: 'ops' }, dotStatus('已忽略', ''),
-              el('button', { class: 'btn', onclick: () => act('/office-api/admin/unclaimed/restore', { userId: row.userId }, '已恢复，可以重新指派。') }, '恢复')) : el('div', { class: 'ops' },
-              state.claims && !row.boundEmployeeId && !row.customerOnly &&
-                !state.claims.some(o=>o.userId===row.userId && claimOpen(o)) &&
-                el('button',{class:'btn primary',disabled:!!failed.employees,onclick:()=>prepareClaim(row)},'预授权承接'),
-              claimable ? picker : el('span',{class:'muted'},conflict?'请先到员工与权限复核':'请先由销售本人扫码核验'),
+              el('button', { class: 'btn', onclick: () => act('/office-api/admin/unclaimed/restore', { userId: row.userId }, '已恢复，可以重新指派。') }, '恢复')) :
+              openOrder ? el('div', { class: 'ops' },
+                dotStatus('已预授权给 '+(people.get(openOrder.employeeId)||'指定员工')+' · '+claimStates[openOrder.status], 'a'),
+                el('span', { class: 'muted' }, when(openOrder.expiresAt)+' 到期')) :
+              el('div', { class: 'ops' },
+              canPreauth && el('button',{class:'btn primary',disabled:!!failed.employees,onclick:()=>prepareClaim(row)},'预授权承接'),
+              claimable ? picker : !canPreauth && el('span',{class:'muted'},conflict?'请先到员工与权限复核':'请先由销售本人扫码核验'),
               claimable && el('button', { class: 'btn primary', disabled:!!failed.employees, onclick: async () => {
                 const name = (picker.selectedOptions[0]?.textContent || '').split(' · ')[0];
                 if (!picker.value) return notice('请先选择员工。', false);
@@ -1266,7 +1276,15 @@ const reviewLabels = {
                 if (await confirmBox('忽略「' + (row.name || row.userId) + '」？', '忽略后这个号不会出现在名单和日报里，通讯录同步也不会再把它加回来。', '忽略'))
                   act('/office-api/admin/unclaimed/ignore', { userId: row.userId }, '已忽略。');
               } }, '忽略'))));
-        }))))];
+        }))));
+      if (pilot) return [renderTable(rows)];
+      const activeRows = rows.filter(r=>(r.customerCount||0)>0 || r.boundEmployeeId || r.ignored || state.claims?.some(o=>o.userId===r.userId && claimOpen(o)));
+      const zeroRows = rows.filter(r=>!activeRows.includes(r));
+      if (!activeRows.length) return [renderTable(zeroRows)];
+      return [renderTable(activeRows),
+        ...(zeroRows.length ? [el('details', { style: 'margin-top:14px' },
+          el('summary', {}, '暂无存量客户的未绑定工作号 · ' + zeroRows.length + ' 个'),
+          renderTable(zeroRows))] : [])];
     }
 
     const mediaLabels = { member: '进入工作台', access_admin: '准入管理', board_reader: '看板阅读' };
@@ -1347,7 +1365,7 @@ const reviewLabels = {
     function prepareSeat(row,prior) {
       const from = prior?.fromEmployeeId || row.employeeId;
       const {dialog,content} = openReview('在职换人 · '+row.userId,
-        (state.employees.find(p=>p.id===from)?.name || '原使用人')+' 在扫码前仍可正常接待。接手人须在授权后 30 分钟内扫码，影响变化时整单暂停。');
+        (state.employees.find(p=>p.id===from)?.name || '原使用人')+' 在扫码前仍可正常接待。接手人须在授权后 24 小时内扫码，影响变化时整单暂停。');
       const picker = staffSelect(prior?.toEmployeeId,from);
       const clear = el('input',{type:'checkbox'});
       clear.checked = prior?.clearCustomAlias === true;
@@ -1440,29 +1458,42 @@ const reviewLabels = {
       const status = { active:'在用', disabled:'已禁用', inactive:'未激活', exited:'已退出',
         missing_review:'缺失待核', deleted:'已删除', unknown:'待核实' };
       const people = new Map(state.employees.map(p=>[p.id,p.name]));
-      return el('details',{},el('summary',{},'公司企微工作号 · '+data.items.length+' 个'),
+      const renderDirTable = list => el('div',{class:'scroll'},el('table',{class:'stack'},
+        el('thead',{},el('tr',{},['企微姓名与账号','企微别名','目录状态','使用人','操作'].map(t=>el('th',{},t)))),
+        el('tbody',{},list.map(a=>{
+          const employee = a.employeeId ? people.get(a.employeeId) || '使用人待核' : '未绑定';
+          const canSeat = Boolean(state.seats && a.employeeId && !state.seats.some(o=>o.userId===a.userId && o.status==='authorized') &&
+            state.employees.find(p=>p.id===a.employeeId)?.wecomAccounts?.some(b=>b.userId===a.userId &&
+              b.status==='active' && b.bindingStatus==='verified'));
+          const canRetire = Boolean(data.retireEnabled && a.employeeId);
+          return el('tr',{},
+            el('td',{'data-l':'企微姓名与账号'},el('b',{},a.liveName || a.name),el('div',{class:'muted'},a.userId)),
+            el('td',{'data-l':'企微别名'},a.liveAlias || '—',
+              a.customAlias && el('div',{class:'muted'},'自定义 · '+a.customAlias)),
+            el('td',{'data-l':'目录状态'},dotStatus(status[a.directoryStatus] || '待核实',a.directoryStatus==='active'?'g':'a'),
+              el('div',{class:'muted'},when(a.lastCheckedAt))),
+            el('td',{'data-l':'使用人'},employee+(a.primary?' · 主号':'')),
+            el('td',{'data-l':'操作'},canSeat || canRetire ? el('div',{class:'ops'},
+              canSeat && el('button',{class:'btn',onclick:()=>prepareSeat(a)},'在职换人'),
+              canRetire && el('button',{class:'btn quiet',onclick:()=>retireWorkAccount(a,employee)},'退役')) : '—'));
+        }))));
+      const boundItems = data.items.filter(a=>a.employeeId)
+        .sort((a,b)=>Number(b.primary)-Number(a.primary) || String(a.userId).localeCompare(String(b.userId)));
+      const activeUnbound = data.items.filter(a=>!a.employeeId && a.directoryStatus==='active')
+        .sort((a,b)=>String(a.userId).localeCompare(String(b.userId)));
+      const inactiveUnbound = data.items.filter(a=>!a.employeeId && a.directoryStatus!=='active')
+        .sort((a,b)=>String(a.userId).localeCompare(String(b.userId)));
+      const mainItems = [...boundItems, ...activeUnbound];
+      return el('details',{open:Boolean(state.dirOpen),ontoggle:e=>{state.dirOpen=e.target.open;}},
+        el('summary',{},'公司企微工作号 · '+data.items.length+' 个（已绑 '+boundItems.length+' · 未绑在用 '+activeUnbound.length+'）'),
         seatHistory(people),
         el('div',{class:'check-tools'},el('div',{class:'copy'},data.breaker ?
           '上次同步异常，已保留旧观测。请核对应用权限、成员范围与配置。' : '未绑定的工作号仅供核对，不会自动分配。'),
-          data.syncEnabled && el('button',{class:'btn',onclick:()=>act('/office-api/admin/wecom-directory/sync',{},'已完成目录检查。')},'同步目录')),
-        el('div',{class:'scroll'},el('table',{class:'stack'},
-          el('thead',{},el('tr',{},['企微姓名与账号','企微别名','目录状态','使用人','操作'].map(t=>el('th',{},t)))),
-          el('tbody',{},data.items.map(a=>{
-            const employee = a.employeeId ? people.get(a.employeeId) || '使用人待核' : '未绑定';
-            return el('tr',{},
-              el('td',{'data-l':'企微姓名与账号'},el('b',{},a.liveName || a.name),el('div',{class:'muted'},a.userId)),
-              el('td',{'data-l':'企微别名'},a.liveAlias || '—',
-                a.customAlias && el('div',{class:'muted'},'自定义 · '+a.customAlias)),
-              el('td',{'data-l':'目录状态'},dotStatus(status[a.directoryStatus] || '待核实',a.directoryStatus==='active'?'g':'a'),
-                el('div',{class:'muted'},when(a.lastCheckedAt))),
-              el('td',{'data-l':'使用人'},employee+(a.primary?' · 主号':'')),
-              el('td',{'data-l':'操作'},
-                state.seats && a.employeeId && !state.seats.some(o=>o.userId===a.userId && o.status==='authorized') &&
-                  state.employees.find(p=>p.id===a.employeeId)?.wecomAccounts?.some(b=>b.userId===a.userId &&
-                    b.status==='active' && b.bindingStatus==='verified') &&
-                  el('button',{class:'btn',onclick:()=>prepareSeat(a)},'在职换人'),
-                data.retireEnabled && a.employeeId && el('button',{class:'btn quiet',onclick:()=>retireWorkAccount(a,employee)},'退役')));
-          })))));
+          data.syncEnabled && el('button',{class:'btn',onclick:()=>{state.dirOpen=true;act('/office-api/admin/wecom-directory/sync',{},'已完成目录检查。');}},'同步目录')),
+        renderDirTable(mainItems.length ? mainItems : inactiveUnbound),
+        mainItems.length && inactiveUnbound.length ? el('details',{style:'margin-top:10px'},
+          el('summary',{},'其他未绑定且非在用工作号（已退出 / 未激活 / 缺失待核） · '+inactiveUnbound.length+' 个'),
+          renderDirTable(inactiveUnbound)) : null);
     }
     const ownershipPath='/office-api/admin/wecom-ownership-review';
     async function checkOwnership(row) {
