@@ -375,7 +375,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
   const loginWatermark = () => directory && storage.read(db =>
     db.prepare('SELECT coalesce(max(id), 0) AS epoch FROM people_events').get().epoch);
 
-  return { list, members, localPending, activeSalesMembers, rolesFor, officeRolesFor, boardRolesFor, boardActorFor, boardSummaryOnly, setTeamOwner, teamSession, readTeamSession, activeTeamLogin, loginCompanyFeishu, identifyCompanyFeishu, linkWeCom, manage,
+  return { claimDatabase, list, members, localPending, activeSalesMembers, rolesFor, officeRolesFor, boardRolesFor, boardActorFor, boardSummaryOnly, setTeamOwner, teamSession, readTeamSession, activeTeamLogin, loginCompanyFeishu, identifyCompanyFeishu, linkWeCom, manage,
     singleReception: person => singleReception(office, person), receptionState: person => receptionState(office, person),
     protectedReception: person => receptionProtected(office, person),
     protectedReceptionState: person => protectedReceptionState(office, person),

@@ -3,6 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { createAccountReassignment } from '../sales-inbox/core/account-reassignment.mjs';
+import { auditPerson } from '../sales-inbox/people.mjs';
 import { createOffboarding, directoryEventPath, offboardingPlatforms } from '../sales-inbox/core/offboarding.mjs';
 import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
 import { createSalesAccounts } from '../sales-inbox/sales-accounts.mjs';
@@ -731,4 +733,27 @@ test('复职复用原企微账号时按离职时间筛选待分配客户，同�
   f.takeoverTimes.set('ext1', f.now() / 1000);
   await s.tick();
   assert.equal(s.list().items[0].state, 'wecom-done');
+});
+
+for (const cause of ['feishu','delete_user','target']) test('撤权抢占待扫码换人单，关闭开关也不阻断 '+cause,t=>{
+  const f=fixture(t), service=f.service();
+  const env={DSH_SALES_WECOM_SEAT_REASSIGN:'1'};
+  const seats=createAccountReassignment({...f,env,tenant:()=>tenant,corp:()=>corp,
+    audit:auditPerson,salesRole:p=>p.role});
+  const input={userId:'wx-seller',toEmployeeId:f.manager.id};
+  const p=seats.prepare(f.admin.id,input);
+  const o=seats.authorize(f.admin.id,{id:p.id,version:p.version,clearCustomAlias:false});
+  env.DSH_SALES_WECOM_SEAT_REASSIGN='0';
+  if(cause==='delete_user') f.remove(service,'wx-seller');
+  else assert.ok(service.feishuEvent(f.event('deleted',{user_id:cause==='target'?'manager':'seller'})));
+  assert.equal(f.storage.doc('wecom-seat-reassignments').get(o.id).status,'superseded');
+  assert.equal(f.storage.doc('wecom-seat-reassignment-receipts').entries().length,0);
+  assert.equal(f.directory.get(f.seller.id).status,cause==='feishu'?'disabled':'active');
+  if(cause==='target') assert.equal(f.directory.get(f.manager.id).status,'disabled');
+  else assert.ok(!f.directory.bindingOwner(corp,'wx-seller'));
+  if(cause==='feishu') {
+    assert.ok(f.storage.doc('wecom-takeovers').get(JSON.stringify([corp,'wx-seller'])));
+    env.DSH_SALES_WECOM_SEAT_REASSIGN='1';
+    assert.throws(()=>seats.prepare(f.admin.id,input),{status:409});
+  }
 });

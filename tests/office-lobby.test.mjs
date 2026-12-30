@@ -65,7 +65,7 @@ async function openPage(path, reply, storage = new Map(), userAgent = '', Broadc
   await setImmediate();
   function button(name) { return elements(view).find(node => node.tag === 'button' && allText(node) === name); }
   return {
-    navigations, replacements, button,
+    navigations, replacements, button, text:()=>allText(view),
     async click(name) {
       const node = button(name);
       assert.ok(node, name);
@@ -234,4 +234,46 @@ test('企微回跳还原同一员工的配对深链接，绑定通过后消费 b
   await returned.click('进入销售工作台');
   assert.deepEqual(returned.navigations, [origin + '/?sales-entry=workbench#sales-settings']);
   assert.equal(storage.size, 0);
+});
+
+test('预授权领号只提交订单引用，展示本人回执，回跳参数不能自报成功数',async()=>{
+  const order={id:'assigned',version:2,status:'authorized',userId:'work',name:'一号',eligible:3,expiresAt:Date.now()+60000};
+  const profile={employee,plugins:[sales],wecomClaims:[order]};
+  const page=await openPage('/office-login?step=wecom',(endpoint,body)=>{
+    if(endpoint==='/office-api/me') return Response.json(profile);
+    assert.equal(endpoint,'/office-api/wecom/start');
+    assert.deepEqual(body,{claim:{id:order.id,version:2}});
+    return Response.json({url:'https://wecom.example/assigned'});
+  });
+  await page.click('扫码领号并承接');
+  assert.deepEqual(page.navigations,['https://wecom.example/assigned']);
+  for(const [status,pattern] of [['completed',/已承接 3 位/],['retryable',/有效期内重试/],['stale',/重新授权/]]){
+    order.status=status;
+    order.transferred=3;
+    const result=await openPage('/office-login?step=wecom&result=ok&claim=assigned&transferred=999',()=>Response.json(profile));
+    assert.match(result.text(),pattern);
+    assert.doesNotMatch(result.text(),/999/);
+  }
+});
+
+test('在职换人只提交指定引用，回跳按本人订单展示成功、范围变化或被抢占',async()=>{
+  const order={id:'seat',version:2,status:'authorized',userId:'DuanJu_1',name:'工作号',transferable:2,expiresAt:Date.now()+60000};
+  const profile={employee,plugins:[sales],wecomReassignments:[order]};
+  const page=await openPage('/office-login?step=wecom',(endpoint,body)=>{
+    if(endpoint==='/office-api/me') return Response.json(profile);
+    assert.equal(endpoint,'/office-api/wecom/start');
+    assert.deepEqual(body,{reassign:{id:'seat',version:2}});
+    return Response.json({url:'https://wecom.example/seat'});
+  });
+  assert.match(page.text(),/DuanJu_1/);
+  await page.click('扫码接手工作号');
+  assert.deepEqual(page.navigations,['https://wecom.example/seat']);
+  for(const [status,pattern] of [['completed',/已转交 2 位/],['stale',/未换人/],['superseded',/已失效/],['missing',/待核实/]]){
+    order.status=status;
+    order.transferred=2;
+    if(status==='missing') profile.wecomReassignments=[];
+    const result=await openPage('/office-login?step=wecom&result=ok&reassign=seat&transferred=999',()=>Response.json(profile));
+    assert.match(result.text(),pattern);
+    assert.doesNotMatch(result.text(),/999|绑定成功/);
+  }
 });

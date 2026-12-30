@@ -1,4 +1,5 @@
-import { endReservations } from './wecom-takeovers.mjs';
+import { assertBindingAvailable, supersedeClaims } from './core/wecom-claim-orders.mjs';
+import { endReservations, supersedeReassignments } from './wecom-takeovers.mjs';
 import { createRevocationService } from './core/revocation.mjs';
 import { enqueueDeparture } from './core/external-grants.mjs';
 import { revokeMobilePerson } from './modules/auth/mobile-sessions.mjs';
@@ -188,6 +189,7 @@ export function createPeople(storage, now = Date.now, office, publish, tenantKey
       const current = get(id);
       if (current?.status !== 'active') throw new RequestError(409, '人员已停用或不在名单');
       requireLegacyBinding(current);
+      storage.read(db => assertBindingAvailable(db,id,identity,now()));
       revocation.revoke(current, actorId, 'rebind', identity, db => {
         accounts.releasePrimary(db, id, '管理员换绑');
         accounts.add(id, identity, { admin: true, actorId, bindingStatus });
@@ -243,6 +245,8 @@ export function createPeople(storage, now = Date.now, office, publish, tenantKey
       revocation.revoke(person, actorId, type, detail, (db, time) => {
         storage.doc('office-sales-managers').delete(id);
         storage.doc('office-sales-grants').delete(id);
+        supersedeClaims(storage,now(),order => order.employeeId === id || order.authorizedBy === id);
+        supersedeReassignments(storage,now(),o => [o.fromEmployeeId,o.toEmployeeId,o.authorizedBy].includes(id));
         accounts.releaseAll(db, id, '员工离职');
         enqueueDeparture(db, person, time);
         db.prepare("UPDATE people SET status = 'disabled', company_departure_source=?, updated_at = ? WHERE id = ?").run(detail.source, time, id);
@@ -258,6 +262,7 @@ export function createPeople(storage, now = Date.now, office, publish, tenantKey
       if (current.status === 'dismissed' && action !== 'restore') throw new RequestError(409, '请先恢复该人员的销售名单资格');
       if (action === 'disable') {
         if (current.status === 'disabled') return;
+        supersedeReassignments(storage,now(),o => [o.fromEmployeeId,o.toEmployeeId,o.authorizedBy].includes(id));
         return salesRole.remove(db, current, actorId, time);
       }
       if (action === 'dismiss' || action === 'restore') {
@@ -330,6 +335,6 @@ export function createPeople(storage, now = Date.now, office, publish, tenantKey
   return { get, list, access, resolvePerson, bindingOwner, feishuOpenIdFor, feishuUnionIdFor, leadOwner,
     forWeCom, login, bind, manage, offboard, restoreEmployment, retrySalesHandoffs: salesRole.retry, removeDirectoryAccount, setBindingStatus, releaseUnverifiedBinding, wecomAccounts,
     receptionRevision: accounts.receptionRevision, previewReception: accounts.previewReception,
-    confirmReception: accounts.confirmReception,
+    confirmReception: accounts.confirmReception, retireBinding: accounts.retireBinding, reassignBinding: accounts.reassignBinding,
     primaryWecom, unbindWecom, unclaimed, pendingClaimChecks: accounts.pendingClaimChecks, previewClaim: accounts.previewClaim, assignUnclaimed, ignoreUnclaimed, restoreUnclaimed };
 }

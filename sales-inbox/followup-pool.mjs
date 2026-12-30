@@ -7,6 +7,12 @@ const allowAll = () => true;
 const path = process.env.DSH_SALES_FOLLOWUP_HOLD_FILE;
 const selection = path ? JSON.parse(readFileSync(path, 'utf8')) : null;
 
+export function wakesFollowupPool(event, cutoff) {
+  if (event.revokedAt) return false;
+  if (event.type === 'handoff' && ['account-inventory-claim', 'account-seat-reassign'].includes(event.handoffKind)) return false;
+  return ['follow','attempt','touch','handoff'].includes(event.type) && Date.parse(event.recordedAt || event.at) >= cutoff;
+}
+
 export function followupPool(storage, scope = selection) {
   if (!scope) return allowAll;
   return projectionValue([followupPool, storage, scope], () => {
@@ -34,7 +40,6 @@ export function followupPool(storage, scope = selection) {
     });
     return lead => !held.has(lead?.id) || lead.wecom?.corpId !== corp ||
       (lead.tenantKey != null && lead.tenantKey !== tenant) ||
-      Boolean(lead.events?.some(event => ['follow','attempt','touch','handoff'].includes(event.type) &&
-        !event.revokedAt && Date.parse(event.recordedAt || event.at) >= cutoff));
+      Boolean(lead.events?.some(event => wakesFollowupPool(event, cutoff)));
   });
 }

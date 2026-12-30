@@ -3,6 +3,10 @@ import { RequestError } from './request-error.mjs';
 
 const states = new Map([[1,'done'],[2,'submitted'],[3,'rejected'],[4,'capacity']]);
 
+export function matchesTransferTime(takeoverAt, enteredAt, boundAt) {
+  return !(Date.parse(enteredAt)>takeoverAt+999) && boundAt.every(at=>Date.parse(at)<=takeoverAt+999);
+}
+
 // A result page can contain several attempts for the same pair. A later page
 // is not a later attempt. Never resolve contradictory undated results by array order.
 export function transferResults(rows) {
@@ -48,7 +52,7 @@ export function evaluateTransfer({ result, card, corp, from, to, receiver, origi
 }
 
 // The active-employee path is a read-only cross-check until a real transfer has been accepted.
-export async function checkPair({ api, pages, tenant, corp, from, to, resigned, storage, directory, eligible, now, check }) {
+export async function checkPair({ api, pages, tenant, corp, from, to, resigned, storage, directory, eligible, now, check, customerIds }) {
   if (![corp, from, to].every(validWeComId) || from === to) throw new RequestError(400,'请选择两个不同的企微工作号');
   const registered = user => storage.read(db => db.prepare(`SELECT a.employee_id FROM employee_wecom_accounts a
     JOIN people p ON p.id=a.employee_id WHERE a.corp_id=? AND a.user_id=? AND p.feishu_tenant=?
@@ -56,11 +60,12 @@ export async function checkPair({ api, pages, tenant, corp, from, to, resigned, 
   const source = registered(from);
   if (!source || !registered(to)) throw new RequestError(404,'找不到本公司已核验的工作号');
   const path = resigned ? '/externalcontact/resigned/transfer_result' : '/externalcontact/transfer_result';
-  const results = transferResults(await pages(api, path, { handover_userid:from, takeover_userid:to }, 'customer'));
+  const results = transferResults(await pages(api, path, { handover_userid:from, takeover_userid:to }, 'customer', check));
   const rows = [];
   for (const [externalId, result] of results) {
-    check();
     const customerId = weComCustomerId(corp,externalId);
+    if (customerIds && !customerIds.has(customerId)) continue;
+    check();
     const card = storage.getCustomer(customerId)?.body;
     if (!card || card.wecom?.externalId !== externalId || card.tenantKey && card.tenantKey !== tenant) continue;
     const relation = result.state === 'done' ? await verifyReceiver(api, externalId, to) : null;

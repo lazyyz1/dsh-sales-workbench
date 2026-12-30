@@ -43,9 +43,21 @@ export function requireFreeAccount(storage,corp,user) {
     throw new RequestError(409,'该公司工作号正在交接，请在「我的企微账号」核验并确认接管');
 }
 
+// Revocation must never depend on a feature flag, an authorization or a live session.
+export function supersedeReassignments(storage, at, matches) {
+  const orders = storage.doc('wecom-seat-reassignments');
+  const rows = storage.read(db => db.prepare(`SELECT key,body FROM documents
+    WHERE namespace='wecom-seat-reassignments' AND body->>'$.status' IN ('preparing','authorized','stale')`).all());
+  for (const row of rows) {
+    const o = JSON.parse(row.body);
+    if (matches(o)) orders.set(row.key,{...o,version:o.version+1,status:'superseded',updatedAt:at});
+  }
+}
+
 export function reserveAccount(storage,job,group) {
   const {corpId,userId,takeoverId} = group;
   requireFreeAccount(storage,corpId,userId);
+  supersedeReassignments(storage,job.detected,o => o.corpId === corpId && o.userId === userId);
   locks(storage).set(key(corpId,userId),{tenant:job.tenant,employeeId:job.id,epoch:job.epoch,takeoverId});
 }
 

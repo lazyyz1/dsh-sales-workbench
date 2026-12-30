@@ -72,7 +72,8 @@ export function readMaterialMetadata({ db, context, deps, tables, companyProof }
       ...lead,
       // Only held customers need the event metadata to check re-entry.
       events: db.prepare(`SELECT e.value->>'$.type' AS type,e.value->>'$.at' AS at,
-          e.value->>'$.recordedAt' AS recordedAt,e.value->>'$.revokedAt' AS revokedAt
+          e.value->>'$.recordedAt' AS recordedAt,e.value->>'$.revokedAt' AS revokedAt,
+          e.value->>'$.handoffKind' AS handoffKind
         FROM customers c,json_each(c.body,'$.events') e WHERE c.id=?`).all(id),
     }));
     eligible.set(id, valid);

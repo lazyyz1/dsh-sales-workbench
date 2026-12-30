@@ -42,7 +42,7 @@ const cards = `SELECT c.id,c.version,json_object(
   'wecom',json_object(${fields("c.body->'$.wecom'",'corpId memberId externalId local addedAt corpName remark_corp_name')}),
   'crmV2',json_object(${fields("c.body->'$.crmV2'",'stage terminalType sabcGrade gradeReviewAt gradeLastCustomerAt contactRestricted firstContactAt lastTouchAt nextFollowAt wakeAt gradeReturnReason')}),
   'events',(SELECT json_group_array(json_object(
-    ${fields('e.value','id type source at recordedAt revokedAt quickTags toGrade decision memberId takeoverAt handoffAt')},
+    ${fields('e.value','id type handoffKind source at recordedAt revokedAt quickTags toGrade decision memberId takeoverAt handoffAt')},
     'fromOwner',CASE WHEN e.value->>'$.fromOwner.id' IS NOT NULL THEN json_object('id',e.value->>'$.fromOwner.id') END,
     'toOwner',CASE WHEN e.value->>'$.toOwner.id' IS NOT NULL THEN json_object('id',e.value->>'$.toOwner.id') END))
     FROM json_each(c.body,'$.events') e WHERE e.type='object')

@@ -186,7 +186,7 @@ export function createWeComLogin({ accounts, getConfig, fetchImpl = fetch, now =
     return reply({ ok: true, bindingStatus: 'pending-verify' });
   }
 
-  function begin(session, officeOrigin, takeover) {
+  function begin(session, officeOrigin, takeover, claim, reassign) {
     sweep();
     const cfg = getConfig();
     if (session.method !== 'feishu') return reply({ error: '请先使用公司飞书扫码登录' }, 401);
@@ -202,7 +202,7 @@ export function createWeComLogin({ accounts, getConfig, fetchImpl = fetch, now =
     const browserKey = officeOrigin && randomBytes(24).toString('base64url');
     flows.set(state, { sessionKey: session.key, corpId: cfg.corpId, agentId: cfg.agentId,
       ...(single && { receptionRevision: accounts.directory.receptionRevision(session.person.id) }),
-      ...(officeOrigin && { officeOrigin, session, browserKey, takeover }),
+      ...(officeOrigin && { officeOrigin, session, browserKey, takeover, claim, reassign }),
       redirectUrl: cfg.redirectUrl, expiresAt });
     const url = new URL('https://open.work.weixin.qq.com/wwopen/sso/qrConnect');
     url.search = new URLSearchParams({
@@ -217,9 +217,10 @@ export function createWeComLogin({ accounts, getConfig, fetchImpl = fetch, now =
   // 企微回调域可能与办公域不同。回到发起扫码的浏览器后再核验一次，避免扫错链接即绑定。
   const finishCookie = (value, seconds, origin) => 'office_wecom_browser=' + value +
     '; Path=/office-api/wecom/finish; HttpOnly; SameSite=Lax; Max-Age=' + seconds + (origin.startsWith('https:') ? '; Secure' : '');
-  const officeResult = (origin, reason) => {
+  const officeResult = (origin, reason, claimId, seat) => {
     const target = new URL('/office-login', origin);
-    target.search = new URLSearchParams({ step: 'wecom', result: reason ? 'error' : 'ok', ...(reason && { reason }) });
+    target.search = new URLSearchParams({ step: 'wecom', result: reason ? 'error' : 'ok', ...(reason && { reason }), ...(claimId && { claim:claimId }),
+      ...(seat && {reassign:seat.id,result:seat.status==='completed'?'ok':'error'}) });
     return new Response(null, { status: 303, headers: { location: target.href, 'cache-control': 'no-store',
       'referrer-policy': 'no-referrer' } });
   };
@@ -229,6 +230,7 @@ export function createWeComLogin({ accounts, getConfig, fetchImpl = fetch, now =
     const state = callback.searchParams.get('state');
     const flow = flows.get(state);
     if (!flow?.officeOrigin) return null;
+    if (flow.completed && flow.expiresAt > now()) return officeResult(flow.officeOrigin,null,flow.claim?.id,flow.seat);
     if (flow.used || flow.expiresAt <= now() || !await complete(callback)) {
       return officeResult(flow.officeOrigin, flow.error || '企微扫码已失效，请重新扫码');
     }
@@ -238,7 +240,7 @@ export function createWeComLogin({ accounts, getConfig, fetchImpl = fetch, now =
     return new Response(null, { status: 303, headers: { location: finish.href, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } });
   }
 
-  async function officeFinish(request, sessionAllowed, resolveSession, verifyAccount) {
+  async function officeFinish(request, sessionAllowed, resolveSession, verifyAccount, claims, seats) {
     sweep();
     const url = new URL(request.url);
     const ticket = url.searchParams.get('ticket');
@@ -248,8 +250,9 @@ export function createWeComLogin({ accounts, getConfig, fetchImpl = fetch, now =
     if (!flow || flow.officeOrigin !== url.origin || flow.browserKey !== proof || flow.expiresAt <= now()) {
       return officeResult(url.origin, '请在发起扫码的浏览器重新绑定');
     }
+    if (flow.completed) return officeResult(url.origin,null,flow.claim?.id,flow.seat);
     flows.delete(entry[0]);
-    let error;
+    let error, claimId, seat;
     try {
       const cookies = request.headers.get('cookie') || '';
       if (/(?:^|;\s*)sales_workbench=/.test(cookies) && (await resolveSession(cookies))?.key !== flow.sessionKey) {
@@ -266,10 +269,26 @@ export function createWeComLogin({ accounts, getConfig, fetchImpl = fetch, now =
           throw new RequestError(409, '接待号、登录或公司配置已变化，请重新核验');
       }
       if (!sessionAllowed(flow.session.person.id)) throw new RequestError(403, '你没有销售岗位权限，请联系管理员');
-      if (flow.takeover) verifyAccount(accounts.currentSalesSession(flow.session),flow.takeover,flow.profile);
+      if (flow.claim || flow.reassign) {
+        const cfg = getConfig();
+        if (flow.expiresAt <= now() || !cfg.enabled || cfg.corpId !== flow.corpId ||
+            cfg.agentId !== flow.agentId || cfg.redirectUrl !== flow.redirectUrl)
+          throw new RequestError(409,'登录或公司配置已变化，请重新核验');
+        const pending = flow.reassign ? seats.complete(flow.session,flow.reassign,flow.profile)
+          : claims.bind(flow.session,flow.claim,flow.profile);
+        if (flow.reassign) seat = {id:pending.id,status:pending.status};
+        else claimId = pending.id;
+        // Keep only a short-lived redirect for duplicate callbacks. No second bind or execution.
+        flows.set(entry[0],{completed:true,claim:flow.claim,seat,officeOrigin:url.origin,expiresAt:flow.expiresAt,
+          ticket, browserKey:proof,used:true});
+        if (flow.claim) await claims.execute(pending);
+      } else if (flow.takeover) verifyAccount(accounts.currentSalesSession(flow.session),flow.takeover,flow.profile);
       else accounts.linkWeCom(flow.session, flow.profile);
-    } catch (cause) { error = cause instanceof RequestError ? cause.message : '绑定未完成，请联系管理员核对账号'; }
-    const response = officeResult(url.origin, error);
+    } catch (cause) {
+      if (cause instanceof RequestError && cause.seat) seat = cause.seat;
+      else error = cause instanceof RequestError ? cause.message : '绑定未完成，请联系管理员核对账号';
+    }
+    const response = officeResult(url.origin, claimId ? null : error, claimId, seat);
     response.headers.set('set-cookie', finishCookie('', 0, url.origin));
     return response;
   }

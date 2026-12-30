@@ -9,5 +9,7 @@ export function syncAccountName(storage, tenant, corp, user, before, name, at) {
   const last = accountHistory(storage,tenant,corp,user);
   const previousNames = [...new Set([before, ...(last.previousNames || [])])]
     .filter(n => n && n !== user && n !== name);
-  storage.doc('wecom-name-history').set(keyFor(tenant,corp,user),{previousNames,lastSyncedAt:at});
+  storage.doc('wecom-name-history').set(keyFor(tenant,corp,user),{ previousNames, lastSyncedAt:at,
+    ...(before && before !== user && before !== name ? { lastNameChangedAt:at } :
+      last.lastNameChangedAt ? { lastNameChangedAt:last.lastNameChangedAt } : {}) });
 }

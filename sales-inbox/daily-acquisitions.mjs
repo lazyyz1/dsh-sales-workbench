@@ -1,4 +1,5 @@
 import { isManualCustomer } from './customer-keys.mjs';
+import { containsInstant } from './daily-account-access.mjs';
 import { businessOwnerAt } from './business-ownership.mjs';
 import { createHash } from 'node:crypto';
 import { acquisitionKind } from './modules/intake-master/acquisition.mjs';
@@ -45,7 +46,7 @@ export function acquisitionSource(db, tenant, { includeReplay = false } = {}) {
   };
   const ownerAt = (corp, member, at) => {
     const matches = (byAccount.get(key(corp, member)) ?? []).filter(row =>
-      instant(row.bound_at) <= at && (!row.unbound_at || at < instant(row.unbound_at)));
+      containsInstant(row, at));
     return matches.length === 1 && matches[0].feishu_tenant === tenant ? matches[0].employee_id : null;
   };
   return { tenant, facts: Map.groupBy(facts, r => r.customerId), ownerAt: hasBindings ? ownerAt : null, companyAccount };

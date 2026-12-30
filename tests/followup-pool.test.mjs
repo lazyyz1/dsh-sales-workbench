@@ -55,3 +55,14 @@ test('跟进、材料、新计划和新证据恢复客户，系统降级不恢�
   msg.run(id,'sales','company',scope.since);
   assert.equal(followupPool(s,scope)(lead),true);
 });
+
+test('连续两次静默交接不唤醒，普通交接或真实跟进仍唤醒，撤销不算',t=>{
+  const filter=followupPool(fixture(t),scope);
+  const silent=['account-inventory-claim','account-seat-reassign'].map(handoffKind=>({type:'handoff',handoffKind,at:scope.since}));
+  assert.equal(filter({...lead,events:silent}),false);
+  for(const type of ['follow','touch','attempt','handoff']) {
+    const real={type,at:scope.since};
+    assert.equal(filter({...lead,events:[...silent,real]}),true);
+    assert.equal(filter({...lead,events:[{...real,revokedAt:scope.since},...silent]}),false);
+  }
+});

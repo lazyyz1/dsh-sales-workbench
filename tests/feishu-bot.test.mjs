@@ -291,6 +291,9 @@ test('multi-turn thread memory resolves follow-ups and qaFacts reads real previe
   const f = fixture(t, lead => lead.id === 'customerA' ? 'S' : 'A', {
     storage,
     createDaily({ people, directory, leads, now }) {
+      // Yesterday's receipt belongs to a tenure that was already active yesterday.
+      storage.transaction(() => storage.read(db => db.prepare('UPDATE employee_wecom_accounts SET bound_at=? WHERE employee_id=?')
+        .run('2026-11-27T08:00:00+08:00',people.rep.id)));
       directory.bind(people.rep.id, { corpId, userId: 'second', name: '二号' });
       for (const [i, memberId] of ['rep', 'second'].entries()) {
         leads[i].owner = people.rep;

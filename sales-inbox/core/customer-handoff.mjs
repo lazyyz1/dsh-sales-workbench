@@ -1,12 +1,15 @@
 import { randomUUID } from 'node:crypto';
 
-export function handoffCustomer({ storage, lead, person, actor, reason, now = Date.now, publish, claimOwnerKey, serviceAccount, project = value => value }) {
+export function handoffCustomer({ storage, lead, person, actor, reason, now = Date.now, publish, claimOwnerKey, handoffKind, serviceAccount, project = value => value }) {
+  if (handoffKind !== undefined && !['account-inventory-claim', 'account-seat-reassign'].includes(handoffKind))
+    throw new TypeError('Invalid handoff kind');
   const at = new Date(now()).toISOString();
   const eventId = 'handoff-' + randomUUID();
   const owner = { id: person.id, name: person.name };
   const updated = storage.updateCustomer(lead.id, raw => {
     const current = project(raw);
-    const previousAccountOwner = current.wecomOwnerId ?? current.owner?.id;
+    const previousAccountOwner = handoffKind === 'account-seat-reassign' && !current.wecomOwnerId
+      ? current.owner?.id : current.wecomOwnerId ?? current.owner?.id;
     const wecom = { ...current.wecom };
     if (serviceAccount) {
       wecom.addedMemberId ||= wecom.memberId;
@@ -21,6 +24,7 @@ export function handoffCustomer({ storage, lead, person, actor, reason, now = Da
         wecomOwnerId: claimOwnerKey && claimOwnerKey === previousAccountOwner ? person.id : previousAccountOwner,
       } : {}),
       events: [{ id: eventId, type: 'handoff', at, actor: actor.name, employeeId: actor.id,
+        ...(handoffKind && { handoffKind }),
         fromOwner: current.owner, toOwner: owner, text: '客户转交至 ' + owner.name,
         ...(current.wecom?.memberId && { fromMemberId: current.wecom.memberId }),
         ...(serviceAccount && { toMemberId:serviceAccount.userId, takeoverAt:serviceAccount.takeoverAt }),
@@ -32,9 +36,9 @@ export function handoffCustomer({ storage, lead, person, actor, reason, now = Da
   return updated;
 }
 
-export function transferCustomerBatch({ storage, rows, person, actor, reason, now, publish, claimOwnerKey, project }) {
+export function transferCustomerBatch({ storage, rows, person, actor, reason, now, publish, claimOwnerKey, handoffKind, project }) {
   return storage.transaction(() => {
-    for (const { body } of rows) handoffCustomer({ storage, lead: body, person, actor, reason, now, publish, claimOwnerKey, project });
+    for (const { body } of rows) handoffCustomer({ storage, lead: body, person, actor, reason, now, publish, claimOwnerKey, handoffKind, project });
     return rows.length;
   });
 }

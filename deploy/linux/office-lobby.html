@@ -592,12 +592,13 @@
       },el('span',{class:'mark','aria-hidden':'true'}),el('span',{class:'text'},
         el('b',{},plugin.name,plugin.status !== 'ready' ? el('span',{class:'soon-pill'},'即将上线') : null),
         plugin.description ? el('small',{},plugin.description) : null)));
+      const reserved = [...(me?.wecomClaims || []),...(me?.wecomReassignments || [])].filter(o=>o.status==='authorized').length;
       const due = me?.wecomAccounts?.filter(a => a.restriction?.reminder).length || 0;
       const foot = me && el('div',{class:'foot'},
         allowed.has('sales') && (me.receptionState !== 'exempt' || me.takeovers?.length) &&
           el('button',{type:'button',class:'text-button',onclick:()=>wecom()},
             (me.receptionState ? (me.receptionState === 'missing' ? '核验接待号' : '接待状态') : '我的企微账号') +
-            (me?.takeovers?.length ? ' · '+me.takeovers.length+' 个待接管':'') + (due ? ' · ' + due + ' 条限加提醒' : '')),
+            (reserved ? ' · '+reserved+' 个待领工作号':'') + (me?.takeovers?.length ? ' · '+me.takeovers.length+' 个待接管':'') + (due ? ' · ' + due + ' 条限加提醒' : '')),
         allowed.has('sales') && el('button',{type:'button',class:'text-button',onclick:()=>transfers()},'客户交接'+(me?.pendingTransfers?' · '+me.pendingTransfers+' 位待接手':'')),
         el('button',{type:'button',class:'text-button',onclick:logout},'退出登录'));
       const missing = me && nextPlugin && !allowed.has(nextPlugin);
@@ -705,6 +706,37 @@
       const target = destination || (nextPlugin === 'sales' && requested) || savedWecomTarget(me.employee.id) || localTarget(sales.entry);
       const who = me.employee.name;
       const accounts = (me.wecomAccounts || []).filter(row => row.status !== 'unbound');
+      const seats = me.wecomReassignments || [];
+      if (notice?.reassign) {
+        const order = seats.find(o=>o.id===notice.reassign);
+        const text = { completed:'换人已完成，已转交 '+order?.transferred+' 位客户。',
+          stale:'范围已变化，未换人，请联系管理员重新授权。', superseded:'换人授权已失效，请联系管理员核对。',
+          cancelled:'管理员已取消换人。', expired:'换人授权已过期，请联系管理员重新指定。' }[order?.status];
+        notice = {text:text || '换人结果待核实，请刷新或联系管理员。',error:order?.status!=='completed'};
+      }
+      const claims = me.wecomClaims || [];
+      const message = o => ({
+        completed:'已绑定，已承接 '+o.transferred+' 位客户。',
+        bound_pending:'已绑定，存量承接待完成，请联系管理员查看进度。',
+        retryable:'已绑定，存量核验暂不可用，请联系管理员在有效期内重试。',
+        stale:'已绑定，客户范围发生变化，存量未承接，请联系管理员重新授权。'
+      })[o.status];
+      if (notice?.claim) {
+        const order=claims.find(o=>o.id===notice.claim);
+        notice={text:order && message(order) || '请核对下方绑定状态，存量承接结果请联系管理员确认。'};
+      }
+      const assigned = claims.filter(o=>o.status!=='completed').map(o=>el('section',{class:'takeover'},
+        el('b',{},o.name+'（'+o.userId+'）'),
+        o.status==='authorized' ? el('p',{},'扫码将绑定此号并承接已授权的 '+o.eligible+' 位客户。'+
+          new Date(o.expiresAt).toLocaleTimeString('zh-CN')+' 前有效。') : el('p',{},message(o)),
+        o.status==='authorized' && el('button',{type:'button',class:'primary',disabled:me.wecomBindingEnabled===false,
+          onclick:event=>startWecom(event,target,me.employee.id,null,{id:o.id,version:o.version})},'扫码领号并承接')));
+      for (const o of seats.filter(o=>o.status==='authorized')) {
+        assigned.push(el('section',{class:'takeover'},el('b',{},'在职换人 · '+o.name+'（'+o.userId+'）'),
+          el('p',{},'请在 '+new Date(o.expiresAt).toLocaleTimeString('zh-CN')+' 前用指定工作号扫码。核对通过后立即接手 '+o.transferable+' 位客户。'),
+          el('button',{type:'button',class:'primary',disabled:me.wecomBindingEnabled===false,
+            onclick:event=>startWecom(event,target,me.employee.id,null,null,{id:o.id,version:o.version})},'扫码接手工作号')));
+      }
       const takeovers=(me.takeovers || []).map(task=>{
         const reference={employeeId:task.employeeId,id:task.id,version:task.version};
         const accept=async event=>{
@@ -767,13 +799,13 @@
           accounts.length > 1 ? el('button', { type: 'button', class: 'text-button danger', onclick: () => change('unbind', row, target) }, '解绑') : null))))
         : el('div', { class: 'empty' }, me.wecomExempt && !takeovers.length
           ? '你可以直接用飞书登录，查看老板看板和公司客户。'
-          : '可逐个核验工作号。历史客户由管理员核对后认领。');
+          : assigned.length ? '请使用上方指定工作号扫码领号。' : '可逐个核验工作号。历史客户由管理员核对后认领。');
       if (notice?.text==='绑定成功。' && me.takeovers?.some(t=>t.verified)) notice={text:'工作号核验成功，请核对客户范围。'};
       const exempt = me.wecomExempt && !takeovers.length;
-      show(takeovers.length?'接管公司工作号':exempt?'我的企微账号':'绑定企业微信', subtitle((who ? who + '，' : '') +
-        (takeovers.length?'管理员已指定你接管以下工作号。请逐号核验。':exempt?'当前岗位无需绑定企微。':'请用工作企微核验。绑定只确认使用人，历史客户需另行认领。')),
+      show(assigned.length?'我的工作号':takeovers.length?'接管公司工作号':exempt?'我的企微账号':'绑定企业微信', subtitle((who ? who + '，' : '') +
+        (assigned.length?'请核对指定工作号与存量承接状态。':takeovers.length?'管理员已指定你接管以下工作号。请逐号核验。':exempt?'当前岗位无需绑定企微。':'请用工作企微核验。绑定只确认使用人，历史客户需另行认领。')),
         notice ? el('p', { class: 'notice' + (notice.error ? ' error' : '') }, notice.text) : null,
-        ...takeovers, list,
+        ...assigned, ...takeovers, list,
         el('button',{type:'button',class:'secondary',onclick:()=>transfers()},'客户交接'+(me.pendingTransfers?' · '+me.pendingTransfers+' 位待接手':'')),
         !exempt && me.wecomBindingEnabled===false && el('p',{class:'notice'},'企微网页扫码尚未配置，请联系公司管理员。已绑定的工作号仍可使用。'),
         (!exempt || me.wecomBindingEnabled) && el('button', { type: 'button', class: accounts.length || takeovers.length || exempt ? 'secondary' : 'primary', style: accounts.length ? 'margin-top:0' : null,
@@ -864,12 +896,12 @@
       dialog.showModal();
     }
 
-    async function startWecom(event, target, employeeId, takeover) {
+    async function startWecom(event, target, employeeId, takeover, claim, reassign) {
       event.currentTarget.disabled = true;
       const signal = stop();
       show('绑定企业微信',progress('正在打开企业微信授权…'));
       try {
-        const { url } = await api('/office-api/wecom/start', takeover ? {takeover} : {},signal);
+        const { url } = await api('/office-api/wecom/start', reassign ? {reassign} : claim ? {claim} : takeover ? {takeover} : {},signal);
         if (signal.aborted) return;
         if (new URL(url).protocol !== 'https:') throw new Error('企微授权地址无效。');
         if (target) {
@@ -925,7 +957,7 @@
         const ok = params.get('result') === 'ok';
         const reason = params.get('reason');
         if (params.has('result')) history.replaceState(null, '', '/office-login?step=wecom');
-        return wecom(null, params.has('result') ? { error: !ok, text: ok ? '绑定成功。' : chinese(reason, '企业微信绑定没有完成，请重试。') } : null);
+        return wecom(null, params.has('result') ? { reassign:params.get('reassign'), claim:ok && params.get('claim'), error: !ok, text: ok ? '绑定成功。' : chinese(reason, '企业微信绑定没有完成，请重试。') } : null);
       }
       const signal = stop();
       step(1);

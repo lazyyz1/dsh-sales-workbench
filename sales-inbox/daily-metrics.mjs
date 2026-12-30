@@ -148,6 +148,14 @@ export function effectiveCommunications(lead, recordings, contains = () => true,
   return result;
 }
 
+// Current deal rows carry paid on the confirmed sale. Honor an explicit payment
+// operator when supplied, otherwise both facts belong to the frozen deal owner.
+export function dealOperators(deal) {
+  const owners = [deal.ownerId];
+  if (deal.paid > 0) owners.push(deal.paymentOwnerId || deal.paidBy || deal.ownerId);
+  return owners;
+}
+
 export const dealRegistrationTime = row => row.confirmedAt || (row.source === 'manual' && row.createdAt);
 
 export function dailyPreview({ date, today, window, people, leads, recordings, screenshots=[], tenant, friends = [], deals, acquisition }) {

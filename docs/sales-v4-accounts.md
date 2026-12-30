@@ -165,6 +165,113 @@ node scripts/verify-boss-4a-cohort.mjs --db snapshot.sqlite --context context.js
 
 跨号模式先交接工作台范围，企微继承沿用原策略。企微确实删除原成员时，未完成的接管核验失效，按跨号处理，等待期间的新客户一并核对。离职批次的接手人和原号接管人分别管理。默认管理员确认，已有自动设置仅影响跨号提交。单纯限加、改名或轮询暂时不可见不会触发跨号转移。
 
+## 公司企微工作号治理 V3 第 1、2 阶段（本地候选，未部署）
+
+两个功能各自默认关闭，环境变量只接受字符串 `1`。历史日报授权永久生效。关闭开关停止对应操作，保留历史观测、已完成的退役回执和任期。企微登录核验与原有正式删除回调继续独立运行。
+
+### 目录与退役接口
+
+以下四项都要求当前公司销售超级管理员的有效管理会话，沿用办公接口同源、会话和销售资格复验。管理台在「员工与权限」展开「公司企微工作号」。目录检查不绑定人员、不解绑、不改客户或统计。未绑定成员仅供查看，不随目录检查进入分配流程。
+
+| 接口 | 行为 |
+| --- | --- |
+| `GET /office-api/admin/wecom-directory` | 目录、退役或在职换人任一入口可用时可查。返回 `items`、`syncEnabled`、`retireEnabled` 和 `breaker`。仅开启退役或在职换人时显示可核对的在用绑定。 |
+| `POST /office-api/admin/wecom-directory/sync` | 提交空对象。仅在 `DSH_SALES_WECOM_DIRECTORY_SYNC=1` 时执行。手工与每 30 分钟的独立任务共享一次运行。返回检查数和失败数。 |
+| `POST /office-api/admin/wecom-retirement/preview` | 仅在 `DSH_SALES_WECOM_ACCOUNT_RETIRE=1` 时受理。提交 `employeeId`、`corpId`、`userId`、`reason` 和 1 至 200 字的核实依据 `note`。返回 5 分钟有效的 `preview`、影响数、剩余主号 `primary` 和末号标记 `lastAccount`。 |
+| `POST /office-api/admin/wecom-retirement/confirm` | 同一管理员在退役开关开启时提交原参数与 `preview`。有不可逆清理时必须传 `acceptCoachLoss: true`，末号必须传 `acceptLastAccount: true`。事务内重算权限、任期、证据和影响范围，匹配后返回 `ok`、`bindingId`、`retiredAt`。范围变化或过期需重做预览。 |
+
+目录按租户、企业、成员存入 `wecom-directory-state`。从客户联系成员列表发现工作号，并逐个读取已知号与新号的成员资料。保留原始错误码、状态、真名 `liveName`、企微别名 `liveAlias`、检查、成功及改名时间、缺失起点与连续次数、证据来源、配置与观测版本。自定义别名 `customAlias` 独立保留。手机工作号列表对已核验在用号增加目录展示字段，原 `displayName` 继续优先使用自定义名。仅更新当前显示名与曾用名，不覆盖已解绑任期。按姓名无法建立绑定。
+
+目录状态为 `active` 在用、`disabled` 禁用、`inactive` 未激活、`exited` 已退出、`missing_review` 缺失待核、`deleted` 已核实删除、`unknown` 未知。单次或重复 60111 均只提示待核。只有匹配当前任期的正式删除证据才可确认删除。列表为空、比上次正常规模少至少 2 个且低于原规模 70%、成员查询接口异常（含仍在列表内却返回 60111 的矛盾响应，不含已不在列表中的历史号返回 60111）至少 2 个且占比达到 30%，或配置刚切换时暂停本轮更新。缺失基线用当前绑定数。请求在途切换配置、解绑或观测版本变化时丢弃旧结果。任务不启用旧客户轮询。
+
+退役的 `confirmed_deleted` 需核对本次绑定的官方 `delete_user` 回执，含本机已配置的 M1 只读库中尚待转发的事件。不会消费队列。仅有口头说明、错误码或前端传回的标识均不够。`voluntary_deprecated` 记录超管主动弃用的决定。以后正式离职仍按原任期分组，主动弃用本身及单独 60111 不作删除证据。收到正式删除事件时仍走原处理。
+
+预览按同公司、员工主责及工作号统计跟进池 `activeCustomers`、历史保留 `historicalHold`、开放或重试计划（含有效旧计划）`openPlans`、档案绑定 `archives` 和待处理截图批次 `pendingScreenshots`。存在在途或未确认的有效截图时阻断。军师记录 `coachTurns` 是释放绑定与受影响客户关联记录的去重并集，含电脑无绑定记录。仅 `removedCoachTurns` 对应的绑定记录会被清理。撤销该号移动会话、交换码及在途流，保留其他号与客户主责。末号退役后无法用该号接待，须另行安排。回执存于 `wecom-account-retirements`，不重算历史业绩。
+
+沿用办公错误码。400 `INVALID_INPUT` 表示参数或依据有误，401 `LOGIN_REQUIRED` 要求重新登录，403 `ACCESS_DENIED` 表示权限不足，404 `NOT_FOUND` 表示未启用，409 `CONFLICT` 表示状态变化、熔断或确认条件不满足，502 `UPSTREAM_ERROR` 表示企微目录读取失败，503 `SERVICE_UNAVAILABLE` 表示工作台暂不可用。请按返回的中文说明处理。
+
+### V3 第三期 · 预授权领号与存量承接（功能分支，默认关闭）
+
+仅 `DSH_SALES_WECOM_PREAUTHORIZED_CLAIM=1` 启用，其他值均关闭。公司命中单接待试点保护或 `guardOnly` 时不可办理。管理端限本公司在职销售超级管理员的管理会话。企业和租户取自服务端。原 `admin/unclaimed/preview`、`assign` 仍要求已核验绑定，保留原有停用期间分配规则和逐选上限。预授权不接受客户列表、验证结果、跳过绑定参数或交接来源。
+
+| 办公接口 | 输入与返回 |
+| --- | --- |
+| `GET /office-api/admin/wecom-claims` | 返回本公司订单摘要 `orders`，包含状态、有效期、人数和已完成回执。管理台「未认领企微号」显示订单，空队列清理后仍可查。 |
+| `POST /office-api/admin/wecom-claims/prepare` | 传 `userId`、`employeeId`，或传已变更单的 `id`、`version` 重新计算。返回 5 分钟有效的服务端订单引用、可承接数 `eligible`、排除数 `excluded`、原因分布 `breakdown`、档案数 `archives` 和计划及任务记录数 `plans`。无合格客户返回 `empty`，不建单。M1 不可用拒绝准备，仍可单独绑定。 |
+| `POST /office-api/admin/wecom-claims/authorize` | 原预览超管仅传 `id`、`version`。复验后锁定工作号与整包范围，有效期 30 分钟。重新授权时若原扫码绑定仍有效，直接复核执行，无须再次扫码。 |
+| `POST /office-api/admin/wecom-claims/cancel` | 传 `id`、`version` 取消未完成授权。保留已完成绑定。 |
+| `POST /office-api/admin/wecom-claims/retry` | 传 `id`、`version` 重试已绑定待执行单或临时失败单。完成单返回原回执，含 `orderId`、`bindingId`、`transferred` 和 `completedAt`。 |
+| `GET /office-api/me`、`POST /office-api/wecom/start`、`GET /office-api/wecom/finish` | 本人从 `wecomClaims` 读取指定工作号，扫码只传 `{"claim":{"id":"…","version":2}}`。沿用一次性浏览器证明、办公回跳票据和原飞书会话。回跳后重新读取本人状态，只有 `completed` 展示已承接户数。 |
+
+订单保存在 `documents` 的 `wecom-claim-orders` 命名空间。预计算生成 `preparing`，确认后进入 `authorized`。服务端固定授权人、员工及双方销售任期、租户、企业、成员、队列归属、M1 实例、逐户版本、关系代次、添加时间、证据指纹以及档案、计划、绑定历史和策略版本。整包无 100 户勾选限制。排除归属不明、已移除、跨号、离职接管、暂停接待、交接冲突、已成交、待核或处理中的截图、存在军师记录等清理风险的客户。授权后新增的客户不加入原单。
+
+1. 指定员工扫码匹配企业及成员后，事务一复验本人会话、双方资格与任期、策略、版本、有效期和工作号占用。绑定、绑定来源、审计与 `bound_pending` 同时提交。其他扫码、手机、手选和管理员换绑入口无法消费订单。服务重启后由超管重试，无须重绑。
+2. 事务外重读 M1，接待证据只在 5 分钟内有效。遇到 84061 等成员跳过时逐户完整分页补证。临时中断或部分请求失败进入 `retryable`，保留绑定。M1 实例、原客户、主责、接待关系或业务版本发生变化时整包暂停为 `stale`，重新计算后须由超管明确授权。
+3. 事务二复验开关、原授权、任期、真实绑定 ID 与冻结范围。交接更新主责、企微归属和档案待核标记。提交前再次读取本地 M1，核验失败回滚整包。仅清理真正空的队列。审计、`wecom-claim-receipts` 回执和 `completed` 同事务提交。无模型调用，无飞书档案权限调整，不追记历史业绩。
+4. 过期 `expired`、取消 `cancelled`、被离职、正式删除成员或解绑取代的 `superseded` 均不可重试。关开关停止新授权和执行，不延长未到期预约，不撤销已完成的业务。新绑定来源按真实绑定 ID 持久保存。新建卡的实际添加时间早于生效时间、暂定、冲突或无法证明同一绑定时进入待核队列。已有卡沿用原归属保护。
+
+沿用办公错误码，参数不符返回 400 `INVALID_INPUT`，失去登录返回 401 `LOGIN_REQUIRED`，无权办理返回 403 `ACCESS_DENIED` 或原销售撤权码，未开启或找不到订单返回 404 `NOT_FOUND`，试点保护、证据不足、过期或版本冲突返回 409 `CONFLICT`。已绑定后的业务结果以订单状态为准。
+
+### V3 第四期 · 在职公司工作号换人（功能分支，未部署）
+
+仅字符串 `DSH_SALES_WECOM_SEAT_REASSIGN=1` 开启，默认关闭。公司正在单接待试点或处于 `guardOnly` 时禁止办理。销售超级管理员在「员工与权限 → 公司企微工作号」选择在用已核验的工作号和另一位本公司在职销售。预览和授权需要有效的管理会话，开关独立于目录同步、退役和预授权领号。企业、租户和绑定取自服务端。
+
+| 办公接口 | 输入与返回 |
+| --- | --- |
+| `GET /office-api/admin/wecom-reassignments` | 返回本公司的换人记录 `orders`，含状态、有效期、影响摘要及已完成回执。不展示未提交的准备单。 |
+| `POST /office-api/admin/wecom-reassignments/prepare` | 提交 `userId`、`toEmployeeId`，可传 `fromEmployeeId` 核对原使用人。`clearCustomAlias` 默认 false。也可传失效范围单的 `id`、`version` 重新计算。返回新准备单的 `id`、`version` 和影响。 |
+| `POST /office-api/admin/wecom-reassignments/authorize` | 原预览超管只传 `id`、`version`、与预览一致的布尔值 `clearCustomAlias` 及必要的确认项。有永久清理时须 `acceptCoachLoss: true`，无剩余已核验号时须 `acceptLastAccount: true`。 |
+| `POST /office-api/admin/wecom-reassignments/cancel` | 只传 `id`、`version`，取消未完成换人。 |
+| `GET /office-api/me`、`POST /office-api/wecom/start`、`GET /office-api/wecom/finish` | 指定接手人从 `wecomReassignments` 读取本人任务，只提交 `{"reassign":{"id":"…","version":2}}`。用指定公司号扫码一次，沿用办公回跳票据、原浏览器证明和飞书会话。回跳页按本人服务端状态提示，只有 `completed` 才展示实际转交数。 |
+
+- 预览的 `transferable` 等于 `activeCustomers` 加 `historicalHold`。逐户核对索引与卡片主责、企微归属、企业和成员、规范客户键及租户。异常、已移除、本地卡、试点卡、待交接或冲突记录列入 `anomalies` / `excluded`，按 `breakdown` 分组，保留原状。另列未完计划 `openPlans`、档案绑定 `archives`、原员工剩余主号 `primary`、末号风险 `lastAccount` 和自定义别名 `customAlias`。
+- 释放绑定清理原员工该号的私人军师记录。客户换主责还会触发 `coach_chat_transfer`，清除转交客户的全部军师记录，含电脑无绑定和其他工作号。两者按记录去重，`coachTurns` 与 `removedCoachTurns` 相等，不迁移给接手人。同范围识别中和有效待确认截图按批去重，`pendingScreenshots` 非零阻断授权与完成。
+- `wecom-seat-reassignments` 保存 `preparing` 和 `authorized`，两阶段分别有效 30 分钟，`expiresAt` 为整数毫秒。授权后原人继续办理和接收新客。工作号仅防止其他绑定、领号和换人，不计入离职待接管。优先顺序为正式离职撤权、企微正式删除成员、在职换人、普通绑定与认领。离职、正式删除、原号解绑在撤权事务内将相关未完成单置为 `superseded`，关开关仍执行。到期 `expired`、取消 `cancelled` 和被取代单不可扫码执行。
+- 企微核验在事务外进行。扫码完成在一次 SQLite 写事务内复验开关、公司策略、本人飞书及销售会话、超管资格、三方销售任期、原绑定和正式接管锁。重算客户、计划、档案、军师、截图、剩余号和别名版本。新增客户或范围变化整单转 `stale`，原号与客户保持原状，超管重新预览授权后再扫码。客户端不得提交客户清单、计数或交接来源。
+- 成功时统一使用同一毫秒的 ISO 时间 `T`，原号 `unbound_at`、新号 `bound_at`、每户 `handoff.at`、回执 `effectiveAt` 相等。仅撤销旧绑定的移动会话、交换码和在途流，优先保留双方其他已核验主号。原获客人和原添加成员保留，客户主责与企微归属转给接手人，写入 `archiveReview`，飞书权限另核。仅明确选中清除且别名及更新时间仍匹配时清空显示名。
+- `wecom-binding-origins` 保存新绑定来源，早于 T 的迟到新卡进入待核。`wecom-seat-reassignment-receipts` 按单保存 `orderId`、`effectiveAt`、`oldBindingId`、`newBindingId`、`transferred`。重复完成返回原回执。关开关停止新单和待办执行，原有期限不延长，已完成业务、历史池及历史日报任期规则永久保留。
+- 沿用办公错误码。参数错误返回 400 `INVALID_INPUT`，登录失效返回 401 `LOGIN_REQUIRED`，资格不足返回 403 `ACCESS_DENIED`，未开启或找不到订单返回 404 `NOT_FOUND`，范围、在途截图或确认冲突返回 409 `CONFLICT`。OAuth 完成沿用 303 回跳。
+
+### 历史沉睡池兼容（永久生效）
+
+服务端在原 `handoff` 事件上记录 `handoffKind`。仅 `account-inventory-claim` 及 `account-seat-reassign` 不唤醒历史客户。连续静默交接仍保留历史池，普通交接、真实跟进、尝试、触达、新关系、材料、计划和成交按原规则唤醒。撤销事件不生效。客户列表、4A、4B、老板看板和大脑检索沿用同一判定。关开关和重启不改变已保存的标记，不修改历史名单。归属差异核对仍未开放。
+
+### 日报授权（永久生效）
+
+按北京时间前日 22:00 至当日 22:00 的左闭右开窗口核对已验证任期 `[bound_at, unbound_at)`、当前销售资格和实际经办证据。覆盖 `receipt`、`reviewRows`、`personnel-preview`、`deal-details` 以及 `daily-upload`、`daily-confirm-upload`、`daily-finalize`、`daily-withdraw`。当前持号人不继承前任历史回执。归属断档、冲突或经办依据不足时不开放个人整号权限。获客、有效沟通、录音或核实通话、成交和收款共同判定 `mixedOperators`。同日多人经办时保留个人事实统计，整号混合回执仅在获准的公司范围内可读。自动上传与全员补传保留系统范围，继续遵守手工定版和撤回锁。飞书写入前复验权限、上传目标与业务版本。
+
+### V3 第五期 · 客户归属差异核对（功能分支，未部署）
+
+两个开关默认均为 `0`，仅字符串 `1` 开启，互不授权。
+
+| 开关 | 范围 |
+|---|---|
+| `DSH_SALES_WECOM_OWNERSHIP_REVIEW` | 本公司在职销售超级管理员的管理会话可在「员工与权限」核对。启用时 `admin/employees` 返回 `salesSetup.ownershipReview=true`。关闭后两个新接口返回 404。 |
+| `DSH_SALES_WECOM_TRANSFER_CHECK_JOB` | 每 30 分钟核验候选回执，要求允许自动任务且沙箱关闭。关闭只停定时查询，保留面板开关控制的手动核验。独立于原企微客户轮询。 |
+
+| 接口 | 行为 |
+|---|---|
+| `GET /office-api/admin/wecom-ownership-review` | 无参数，返回 `reviewEnabled`、`jobEnabled`、`available`、`corpId`、七项 `summary`、脱敏 `items` 和 `lastCheck`。只读取本地工作台和 M1，不查询企微。 |
+| `POST /office-api/admin/wecom-ownership-review/check` | 提交空对象。仅按候选原号和目标号组合查询企微在职接替回执及实际接待人，返回更新后的面板。与后台任务互斥，沙箱内暂停。核验失败时不提供确认按钮。 |
+
+按本公司企微客户卡逐户唯一分类，身份冲突不展示客户或人员信息。
+
+| 分类 | 处理 |
+|---|---|
+| `aligned` | 当前主责、已核验工作号与唯一活动关系一致，无需操作。 |
+| `multipleValid` | 本人工作号仍在接待，另有其他公司号共同接待。正常共存，不列为异常。 |
+| `transferCandidate` | 原号不再接待，唯一活动号绑定另一名在职销售。两端绑定、资格与客户均无冲突，仍须核验。 |
+| `missingEvidence` | 无活动关系、存在 `unknown_missing`、M1 不可用、完整扫描超过五分钟、部分扫描或该户依据不全。等待恢复。 |
+| `unboundTarget` | 唯一接待号缺少有效销售绑定，按需另走工作号核验与认领。 |
+| `protectedWon` | 成交终态、成交阶段或已确认成交单，独立处理。 |
+| `manualConflict` | 身份或租户冲突、原号不匹配且有多个接待人、待交接或接管等，人工核对。 |
+
+M1 以只读连接和 `query_only` 快照读取，不写 `intake_ledger`、`master_meta` 或消费游标。进线消费不执行交接。面板和定时、手动核验均不调用 `scope.viewed()`，不产生 `customer_view_audit`，不写客户。核验只在工作台 `wecom-ownership-review-state` 保存摘要、核验时间与状态，不存回执原文、客户姓名或外部联系人编号。网络请求在写事务外完成，配置、权限或候选版本改变时丢弃在途结果。
+
+仅回执符合的候选可点击单户确认。面板携带 `customerId`、`version`、`reviewKey`、`corpId`、`from`、`to`、`mode=active` 调用原 `POST /office-api/admin/transfer/check`，取得绑定本次核对的五分钟 `confirmation` 后，连同原参数提交 `POST /office-api/admin/transfer/confirm`。仅对所选客户按原规则留痕。两次均实时查询回执和接待人，复核当前客户版本、双方资格和绑定、M1 关系、成交和交接保护。缓存不能代替复验。无法确认时保留原主责，无批量改派入口。成功后沿用原交接和私人军师记录清理规则，档案权限另验。原工作号组合查询仍可独立使用。
+
+离线 `scripts/audit-sales-intake.mjs` 在原输出中增加 `counts.ownershipReview`，以副本采集时刻计算七类总数，不导出明细。离线只能核对副本可见的岗位授权，运行配置独立授予的资格须在管理端复验。
+
 ## 日报与看板
 
 调岗、离职与工作号接管后的公司历史数、原经办人与匿名归属规则见[全公司历史业绩与在岗范围](sales-v4-intake.md#全公司历史业绩与在岗范围)。

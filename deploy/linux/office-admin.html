@@ -360,6 +360,11 @@
     .check-tools { display:flex; align-items:center; flex-wrap:wrap; gap:10px; margin:0 0 18px; padding:14px 16px; border:1px solid var(--line);
       background:linear-gradient(108deg,var(--blue-soft),transparent 70%); border-radius:12px; }
     .check-tools .copy { flex:1; min-width:180px; }
+    .ownership-counts { display:grid; grid-template-columns:repeat(auto-fit,minmax(128px,1fr)); gap:8px; margin:12px 0; }
+    .ownership-counts > div { display:grid; gap:6px; background:var(--surface); color:var(--mute); padding:12px; border-radius:10px; }
+    .ownership-counts b { font-size:21px; font-variant-numeric:tabular-nums; color:var(--heading); }
+    .ownership-counts .candidate { background:var(--amber-soft); color:var(--amber); }
+    .ownership-counts .normal b { color:var(--green); }
     .check-tools b { display:block; font-size:14px; margin-bottom:4px; }
     .check-tools .btn { background:var(--bg); }
     .check-tools .btn.primary { background:var(--blue); color:white; border-color:var(--blue); }
@@ -1139,6 +1144,71 @@ const reviewLabels = {
         (item.review ? '　接待关系待核' : '');
     }
 
+    const claimPath = '/office-api/admin/wecom-claims';
+    const claimStates = { authorized:'待扫码', bound_pending:'已绑定，待执行', completed:'已承接',
+      retryable:'已绑定，待重试', stale:'范围已变，待重新授权', cancelled:'已取消', expired:'已过期', superseded:'已失效' };
+    const claimRef = ({id,version}) => ({id,version});
+    const claimOpen = o => ['authorized','bound_pending','retryable'].includes(o.status);
+    async function claimAction(action, order, dialog) {
+      if (loading || writing || failed.me) return notice('请等待管理资料更新。',false);
+      writing = true;
+      syncStatus();
+      try {
+        const result = await api(claimPath+'/'+action,claimRef(order));
+        notice(result.status==='completed' ? '已承接 '+result.receipt.transferred+' 位客户。' : claimStates[result.status],
+          ['completed','authorized','cancelled'].includes(result.status));
+      } catch (error) {
+        notice(error.name==='TimeoutError' ? '提交结果待核实，请查看订单状态。' : error.message,false);
+      } finally {
+        dialog?.close();
+        writing = false;
+        syncStatus();
+        await load();
+      }
+    }
+    function prepareClaim(row, prior) {
+      const {dialog,content} = openReview('预授权 · '+row.name+'（'+row.userId+'）',
+        prior?.bound ? '已核验的绑定保持不变。授权后立即复核并承接本次范围。' :
+          '指定员工在 30 分钟内用该工作号扫码后自动承接。新增客户不会加入本次授权。');
+      const picker = staffSelect(prior?.employeeId);
+      picker.disabled = Boolean(prior);
+      const result = el('div',{role:'status'});
+      const reasons = {identity:'身份或归属异常',handover:'交接或接待冲突',paused:'暂停接待',deal:'已成交',
+        cleanup:'数据清理风险',screenshot:'截图待处理',evidence:'接待依据不足'};
+      let revision = 0;
+      async function refresh() {
+        const mine = ++revision;
+        result.replaceChildren();
+        if (!picker.value) return;
+        result.textContent = '正在核对存量和企微接待关系…';
+        try {
+          const p = await api(claimPath+'/prepare',prior ? claimRef(prior) : {userId:row.userId,employeeId:picker.value});
+          if (mine !== revision || !dialog.open) return;
+          const detail = Object.entries(p.breakdown).filter(([,n])=>n).map(([k,n])=>reasons[k]+' '+n).join('，');
+          result.replaceChildren(el('p',{},'可承接 '+p.eligible+' 位，排除 '+p.excluded+' 位。'+detail),
+            el('p',{class:'muted'},'关联档案 '+p.archives+' 份，计划及任务记录 '+p.plans+' 条。飞书权限需单独核对。'),
+            el('button',{class:'btn primary',disabled:!p.eligible,onclick:()=>claimAction('authorize',p,dialog)},
+              prior ? '重新授权承接' : '指定并授权承接'));
+        } catch (error) { if (mine === revision) result.textContent = error.message; }
+      }
+      picker.addEventListener('change',refresh);
+      content.append(picker,result);
+      if (prior) refresh();
+    }
+    function claimHistory() {
+      if (!state.claims?.length) return [];
+      return [el('section',{'aria-label':'预授权记录'},el('h3',{},'工作号预授权'),
+        state.claims.map(o=>el('div',{class:'ops'},
+          el('b',{},o.name+'（'+o.userId+'）'),
+          el('span',{},state.employees.find(e=>e.id===o.employeeId)?.name || '原员工'),
+          dotStatus(o.replaced?'已重新授权':claimStates[o.status],o.status==='completed'?'g':claimOpen(o)?'a':''),
+          el('span',{class:'muted'},(o.receipt?.transferred ?? o.eligible)+' 位 · '+when(o.authorizedAt)+' 授权'+
+            (claimOpen(o)?' · '+when(o.expiresAt)+' 到期':'')),
+          claimOpen(o) && el('button',{class:'btn',onclick:()=>claimAction('cancel',o)},'取消授权'),
+          ['bound_pending','retryable'].includes(o.status) && el('button',{class:'btn primary',onclick:()=>claimAction('retry',o)},'重试承接'),
+          o.status==='stale' && !o.replaced && el('button',{class:'btn',onclick:()=>prepareClaim(o,o)},'复核并重新授权'))))];
+    }
+
     function unclaimedView() {
       const rows = state.unclaimed.filter(row => state.showIgnored || !row.ignored);
       const pilot = state.singleReception;
@@ -1168,6 +1238,9 @@ const reviewLabels = {
             el('td', { 'data-l': pilot ? '待核原因' : '发现时间' }, pilot ? reason : when(row.discoveredAt)),
             el('td', { 'data-l': '指派给员工' }, pilot && !state.rights?.manageManagers ? '由销售超管核对' : row.ignored ? el('div', { class: 'ops' }, dotStatus('已忽略', ''),
               el('button', { class: 'btn', onclick: () => act('/office-api/admin/unclaimed/restore', { userId: row.userId }, '已恢复，可以重新指派。') }, '恢复')) : el('div', { class: 'ops' },
+              state.claims && !row.boundEmployeeId && !row.customerOnly &&
+                !state.claims.some(o=>o.userId===row.userId && claimOpen(o)) &&
+                el('button',{class:'btn primary',disabled:!!failed.employees,onclick:()=>prepareClaim(row)},'预授权承接'),
               claimable ? picker : el('span',{class:'muted'},conflict?'请先到员工与权限复核':'请先由销售本人扫码核验'),
               claimable && el('button', { class: 'btn primary', disabled:!!failed.employees, onclick: async () => {
                 const name = (picker.selectedOptions[0]?.textContent || '').split(' · ')[0];
@@ -1270,6 +1343,189 @@ const reviewLabels = {
         await act('/office-api/admin/reception/confirm',{...change,preview:p.preview,reason:reason.value.trim()},'接待号已更新，原客户保持不变。');
       } catch (error) { notice(error.message,false); }
     }
+    const seatPath = '/office-api/admin/wecom-reassignments';
+    function prepareSeat(row,prior) {
+      const from = prior?.fromEmployeeId || row.employeeId;
+      const {dialog,content} = openReview('在职换人 · '+row.userId,
+        (state.employees.find(p=>p.id===from)?.name || '原使用人')+' 在扫码前仍可正常接待。接手人须在授权后 30 分钟内扫码，影响变化时整单暂停。');
+      const picker = staffSelect(prior?.toEmployeeId,from);
+      const clear = el('input',{type:'checkbox'});
+      clear.checked = prior?.clearCustomAlias === true;
+      const result = el('div',{role:'status'});
+      let revision = 0;
+      async function preview() {
+        const mine = ++revision;
+        result.replaceChildren();
+        if (!picker.value) return;
+        result.textContent = '正在核对客户、档案和清理范围…';
+        try {
+          const p = await api(seatPath+'/prepare',{userId:row.userId,fromEmployeeId:from,
+            toEmployeeId:picker.value,clearCustomAlias:clear.checked});
+          if (mine!==revision || !dialog.open) return;
+          const loss = el('input',{type:'checkbox'}), last = el('input',{type:'checkbox'});
+          const reasons = {identity:'身份或归属不符',inactive:'已移除或非在用',handover:'交接或冲突待核'};
+          const detail = Object.entries(p.breakdown).map(([key,n])=>reasons[key]+' '+n+' 户').join('，');
+          const submit = el('button',{class:'btn primary',onclick:async()=>{
+            if (mine!==revision || submit.disabled) return;
+            dialog.close();
+            await act(seatPath+'/authorize',{...claimRef(p),clearCustomAlias:p.clearCustomAlias,
+              acceptCoachLoss:loss.checked,acceptLastAccount:last.checked},'已授权，请接手人用指定工作号扫码。');
+          }},'确认指定并授权换人');
+          const validate = () => { submit.disabled = Boolean(p.pendingScreenshots ||
+            p.removedCoachTurns && !loss.checked || p.lastAccount && !last.checked); };
+          loss.addEventListener('change',validate);
+          last.addEventListener('change',validate);
+          validate();
+          result.replaceChildren(
+            el('p',{},'转交 '+p.transferable+' 户（跟进池 '+p.activeCustomers+'，历史保留 '+p.historicalHold+'）。异常排除 '+p.anomalies+' 户。'+detail),
+            el('p',{},'未完计划 '+p.openPlans+' 项，档案绑定 '+p.archives+' 份，飞书权限另行核对。'),
+            el('p',{},'原使用人剩余主号 '+(p.primary?.userId || '无')+'。自定义别名 '+(p.customAlias || '无')+
+              (p.clearCustomAlias?'，扫码后清除。':'，保持不变。')),
+            el('p',{},'涉及私人军师记录 '+p.coachTurns+' 条（按原号和转交客户去重，含电脑和其他号）。待处理截图 '+p.pendingScreenshots+' 批。'),
+            ...(p.removedCoachTurns ? [el('p',{},el('label',{},loss,' 确认永久清除 '+p.removedCoachTurns+' 条军师记录，无法恢复'))] : []),
+            ...(p.lastAccount ? [el('p',{},el('label',{},last,' 确认转出最后一个已核验工作号，原使用人将无法接待'))] : []),
+            ...(p.pendingScreenshots ? [el('p',{},'请先处理截图。'),el('button',{class:'btn',onclick:preview},'重新预览')] : []),submit);
+        } catch (error) { if (mine===revision) result.textContent=error.message; }
+      }
+      picker.addEventListener('change',preview);
+      clear.addEventListener('change',preview);
+      content.append(picker,el('p',{},el('label',{},clear,' 同时清除旧自定义别名')),result);
+      if (prior) preview();
+    }
+    function seatHistory(people) {
+      if (!state.seats?.length) return null;
+      return el('section',{class:'check-tools'},el('b',{},'在职换人记录'),
+        el('div',{class:'copy'},state.seats.map(o=>el('div',{class:'ops'},
+          el('span',{},o.userId+' · '+(people.get(o.fromEmployeeId)||'原使用人')+' → '+(people.get(o.toEmployeeId)||'接手人')),
+          dotStatus(o.status==='completed'?'已转交 '+o.receipt.transferred+' 户':claimStates[o.status],o.status==='completed'?'g':'a'),
+          o.status==='authorized' && el('span',{class:'muted'},when(o.expiresAt)+' 到期'),
+          ['authorized','stale'].includes(o.status) && el('button',{class:'btn',onclick:()=>
+            act(seatPath+'/cancel',claimRef(o),'已取消换人。')},'取消换人'),
+          o.status==='stale' && el('button',{class:'btn',onclick:()=>prepareSeat(o,o)},'复核并重新授权')))));
+    }
+    async function retireWorkAccount(account, employee) {
+      const reason = el('select',{'aria-label':'退役原因'},
+        el('option',{value:''},'选择退役原因'),
+        el('option',{value:'voluntary_deprecated'},'主动弃用'),
+        el('option',{value:'confirmed_deleted'},'已确认注销（需企微删除回执）'));
+      const note = el('input',{maxlength:200,placeholder:'请填写核实依据','aria-label':'核实依据'});
+      const label = employee+' · '+account.userId;
+      if (!await confirmBox('退役 '+label,'仅移除这个工作号的绑定和访问权限。客户主责与历史业绩保留。',
+        '预览影响',el('div',{class:'ops'},reason,note))) return;
+      const change = { employeeId:account.employeeId, corpId:account.corpId, userId:account.userId,
+        reason:reason.value, note:note.value.trim() };
+      if (!change.reason || !change.note) return notice('请选原因并填写核实依据。',false);
+      try {
+        const p = await api('/office-api/admin/wecom-retirement/preview',change);
+        const info = '跟进池 '+p.activeCustomers+' 户，历史保留 '+p.historicalHold+' 户，未完计划 '+p.openPlans+
+          ' 项，档案绑定 '+p.archives+' 份，涉及军师记录 '+p.coachTurns+' 条。待处理截图 '+p.pendingScreenshots+' 批。';
+        const loss = el('input',{type:'checkbox'}), last = el('input',{type:'checkbox'});
+        const summary = el('div',{},el('p',{},info),
+          p.primary && el('p',{},'保留主号 '+p.primary.name+'（'+p.primary.userId+'）'+(p.primary.verified?'':'，待核验')),
+          p.removedCoachTurns>0 && el('label',{},loss,' 确认永久清除该绑定的 '+p.removedCoachTurns+' 条军师记录'),
+          p.lastAccount && el('p',{},el('label',{},last,' 确认退役最后一个工作号。员工将无法用企微接待，旧客户仍归本人。')));
+        if (p.pendingScreenshots) {
+          await confirmBox(label, '请先处理在途或待确认截图，再重新预览。','知道了',summary);
+          return;
+        }
+        if (!await confirmBox('确认退役 '+label,'仅撤销此号会话、交换码和在途访问。','确认退役',summary)) return;
+        if (p.removedCoachTurns && !loss.checked || p.lastAccount && !last.checked)
+          return notice('未确认全部影响，未提交退役。',false);
+        await act('/office-api/admin/wecom-retirement/confirm',{...change,preview:p.preview,
+          acceptCoachLoss:loss.checked,acceptLastAccount:last.checked},'工作号已退役，客户归属保留。');
+      } catch (error) { notice(error.message,false); }
+    }
+    function workDirectoryView() {
+      const data = state.workDirectory;
+      const status = { active:'在用', disabled:'已禁用', inactive:'未激活', exited:'已退出',
+        missing_review:'缺失待核', deleted:'已删除', unknown:'待核实' };
+      const people = new Map(state.employees.map(p=>[p.id,p.name]));
+      return el('details',{},el('summary',{},'公司企微工作号 · '+data.items.length+' 个'),
+        seatHistory(people),
+        el('div',{class:'check-tools'},el('div',{class:'copy'},data.breaker ?
+          '上次同步异常，已保留旧观测。请核对应用权限、成员范围与配置。' : '未绑定的工作号仅供核对，不会自动分配。'),
+          data.syncEnabled && el('button',{class:'btn',onclick:()=>act('/office-api/admin/wecom-directory/sync',{},'已完成目录检查。')},'同步目录')),
+        el('div',{class:'scroll'},el('table',{class:'stack'},
+          el('thead',{},el('tr',{},['企微姓名与账号','企微别名','目录状态','使用人','操作'].map(t=>el('th',{},t)))),
+          el('tbody',{},data.items.map(a=>{
+            const employee = a.employeeId ? people.get(a.employeeId) || '使用人待核' : '未绑定';
+            return el('tr',{},
+              el('td',{'data-l':'企微姓名与账号'},el('b',{},a.liveName || a.name),el('div',{class:'muted'},a.userId)),
+              el('td',{'data-l':'企微别名'},a.liveAlias || '—',
+                a.customAlias && el('div',{class:'muted'},'自定义 · '+a.customAlias)),
+              el('td',{'data-l':'目录状态'},dotStatus(status[a.directoryStatus] || '待核实',a.directoryStatus==='active'?'g':'a'),
+                el('div',{class:'muted'},when(a.lastCheckedAt))),
+              el('td',{'data-l':'使用人'},employee+(a.primary?' · 主号':'')),
+              el('td',{'data-l':'操作'},
+                state.seats && a.employeeId && !state.seats.some(o=>o.userId===a.userId && o.status==='authorized') &&
+                  state.employees.find(p=>p.id===a.employeeId)?.wecomAccounts?.some(b=>b.userId===a.userId &&
+                    b.status==='active' && b.bindingStatus==='verified') &&
+                  el('button',{class:'btn',onclick:()=>prepareSeat(a)},'在职换人'),
+                data.retireEnabled && a.employeeId && el('button',{class:'btn quiet',onclick:()=>retireWorkAccount(a,employee)},'退役')));
+          })))));
+    }
+    const ownershipPath='/office-api/admin/wecom-ownership-review';
+    async function checkOwnership(row) {
+      if (loading || writing || !ready || failed.me) return notice('请等待管理资料刷新。',false);
+      writing=true;
+      syncStatus();
+      let submitting=false;
+      try {
+        if (!row) {
+          const {lastCheck:c}=await api(ownershipPath+'/check',{});
+          notice('已核验 '+c.checked+' 户，回执符合 '+c.confirmed+' 户，查询失败 '+c.failed+' 户。未变更主责。',!c.failed);
+        } else {
+          const {customerId,from,to,version,reviewKey}=row;
+          const pair={corpId:state.ownership.corpId,mode:'active',customerId,from,to,version,reviewKey};
+          const check=await api('/office-api/admin/transfer/check',pair);
+          const live=check.rows.find(r=>r.customerId===customerId && r.relation==='candidate');
+          if (!live?.confirmation) throw new Error('实时回执无法确认，未变更主责。请重新核验。');
+          submitting=true;
+          const result=await api('/office-api/admin/transfer/confirm',{...pair,confirmation:live.confirmation});
+          if (!result.ok || result.customerId!==customerId || result.ownerId!==row.receiverId) throw new Error();
+          notice(row.label+' 已移交至 '+to+'。请单独核验档案权限。');
+        }
+      } catch (error) {
+        notice(submitting && (!error.message || ['TimeoutError','TypeError'].includes(error.name)) ?
+          '提交结果暂时无法确认，请刷新核对，勿重复提交。' : error.message,false);
+      } finally {
+        writing=false;
+        syncStatus();
+        await load();
+      }
+    }
+    function ownershipView() {
+      const data=state.ownership;
+      const labels={aligned:'归属一致',multipleValid:'正常多号共存',transferCandidate:'待核转接候选',
+        missingEvidence:'接待证据不足',unboundTarget:'目标号未绑定',protectedWon:'成交保护',manualConflict:'人工核对'};
+      const people=new Map(state.employees.map(p=>[p.id,p.name]));
+      const account=(owner,user)=>user ? (people.get(owner) || '待核')+' · '+user : '—';
+      const checks={confirmed:'上次核验符合',unconfirmed:'未能确认',unavailable:'查询失败'};
+      const rows=data.items.filter(r=>r.category==='transferCandidate');
+      const others=data.items.filter(r=>!['aligned','multipleValid','transferCandidate'].includes(r.category));
+      const table=list=>el('div',{class:'scroll'},el('table',{class:'stack'},
+        el('thead',{},el('tr',{},['客户','当前主责与工作号','目标与工作号','核对结果','操作'].map(t=>el('th',{},t)))),
+        el('tbody',{},list.map(r=>el('tr',{},
+          el('td',{'data-l':'客户'},r.label),
+          el('td',{'data-l':'当前主责'},account(r.ownerId,r.from)),
+          el('td',{'data-l':'目标'},account(r.receiverId,r.to)),
+          el('td',{'data-l':'核对结果'},r.category==='transferCandidate' ? checks[r.checkState] || '待核验' : labels[r.category]),
+          el('td',{'data-l':'操作'},r.category==='transferCandidate' && r.checkState==='confirmed' && r.reviewKey ?
+            el('button',{class:'btn primary',onclick:()=>checkOwnership(r)},'确认移交给 '+(people.get(r.receiverId) || r.to)) : '—'))))));
+      const last=data.lastCheck;
+      return el('details',{open:true},el('summary',{},'客户归属差异核对'),
+        el('div',{class:'ownership-counts'},Object.entries(labels).map(([key,label])=>
+          el('div',{class:['aligned','multipleValid'].includes(key)?'normal':key==='transferCandidate'?'candidate':''},
+            label,el('b',{},String(data.summary[key]))))),
+        el('div',{class:'check-tools'},el('div',{class:'copy'},
+          el('b',{},data.available?'归属一致和正常多号共存无需处理。核验回执不会移交客户。':'M1 完整轮询暂不可用，请等待证据恢复。'),
+          el('div',{class:'muted'},'定时核验已'+(data.jobEnabled?'开启':'关闭')+' · '+
+            (last?'上次核验 '+when(last.checkedAt)+'，符合 '+last.confirmed+' 户，查询失败 '+last.failed+' 户':'尚未核验'))),
+          el('button',{class:'btn',disabled:!data.available || !rows.length,onclick:()=>checkOwnership()},'核验接替回执')),
+        rows.length>0 && el('p',{class:'muted'},'点击确认移交将实时复验并立即更换该户主责，清除该户私人军师记录。档案权限需另行核验。'),
+        rows.length>0 && table(rows),
+        others.length>0 && el('details',{},el('summary',{},'需另行核对或等待证据 · '+others.length+' 户'),table(others)));
+    }
     function employeesView() {
       const rows = visibleEmployees();
       const setup=state.salesSetup;
@@ -1280,7 +1536,8 @@ const reviewLabels = {
         !setup.binding.enabled && '企微网页扫码待配置，请核对'+setup.binding.missing.join('、')+'。已绑定工作号和飞书登录可继续使用。',
       ].filter(Boolean);
       const statusDot = status => status === 'active' ? dotStatus('在职', 'g') : status === 'disabled' ? dotStatus('已离职', '') : dotStatus(status || '未知', 'a');
-      return [...(hints?.length ? [el('div',{class:'check-tools'},el('div',{class:'copy'},
+      return [...(state.ownership ? [ownershipView()] : []),
+        ...(state.workDirectory ? [workDirectoryView()] : []), ...(hints?.length ? [el('div',{class:'check-tools'},el('div',{class:'copy'},
         el('b',{},'销售入职检查'),hints.map(text=>el('div',{class:'muted'},text))))] : []),
         el('div', { class: 'scroll' }, rows.length ? el('table', { class: 'stack staff-table' },
         el('thead', {}, el('tr', {}, ['员工与主部门', '公司状态', '岗位与权限', '企微工作号'].map(text => el('th', {}, text)))),
@@ -1409,7 +1666,7 @@ const reviewLabels = {
           [['all','全部',off.length],['pending','进行中',open-alerts],['failed','失败',alerts],['done','完成',off.length-open]].map(([key,label,n]) =>
             el('button',{type:'button','aria-pressed':String(state.offFilter===key),onclick:()=>{state.offFilter=key;render();}},label+' '+n))));
       }
-      const content = state.tab === 'takeovers' ? takeoverView() : state.tab === 'offboarding' ? offboardingView() : state.tab === 'unclaimed' ? unclaimedView() : employeesView();
+      const content = state.tab === 'takeovers' ? takeoverView() : state.tab === 'offboarding' ? offboardingView() : state.tab === 'unclaimed' ? [...claimHistory(),...unclaimedView()] : employeesView();
       view.replaceChildren(...(state.tab==='offboarding' && state.salesAccess ? [reviewTools()] : []), ...[content].flat());
     }
     const resources = [
@@ -1477,6 +1734,26 @@ const reviewLabels = {
       state.salesPolicy = current.employees?.salesPolicy;
       state.wecomCorpId = current.employees?.wecomCorpId;
       state.salesSetup = current.employees?.salesSetup;
+      state.ownership = null;
+      if (state.salesSetup?.ownershipReview && current.me?.roles?.sales==='admin') {
+        try { state.ownership = await api(ownershipPath); }
+        catch (error) { failed.ownership = '客户归属差异核对 · '+error.message; }
+      }
+      state.claims = null;
+      if (state.salesSetup?.preauthorizedClaim && current.me?.roles?.sales==='admin') {
+        try { state.claims = (await api(claimPath)).orders; }
+        catch (error) { failed.claims = '预授权 · '+error.message; }
+      }
+      state.seats = null;
+      if (state.salesSetup?.seatReassignment && current.me?.roles?.sales==='admin') {
+        try { state.seats = (await api(seatPath)).orders; }
+        catch (error) { failed.seats = '在职换人 · '+error.message; }
+      }
+      state.workDirectory = null;
+      if (state.salesSetup?.workDirectory && current.me?.roles?.sales === 'admin') {
+        try { state.workDirectory = await api('/office-api/admin/wecom-directory'); }
+        catch (error) { failed.directory = '企微工作号 · '+error.message; }
+      }
       state.singleReception = Boolean(state.salesSetup?.singleReception || current.unclaimed?.singleReception);
       state.employees = current.employees?.employees || [];
       state.unboundHrAccounts = current.employees?.unboundHrAccounts || [];

@@ -328,6 +328,8 @@ test('team, explicit roster, review scopes and tenant keep rows and metadata sco
 test('F16 昨日日报按有业务的绑定号查回执，只提示缺交号的显示名', async t => {
   const f = setup(t), yesterday = '2026-12-09';
   const enteredAt = yesterday + 'T10:00:00+08:00';
+  // The two accounts were already verified when yesterday's business occurred.
+  f.write(db => db.prepare('UPDATE employee_wecom_accounts SET bound_at=? WHERE employee_id=?').run(enteredAt,f.seller.id));
   const active = (id, corpId, memberId) => f.customer(weComCustomerId(corpId, id), f.seller, { enteredAt,
     wecom: { corpId, memberId, externalId: id } });
   const alerts = async () => (await f.board()).alerts.filter(a => a.id.startsWith('radar:daily:'));

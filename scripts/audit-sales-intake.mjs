@@ -8,6 +8,8 @@ import { createCustomerAccess } from '../sales-inbox/modules/mobile-api/customer
 import { businessTimezone, validBusinessDate } from '../sales-inbox/business-clock.mjs';
 import { acquisitionKind, intakeDay, ledgerMethod, reconcileAdditions } from '../sales-inbox/modules/intake-master/acquisition.mjs';
 import { bindingAt } from '../sales-inbox/modules/intake-master/facts.mjs';
+import { ownershipDiff, ownershipEvidence } from '../sales-inbox/modules/intake-master/ownership-review.mjs';
+import { createSalesPolicy } from '../sales-inbox/sales-access-policy.mjs';
 import { validWeComId, weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
 
 const tally = (rows, field) => Object.fromEntries([...Map.groupBy(rows, row => row[field])].map(([k,v]) => [k,v.length]));
@@ -68,7 +70,9 @@ export function auditSalesIntake(core, m1, manifest, salt) {
   const token = (...parts) => createHmac('sha256', salt).update(JSON.stringify([tenant, corpId, ...parts])).digest('hex').slice(0, 24);
   const scope = { company: token('company'), from, through, timezone: businessTimezone, cutoff: '22:00',
     workbench: source(manifest.workbench), intake: source(manifest.intake) };
-  const storage = { read: fn => fn(core) };
+  const storage = { read: fn => fn(core), doc: namespace => ({
+    get: key => JSON.parse(core.prepare('SELECT body FROM documents WHERE namespace=? AND key=?').get(namespace,key)?.body ?? 'null')
+  }) };
   const people = new Map(core.prepare('SELECT id,feishu_tenant FROM people').all().map(p => [p.id, p.feishu_tenant]));
   const { companyProof } = createCustomerAccess({ storage, configuredCorps: () =>
     manifest.verifiedCompany === true ? [corpId] : [] }).snapshot({
@@ -84,6 +88,16 @@ export function auditSalesIntake(core, m1, manifest, salt) {
     ${provisional ? 'time_provisional' : '0 AS time_provisional'},
     friend_status FROM intake_ledger WHERE corp_id=? ORDER BY customer_id,entered_at,follow_userid`).all(corpId);
   const relations = Map.groupBy(ledger, r => r.customer_id);
+  // Only grants visible in the closed snapshot can be verified offline. Never load runtime config.
+  const policy = createSalesPolicy({storage,office:{}});
+  const ownershipReview = ownershipDiff(core,{tenant,corp:corpId,companyProof,
+    cards:Array.from(cards,([id,body])=>({id,body})),now:Date.parse(scope.workbench.capturedAt),
+    evidence:ownershipEvidence(m1,corpId,Date.parse(scope.intake.capturedAt),ledger),
+    eligible:id=>{
+      const person = core.prepare('SELECT * FROM people WHERE id=?').get(id);
+      const access = core.prepare('SELECT roles FROM people_access WHERE person_id=?').get(id);
+      return policy.resolve(person,access && JSON.parse(access.roles)).plugins.sales;
+    }}).summary;
   const customers = [];
   for (const [id, card] of cards) {
     const { memberId } = card.wecom;
@@ -165,7 +179,7 @@ export function auditSalesIntake(core, m1, manifest, salt) {
   return { scope, rollback: rollbackExposure(core, tenant, corpId),
     queues:transferBacklog(core,m1,tenant,corpId), counts: { customers: customers.length, access: tally(customers, 'decision'),
     review: tally(customers, 'review'), reasons: tally(customers, 'reason'),
-    alignment: tally(customers, 'alignment'), intakeOnly: intakeOnly.length,
+    alignment: tally(customers, 'alignment'), ownershipReview, intakeOnly: intakeOnly.length,
     archiveJobs: tally(customers, 'archiveJob'), additions: tally(inWindow, 'kind') },
     customers, intakeOnly, additions: inWindow, undated: rows.filter(r => !r.day) };
 }

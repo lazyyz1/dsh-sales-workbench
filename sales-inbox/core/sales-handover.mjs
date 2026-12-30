@@ -3,6 +3,7 @@ import { auditPerson } from '../people.mjs';
 import { validWeComId, weComCustomerId } from '../customer-keys.mjs';
 import { requireFreeAccount } from '../wecom-takeovers.mjs';
 import { handoffCustomer } from './customer-handoff.mjs';
+import { matchesTransferTime } from './transfer-results.mjs';
 import { RequestError } from './request-error.mjs';
 
 const signingKey = randomBytes(32);
@@ -51,17 +52,18 @@ export function salesHandover({ storage, rolesFor, localPerson, now, tenant, cor
       serviceAccount:{ userId:b.userId, name:b.name, takeoverAt }});
     return { ok:true, customerId:id, ownerId:updated.owner.id, archive:'review' };
   }
-  function confirmation(actor, row, result, to, until = now()+300000) {
+  function confirmation(actor, row, result, to, until = now()+300000, reviewKey) {
     if (result.relation !== 'candidate' || result.state !== 'done' || !result.takeoverAt) return;
     const { a,b,signature } = pair(row,to);
-    if (Date.parse(row.body.enteredAt)>result.takeoverAt+999) conflict();
-    if (![a,b].every(r=>Date.parse(r.boundAt)<=result.takeoverAt+999)) conflict();
-    return until+'.'+createHmac('sha256',signingKey).update(JSON.stringify([actor,signature,result.takeoverAt,until])).digest('hex');
+    if (!matchesTransferTime(result.takeoverAt,row.body.enteredAt,[a.boundAt,b.boundAt])) conflict();
+    const payload = [actor,signature,result.takeoverAt,until];
+    if (reviewKey) payload.push(reviewKey);
+    return until+'.'+createHmac('sha256',signingKey).update(JSON.stringify(payload)).digest('hex');
   }
-  function describe(actor, row, result, from, to) {
+  function describe(actor, row, result, from, to, reviewKey) {
     if (row.body.wecom.memberId !== from || result.relation !== 'candidate') return result;
     try {
-      const token = confirmation(actor,row,result,to);
+      const token = confirmation(actor,row,result,to,undefined,reviewKey);
       return { ...result, confirmation:token, ownerName:row.body.owner.name, receiverName:binding(to).person.name };
     } catch (error) {
       if (error.status !== 409) throw error;
@@ -73,7 +75,7 @@ export function salesHandover({ storage, rolesFor, localPerson, now, tenant, cor
     const until = Number(String(body.confirmation).split('.')[0]);
     if (row.body.wecom.memberId !== body.from || !result || result.customerId !== body.customerId ||
         !Number.isSafeInteger(until) || until<=now() || typeof body.confirmation !== 'string' ||
-        confirmation(actor,row,result,body.to,until) !== body.confirmation) conflict();
+        confirmation(actor,row,result,body.to,until,body.reviewKey) !== body.confirmation) conflict();
     const b = binding(body.to);
     const response = complete(row,b,actor,'在职企微接替已核实',result.takeoverAt);
     const prior = requests.get(key(body.customerId));
