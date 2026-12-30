@@ -1574,9 +1574,9 @@
           } }), button('完成', { onClick: () => setFilterOpen(false) }))));
       return h('section', { className: 'sales-visual', ref: shell },
         scheduleData?.due?.first && h('div', { className: 'sales-plan-alert', role: 'status' },
-          visIcon('clock'), '提醒已到 · ' + scheduleData.due.count + ' 件',
+          visIcon('clock'), '跟进提醒 · ' + scheduleData.due.count + ' 件',
           h('strong', null, scheduleData.due.first.customerName + ' · ' + scheduleData.due.first.title),
-          quietButton('查看任务', { onClick: () => open(scheduleData.due.first.customerId, scheduleData.due.first) })),
+          h('small', null, '白天已完成可点开登记'), quietButton('查看任务', { onClick: () => open(scheduleData.due.first.customerId, scheduleData.due.first) })),
         queue && h(PlanQueue, {
           key: [queue.bucket, queue.time, wecomAccount].join('/'),
           initial: { ...queue, wecomAccount },
@@ -2827,7 +2827,7 @@
       const hasMeaningfulPlan = Boolean(
         plan.items.length > 0 ||
         plan.data?.items?.some(it => !['done', 'cancel'].includes(it.state)) ||
-        plan.data?.guidance ||
+        plan.canCreate ||
         plan.data?.restriction ||
         plan.error ||
         plan.note
@@ -2889,7 +2889,6 @@
           privateCard,
           autoJudgeStrip,
           centerFeed !== 'profile' && hasMeaningfulPlan && h('section', { className: 'dos-block' },
-            h('div', { className: 'dos-label' }, h('span', null, h('i', { className: 'dos-dot accent' }), '跟进计划')),
             h(VisualTasks, { plan, onManage: openPlans, onEvidence: inspectPlanSource,
               onMaterial: item => openPopup({ title: '准备资料', material: item }) })),
           centerFeed !== 'profile' && h('section', { className: 'dos-block dos-facts-block' },

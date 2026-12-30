@@ -1379,9 +1379,28 @@
       .sales-visual .paused { display: flex; gap: 6px; align-items: center; color: var(--muted); margin-top: 10px; }
       .sales-visual mark { border-radius: 3px; color: var(--focus); font-weight: 500; background: var(--blue-soft); padding: 0 2px; }
       .sales-visual .planCard, .sales-visual .faceV, .sales-visual .calV { padding: 12px 13px; }
-      .sales-visual .checkSteps, .sales-visual .micro6 { display: flex; gap: 3px; }
-      .sales-visual .checkSteps i, .sales-visual .micro6 i { width: 13px; height: 5px; border-radius: 2px; display: block; background: var(--track); }
-      .sales-visual .checkSteps i.checked { background: var(--green); }
+      .sales-visual .planCard {
+        --plan-surface: var(--bg, #ffffff); --plan-muted: var(--surface, #f8f9fb); --plan-line: var(--line, #eaecef); --plan-accent: var(--blue, #266df0);
+        background: var(--plan-surface); border: 1px solid var(--plan-line);
+      }
+      .sales-visual .planCard :is(.txt,.v-choice,.v-plan-task b,.v-plan-proposal b) { color: var(--plan-accent); }
+      .sales-visual .planCard .primary { color: var(--ui-on-accent, #ffffff); background: var(--plan-accent); border-color: var(--plan-accent); }
+      .sales-visual .planCard .acts { gap: 6px; }
+      .sales-visual .planCard .acts button { font-size: 12px; padding: 3px 5px; }
+      .sales-visual .v-plan-task, .sales-visual .v-plan-proposal, .sales-visual .v-plan-inline {
+        display: grid; grid-template-columns: minmax(0,1fr); gap: 5px; margin-top: 9px; padding: 9px;
+        border-radius: 8px; border: 1px solid var(--plan-line); background: var(--plan-muted); font-size: 13px;
+      }
+      .sales-visual .v-plan-task small, .sales-visual .v-plan-proposal small { color: var(--muted); font-size: 12px; }
+      .sales-visual .v-plan-proposal { border: 1px dashed var(--plan-accent); background: var(--plan-surface); }
+      .sales-visual .v-plan-quote { display: flex; min-width: 0; text-align: left; padding: 0; border: 0; background: transparent; }
+      .sales-visual .v-plan-quote .cut { display: block; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+      .sales-visual .v-plan-dates { display: grid; grid-template-columns: 1.4fr 1fr; gap: 5px; }
+      .sales-visual .v-plan-inline input { min-width: 0; width: 100%; color: var(--ink, inherit); background: var(--plan-surface); border: 1px solid var(--plan-line); border-radius: 6px; padding: 6px; }
+      .sales-visual .v-plan-inline .v-choice[aria-pressed=true] { border-color: var(--plan-accent); }
+      .sales-visual .v-plan-inline .v-choice:disabled { color: var(--muted); opacity: .55; }
+      .sales-visual .micro6 { display: flex; gap: 3px; }
+      .sales-visual .micro6 i { width: 13px; height: 5px; border-radius: 2px; display: block; background: var(--track); }
       .sales-visual .micro6 i { width: 10px; height: 8px; background: var(--blue); opacity: .7; }
       .sales-visual .micro6 .blank { border: 1px dashed var(--orange); background: transparent; opacity: 1; }
       .sales-visual .stepsV { margin-top: 8px; }
@@ -1500,7 +1519,6 @@
         .sales-visual .top .controls .mob { display: inline-flex; }
       }
       .sales-visual .fact b { text-wrap: balance; }
-      .sales-visual .checkSteps i.checked { background: var(--green); }
       .sales-visual .dayBtn { font-variant-numeric: tabular-nums; }
       .sales-visual .jobRow .jobP span { white-space: nowrap; }
       @media(min-width:746px) {

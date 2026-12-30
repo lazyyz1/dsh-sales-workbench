@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { crmBusinessDate, dateInTimezone, validBusinessDate, validClockTime } from '../../business-clock.mjs';
 import { RequestError } from '../../core/request-error.mjs';
 import { boundedText, fields, invalid } from './shared.mjs';
-import { suggestPlans } from './plan-suggestions.mjs';
+import { futurePlan, suggestPlans } from './plan-suggestions.mjs';
 import { noteSuggestions } from './plan-language.mjs';
 import { changedSource, linkedRow } from './plan-recognition.mjs';
 import { redactFollowupText } from '../../sales-grading.mjs';
@@ -109,7 +109,7 @@ function changedPlans(tasks, candidate) {
 export function projectPlans(input, at, today = dateInTimezone(at)) {
   const { lead, saved, messages, recordings } = input;
   const customerId = lead.id;
-  const candidates = suggestPlans({ customerId, messages, recordings, now: at });
+  const candidates = suggestPlans({ customerId, messages, recordings, saved, now: at });
   const restriction = restricted(lead) || (input.rating?.globalStop && !input.rating?.canProactiveOutreach ? 'stop' : null) ||
     candidates.restriction ||
     (channelLimited(lead, input.rating?.items?.length === 1 ? input.rating.active : null) ? 'text' : null);
@@ -118,18 +118,22 @@ export function projectPlans(input, at, today = dateInTimezone(at)) {
   const resolved = new Set(saved.flatMap(item => [item.id,item.actionKey].filter(Boolean)));
   const pending = candidates.items.filter(item => {
     if (resolved.has(item.id) || item.actionKey && resolved.has(item.actionKey)) return false;
-    // 普通建议仅看近 30 天里的最近 60 条消息和 3 段录音；在办事项的变更、历史限制另行保留。
+    // 先匹配已存计划变更，普通建议的时效和窗口不能解除改约保护。
+    if (changedPlans(saved, item).length) return true;
+    if (item.kind === 'check' || item.hasIssue || item.proposed || item.timeLink ||
+        item.change === 'cancel' || !futurePlan(item, today, at)) return false;
     const source = item.sourceType === 'phone_asr' ? item.sourceId.slice(0,item.sourceId.lastIndexOf(':') + 1) : item.sourceId;
-    const expired = Date.parse(item.sourceAt) < at - 30 * 86400000 && !(item.day && item.day >= today);
-    return (!expired && !input.older?.has(source)) || changedPlans(saved, item).length > 0;
-  });
+    const occurred = Date.parse(item.sourceAt);
+    return occurred >= at - 7 * 86400000 && !input.older?.has(source) &&
+      !(item.kind === 'call' && candidates.latestCall > occurred + 60 * minute);
+  }).map(({ hasIssue, sourceDay, ...item }) => item);
   const notes = noteSuggestions(lead, saved, pending, at, today);
-  for (const note of notes.items) if (!blockFor(restriction, note.kind)) pending.push(note);
+  for (const note of notes.items) if (!blockFor(restriction, note.kind) &&
+      !(note.kind === 'call' && candidates.latestCall > Date.parse(note.sourceAt) + 60 * minute)) pending.push(note);
   const old = legacy(lead);
   const tasks = [...saved, ...pending, ...(old ? [old] : [])];
   const sources = new Set(candidates.sourceIds);
-  const quotes = new Map(candidates.items.map(item => [item.id, item.quote]));
-  const timeQuotes = new Map(candidates.items.filter(it => it.timeQuote).map(it => [it.id,it.timeQuote]));
+  const { quotes, timeQuotes } = candidates;
   const changes = new Map();
   for (const candidate of pending) {
     for (const target of changedPlans(tasks,candidate)) changes.set(target.id, candidate.id);

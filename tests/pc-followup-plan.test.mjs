@@ -5,7 +5,7 @@ import { buildClient } from '../scripts/build-client.mjs';
 
 function plans() {
   let factory;
-  const api = ['planEndpoint','planFields','planInitial','planTime','planDisabled','PlanEntry','planAcceptGroup','coachDraftNeedsPriceCheck'];
+  const api = ['planTomorrow','planEndpoint','planFields','planInitial','planTime','planDisabled','PlanEntry','planAcceptGroup','coachDraftNeedsPriceCheck'];
   const code = buildClient().replace('    if (teamMode) return { SalesPanel };',
     '    if (teamMode) return { SalesPanel, ' + api.join(', ') + ' };');
   runInNewContext(code, { URL, URLSearchParams, Intl, window: { location: new URL('http://localhost/'),
@@ -80,4 +80,60 @@ test('PC · 根据具体任务和服务端权限显示动作，同事、旧计�
   assert.deepEqual(render({}, { restriction: 'text' }), ['取消此项']);
   assert.ok(render({ kind: 'paper' }, { restriction: 'text' }).includes('确认已发'));
   assert.ok(render({ state: 'retry', result: 'miss' }).includes('安排下一次'));
+});
+
+test('PC · 新建默认明天，快捷改期保留时段、提醒及改约依据',()=>{
+  const {planInitial,planTomorrow,planFields}=plans();
+  assert.equal(planInitial(null,false,today).day,'2026-12-13');
+  for (const state of ['open','retry']) {
+    const task={...item,state};
+    const fields=planFields(planTomorrow(task,today),today,task,state==='retry');
+    assert.deepEqual({...fields},{day:'2026-12-13',kind:'call',title:item.title,start:'15:30',end:'16:00',
+      leadMinutes:10,reason:'销售一键顺延至明日跟进'});
+  }
+});
+
+test('PC · 直接登记与忽略不弹窗，改期冲突保留表单，取消与恢复仍需确认',async()=>{
+  const writes=[],dialogs=[],updates=[];
+  let factory, overlap=0, conflict=false;
+  const data={items:[item],serverNow:today+'T08:00:00Z',canEdit:true,availability:true};
+  const code=buildClient()
+    .replace('    if (teamMode) return { SalesPanel };',
+      '    if (teamMode) { usePlanRead=()=>({data:fixture}); v2Request=request; return {useCustomerPlan}; }')
+    .replace('const askConfirm = (message, okLabel) => askDialog(message, { okLabel });','const askConfirm = confirmFixture;');
+  runInNewContext(code,{URL,URLSearchParams,Intl,crypto,AbortController,fixture:data,
+    confirmFixture:message=>{ dialogs.push(message); return false; },
+    request:async(path,{json})=>{
+      if(path.includes('/availability?')) return {count:overlap};
+      writes.push(json);
+      if(conflict) throw Object.assign(Error('请选择购买事项'),{status:409,code:'PURCHASE_SELECTION_REQUIRED'});
+      return {...data,changedId:item.id};
+    },
+    window:{location:new URL('http://localhost/'),[Symbol.for('dsh-sales-inbox.team-view')]:fn=>{factory=fn;}}});
+  const react={useState:v=>[v,value=>updates.push(value)],useEffect:fn=>fn(),useRef:v=>({current:v}),
+    createElement:(type,props,...children)=>({type,props,children})};
+  const {useCustomerPlan}=factory(()=>react,{team:true});
+  const plan=useCustomerPlan({id:item.customerId,editable:true,ready:true,onChanged(){}});
+  await plan.perform('ignore',{...item,state:'review'});
+  await plan.perform('result',item,'talked');
+  await plan.perform('tomorrow',{...item,purchaseId:'p1',channel:'phone',actionType:'outreach'});
+  assert.equal(dialogs.length,0);
+  assert.deepEqual(writes.map(w=>w.action),['ignore','result','edit']);
+  assert.equal(writes[2].purchaseId,'p1');
+  assert.equal(writes[2].channel,'phone');
+  assert.equal(writes[2].reason,'销售一键顺延至明日跟进');
+  assert.equal(writes[2].day,'2026-12-13');
+  await plan.perform('cancel',item);
+  await plan.perform('resume',{...item,state:'hold'});
+  assert.equal(dialogs.length,2);
+  assert.equal(writes.length,3);
+  overlap=1;
+  await plan.perform('tomorrow',item);
+  assert.equal(writes.length,3);
+  assert.ok(updates.some(v=>v?.action==='edit' && v.form?.day==='2026-12-13'));
+  overlap=0; conflict=true;
+  await plan.perform('tomorrow',{...item,state:'retry'});
+  assert.equal(writes.at(-1).action,'retry');
+  assert.ok(updates.some(v=>v?.action==='retry' && v.form?.start==='15:30'));
+  assert.ok(updates.some(v=>v?.bad && v.text==='请选择购买事项'));
 });

@@ -15,7 +15,7 @@ test('个人队列三千客户整集合计数、分页及多项建议性能观�
       f.customer(id,f.seller,{ nextStep:'回访课程', nextAt:'2026-12-10',
         wecom:{ corpId:f.corp, memberId:f.seller.name, externalId } });
       rows.push({ id:'s' + n,tenantKey:'tenant',corpId:f.corp,customerId:id,source:'screenshot_vlm',
-        direction:'incoming',content:'明天下午三点给我打电话，今天先发一下排期表',occurredAt:f.now(),timeEstimated:false });
+        direction:'incoming',content:'明天下午三点给我打电话，明天先发一下排期表',occurredAt:f.now(),timeEstimated:false });
     }
   });
   f.customer('out-of-scope', f.manager,{ nextStep:'别人的待办', nextAt:'2026-12-10' });

@@ -390,7 +390,7 @@ test('手工新建任务遇到网络超时，原内容重试复用同一请求 I
   assert.deepEqual(attempts[1], attempts[0]);
   assert.ok(attempts[0].requestId);
   assert.equal(attempts[0].action, 'create');
-  assert.equal(attempts[0].day, '2026-12-12');
+  assert.equal(attempts[0].day, '2026-12-13');
   assert.equal(attempts[0].leadMinutes, null);
 });
 
@@ -533,4 +533,51 @@ test('改约后只展示持久化计划一次，去掉待确认和超时提醒�
   await panel.refresh();
   assert.equal(root.button('改期或编辑'), undefined);
   assert.equal(root.hidden, true);
+});
+
+test('手机 · 原话外显，忽略直接提交，改到明天保留原时刻与依据，409 可继续编辑',async t=>{
+  const signal=setupDom(t);
+  const posts=[];
+  const task={...call,origin:'evidence'};
+  const review={...task,id:'review',state:'review',bucket:'review',quote:'明天下午三点半请给我电话'};
+  let items=[review];
+  const panel=customerFollowups({id:'A',signal,request:async (path,{json})=>{
+    if(json) {
+      posts.push(json);
+      if(json.action==='edit') throw Object.assign(new Error('请选择购买事项'),{status:409,code:'PURCHASE_SELECTION_REQUIRED'});
+      items=[task];
+    }
+    return {...response,items};
+  }});
+  const root=panel.mount({version:1,customer:{id:'A'}});
+  await flush();
+  assert.match(root.textContent,/明天下午三点半请给我电话/);
+  root.button('忽略').click();
+  await flush();
+  assert.equal(posts[0].action,'ignore');
+  root.button('改到明天').click();
+  await flush();
+  assert.deepEqual(posts[1],{action:'edit',requestId:posts[1].requestId,id:task.id,version:7,
+    day:'2026-12-13',title:task.title,kind:'call',start:'15:30',end:null,leadMinutes:0,reason:'销售一键顺延至明日跟进'});
+  assert.match(root.textContent,/请选择购买事项/);
+  assert.equal(root.all().find(it=>it.type==='date').value,'2026-12-13');
+  assert.ok(root.querySelector('form'));
+});
+
+test('手机 · 新建快捷日期和当日时效提示按服务器北京时间',async t=>{
+  const signal=setupDom(t);
+  const panel=customerFollowups({id:'A',signal,request:async()=>({...response,serverNow:'2026-12-12T20:00:00+08:00'})});
+  const root=panel.mount({version:1,customer:{id:'A'}});
+  await flush();
+  root.button('＋ 新建').click();
+  const date=root.all().find(it=>it.type==='date');
+  assert.equal(date.value,'2026-12-13');
+  root.button('今天').click();
+  assert.match(root.textContent,/今天未定时/);
+  const clock=root.all().find(it=>it.type==='time');
+  clock.value='15:00';
+  clock.dispatchEvent(new Event('input'));
+  assert.match(root.textContent,/已过/);
+  root.button('切到明天').click();
+  assert.equal(date.value,'2026-12-13');
 });

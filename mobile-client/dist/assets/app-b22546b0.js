@@ -3473,7 +3473,7 @@ function directivesPage({ request, signal, show, navigate, active, currentToken,
 
 const followupKinds = Object.freeze({ call: '回电', paper: '发资料', message: '发消息', check: '核实' });
 const followupBuckets = Object.freeze({
-  active: '我的待办', late: '超时待核', soon: '近 60 分钟', later: '今天稍后', free: '未定时',
+  active: '我的待办', late: '尚未登记', soon: '近 60 分钟', later: '今天稍后', free: '未定时',
   review: '待确认', retry: '待重排', future: '以后', hold: '已暂停', done: '今日完成', conflict: '时间冲突',
 });
 
@@ -3484,6 +3484,15 @@ function followupQueuePath({ bucket = 'active', q, kind, cursor, wecomAccount })
   if (cursor) params.set('cursor', cursor);
   if (wecomAccount) params.set('wecomAccount', wecomAccount);
   return '/customers/followups?' + params;
+}
+
+function followupTomorrow(task, now) {
+  return {kind:task.kind, title:task.title, day:shiftBusinessDate(shanghaiDay(Date.parse(now)),1),
+    start:task.start ?? null, end:task.end ?? null, leadMinutes:task.leadMinutes ?? null,
+    ...(task.purchaseId !== undefined && {purchaseId:task.purchaseId}),
+    ...(task.channel !== undefined && {channel:task.channel}),
+    ...(task.actionType && {actionType:task.actionType}),
+    ...(task.origin === 'evidence' && {reason:'销售一键顺延至明日跟进'})};
 }
 
 function followupTime(item, now) {
@@ -3677,7 +3686,7 @@ function followupQueue({ request, signal, pulseSlot, agenda, sync }) {
     pulseSlot.hidden = true;
     root.hidden = false;
     const active = element('span', (kind.value || search.value ? '筛选后 ' : '待办 ') + counts.active + ' 件 · ' + counts.people + ' 人');
-    const attention = counts.late ? '逾期 ' + counts.late : counts.soon ? '临近 ' + counts.soon : '完成 ' + counts.done;
+    const attention = counts.late ? '尚未登记 ' + counts.late : counts.soon ? '临近 ' + counts.soon : '完成 ' + counts.done;
     headline.replaceChildren(element('strong', '我的计划'), active,
       element('span', attention, counts.late ? 'fu-late' : 'fu-emphasis'), iconSvg('arrowRight', 14));
     attentionBar.replaceChildren();
@@ -3707,6 +3716,8 @@ function followupQueue({ request, signal, pulseSlot, agenda, sync }) {
       const link = customerLink(item, 'fu-row');
       const name = element('div', undefined, 'fu-label');
       name.append(element('strong', item.customerName || '未命名客户'), element('span', item.title));
+      if (item.state === 'review' && item.quote) name.append(element('small','“' + item.quote.slice(0,60) + '”'));
+      if (item.bucket === 'late') name.append(element('small','尚未登记，已处理可点开登记'));
       const time = element('div', undefined, 'fu-when');
       time.append(element('span', followupTime(item, page.serverNow), item.bucket === 'late' ? 'fu-late' : ''),
         element('small', followupKinds[item.kind] + (item.conflictCount > 1 ? ' · 时间冲突' : '')));
@@ -5667,7 +5678,8 @@ const followupStopReason = {
 
 function followupEditor(task, intent, data, save, back, opts) {
   const today = shanghaiDay(Date.parse(data.serverNow));
-  const retry = intent === 'retry';
+  const tomorrow = shiftBusinessDate(today,1);
+  const retry = intent === 'retry' && !opts.tomorrow;
   const form = element('form', undefined, 'fu-editor');
   const title = element('input');
   Object.assign(title, { required: true, value: retry ? '核对后续安排 · ' + task.title.slice(0, 95) : task?.title || '', maxLength: 120, placeholder: '例如，核对试点班次和师资' });
@@ -5677,7 +5689,7 @@ function followupEditor(task, intent, data, save, back, opts) {
   const purchase = data.purchases?.length > 1 ? choiceSelect(Object.fromEntries(data.purchases.map(p => [p.id,p.name])),
     task?.purchaseId || data.activePurchaseId || '', '请选择购买事项') : null;
   const day = element('input');
-  Object.assign(day, { type: 'date', min: today, required: true, value: retry ? addBusinessDays(today, 1) : task?.day && task.day >= today ? task.day : today });
+  Object.assign(day, { type: 'date', min: today, required: true, value: opts.tomorrow ? tomorrow : retry ? addBusinessDays(today, 1) : task?.day && task.day >= today ? task.day : tomorrow });
   const start = element('input'), end = element('input');
   Object.assign(start, { type: 'time', value: retry ? '' : task?.start || '' });
   Object.assign(end, { type: 'time', value: retry ? '' : task?.end || '' });
@@ -5686,13 +5698,15 @@ function followupEditor(task, intent, data, save, back, opts) {
   const lead = choiceSelect(options, String(task?.start && !retry ? task.leadMinutes ?? '' : 10), '不提醒');
   function duplicate() {
     const row = choices[picked];
-    return Boolean(row?.existingId && row.kind === kind.value && (row.day || today) === day.value &&
+    return Boolean(row?.existingId && row.kind === kind.value && (row.day || tomorrow) === day.value &&
       (row.start || '') === start.value);
   }
   const quickDays = element('div', undefined, 'fu-dates');
   const reminder = element('small', undefined, 'fu-due-note');
-  const quickKeys = new Map([[today,'今天'], [shiftBusinessDate(today,1),'明天']]);
-  if (!quickKeys.has(addBusinessDays(today,1))) quickKeys.set(addBusinessDays(today,1),'下个工作日');
+  const quickKeys = new Map([[tomorrow,'明天'], [shiftBusinessDate(today,2),'后天']]);
+  const monday = shiftBusinessDate(today, 7 - (new Date(today).getUTCDay()+6)%7);
+  if (!quickKeys.has(monday)) quickKeys.set(monday,'下周一');
+  quickKeys.set(today,'今天');
   const dateChoices = [];
   for (const [date,label] of quickKeys) {
     const button = actionButton(label, () => { day.value = date; manual = true; updateTime(); });
@@ -5743,8 +5757,13 @@ function followupEditor(task, intent, data, save, back, opts) {
     const time = value => Date.parse(day.value + 'T' + value + ':00+08:00');
     const due = time(start.value) - Number(lead.value) * 60000;
     const now = Date.parse(data.serverNow);
+    if (day.value === today && (lead.disabled || time(start.value) <= now)) {
+      reminder.textContent = lead.disabled ? '今天未定时，仅列入今日待办。' : '该时刻已到或已过，白天已处理可直接记速记。';
+      reminder.append(actionButton('切到明天', () => { day.value = tomorrow; manual = true; updateTime(); }));
+      return;
+    }
     reminder.textContent = lead.disabled ? '未定时 · 只列入计划，不弹出提醒' :
-      time(end.value || start.value) + 60000 <= now ? '时间已过，保存后会进入逾期。' : !lead.value ? '未开启提醒' :
+      !lead.value ? '未开启提醒' :
         due <= now ? '提醒时间已到，保存后会在工作台提示。' : '预计提醒 · ' + businessTimestamp(new Date(due).toISOString());
   }
   let manual = false, picked = -1, choices = [];
@@ -5753,7 +5772,7 @@ function followupEditor(task, intent, data, save, back, opts) {
   });
   updateTime();
   const reason = element('input');
-  Object.assign(reason, { maxLength: 240, placeholder: task?.origin === 'evidence' && !retry ? '改约请填写依据' : '选填' });
+  Object.assign(reason, { value:opts.tomorrow?.reason || '', maxLength: 240, placeholder: task?.origin === 'evidence' && !retry ? '改约请填写依据' : '选填' });
   function label(text, field) {
     const box = element('label', text);
     box.append(field);
@@ -5801,7 +5820,7 @@ function followupEditor(task, intent, data, save, back, opts) {
     const it = choices[index].form || choices[index];
     title.value = it.title;
     kind.value = it.kind;
-    day.value = it.day || today;
+    day.value = it.day || tomorrow;
     start.value = it.start || '';
     end.value = it.end || '';
     reason.value = choices[index].form?.reason || '';
@@ -5853,7 +5872,7 @@ function followupEditor(task, intent, data, save, back, opts) {
       setLabel();
       if (!choices.length) return;
       choices = []; picked = -1;
-      if (!manual) { title.value = ''; day.value = today; start.value = ''; end.value = ''; updateTime(); }
+      if (!manual) { title.value = ''; day.value = tomorrow; start.value = ''; end.value = ''; updateTime(); }
       feedback.textContent = '输入已改，可重新识别。';
       drawChoices();
     });
@@ -6003,7 +6022,7 @@ function customerFollowups({ request, id, signal, focusId, onAccessLost, onRestr
     if (submit) submit.disabled = true;
     status.textContent = '计划或权限已变化，已保留输入。请返回核对最新安排。';
   }
-  async function write(task, intent, fields = {}, remaining = []) {
+  async function write(task, intent, fields = {}, remaining = [], tomorrow = false) {
     if (writing || stale || signal.aborted || !permitted(task).includes(intent)) return;
     if (intent === 'resume' && ['source', 'change'].includes(task.holdCode) &&
       !await pageConfirm('原安排的依据已变更。已核对最新情况，确认恢复这项计划？', { okLabel: '恢复计划', signal })) return;
@@ -6016,6 +6035,17 @@ function customerFollowups({ request, id, signal, focusId, onAccessLost, onRestr
     content.inert = true;
     status.textContent = '正在保存…';
     try {
+      if (tomorrow && data.availability && fields.start) {
+        const query = new URLSearchParams({day:fields.day,start:fields.start,exclude:task.id,...(fields.end && {end:fields.end})});
+        const result = await request(path + '/availability?' + query,{signal});
+        if (signal.aborted) return;
+        if (result.count) {
+          writing = false;
+          act(task,intent,{tomorrow:fields});
+          status.textContent = '该时段已有安排，请核对或选择其他时间。';
+          return;
+        }
+      }
       const key = JSON.stringify([task?.id, task?.version, intent, fields]);
       if (pending?.key !== key) pending = { key, body: followupMutation(task, intent, fields, crypto.randomUUID()) };
       const saved = await request(path, { method: 'POST', json: pending.body, signal });
@@ -6051,9 +6081,13 @@ function customerFollowups({ request, id, signal, focusId, onAccessLost, onRestr
         if (editing) return freezeEditor();
         editing = false;
         content.replaceChildren();
-        toast('计划有变更，请核对后重试');
         writing = false;
         await refresh();
+        const latest = data?.items.find(it => it.id === task?.id);
+        if (tomorrow && !signal.aborted && latest && latest.version === task.version && permitted(latest).includes(intent)) {
+          act(latest,intent,{tomorrow:fields});
+          status.textContent = error.message || '请核对购买事项和时间。';
+        } else toast('计划有变更，请核对后重试');
       } else {
         status.textContent = error.message || '保存未确认，请用原内容重试';
       }
@@ -6106,17 +6140,8 @@ function customerFollowups({ request, id, signal, focusId, onAccessLost, onRestr
     const selected = items.find(item => item.id === lastId);
     if (selected) items.unshift(...items.splice(items.indexOf(selected), 1));
     const head = element('div', undefined, 'fu-head');
-    head.append(element('strong', '跟进计划' + (items.length ? ' · ' + items.length : '')));
-    if (drawer) {
-      const actionable = data.items.filter(task => ['done','open','retry'].includes(task.state) &&
-        (!task.day || task.day === shanghaiDay(Date.parse(data.serverNow))));
-      if (actionable.length) {
-        const booked = actionable.filter(task => task.state === 'done').length;
-        const meter = element('span', undefined, 'chat-meter');
-        for (let i = 0; i < Math.min(actionable.length, 6); i++) meter.append(element('i', undefined, i < booked ? 'filled' : ''));
-        head.append(meter, element('small', booked + ' / ' + actionable.length));
-      }
-    }
+    const count = items.filter(task => ['open','retry','hold'].includes(task.state)).length;
+    head.append(element('strong', '跟进计划' + (count ? ' · ' + count + ' 项待办' : '')));
     if (permitted(null).includes('create')) head.append(actionButton('＋ 新建', () => act(null, 'create')));
     content.replaceChildren(head);
     const flags = [
@@ -6161,6 +6186,8 @@ function customerFollowups({ request, id, signal, focusId, onAccessLost, onRestr
       }
       if (drawer) row.append(name, timing);
       else row.append(timing, name);
+      if (task.bucket === 'late') row.append(element('small','白天已处理可直接登记结果','fu-note'));
+      if (task.state === 'review' && task.quote) row.append(element('small','“' + task.quote.slice(0,80) + '”','fu-note'));
       if (task.originalSchedule?.day && (task.originalSchedule.day !== task.day ||
           task.originalSchedule.start !== task.start || task.originalSchedule.end !== task.end)) {
         row.append(element('small', '原约定 · ' + followupTime(task.originalSchedule, data.serverNow), 'fu-note'));
@@ -6183,7 +6210,7 @@ function customerFollowups({ request, id, signal, focusId, onAccessLost, onRestr
         const proof = element('details');
         const origin = { evidence: '沟通材料', note: '销售速记', assisted: 'AI 辅助 · 销售已确认', rule: '规则建议', manual: '手工安排', legacy: '原跟进计划' };
         proof.append(element('summary', origin[task.origin] || '依据'));
-        proof.open = task.state === 'review';
+        proof.open = task.state === 'review' && Boolean(task.timeQuote || task.quote?.length > 80);
         if (task.quote) proof.append(element('p', task.quote));
         if (task.timeQuote) proof.append(element('p', '相邻消息 · ' + task.timeQuote));
         if (task.sourceAt) proof.append(element('small', businessTimestamp(task.sourceAt)));
@@ -6192,15 +6219,6 @@ function customerFollowups({ request, id, signal, focusId, onAccessLost, onRestr
       const actions = element('div', undefined, 'fu-actions');
       const menu = element('details', undefined, 'fu-extra');
       menu.append(element('summary', '更多'));
-      const callResults = drawer && task.kind === 'call' && permitted(task).includes('miss') ? element('div', undefined, 'fu-actions') : null;
-      if (callResults) {
-        callResults.hidden = true;
-        const toggle = actionButton('记录结果', () => {
-          callResults.hidden = !callResults.hidden;
-          toggle.setAttribute('aria-expanded', String(!callResults.hidden));
-        });
-        actions.append(toggle);
-      }
       for (const intent of permitted(task)) {
         if (intent === 'accept' && (task.timeLink || task.kind === 'check' && task.origin === 'evidence' || task.day && task.day < shanghaiDay(Date.parse(data.serverNow)))) continue;
         const label = intent === 'sent' && task.kind === 'message' ? '已发消息' :
@@ -6209,13 +6227,17 @@ function customerFollowups({ request, id, signal, focusId, onAccessLost, onRestr
           intent === 'accept' && task.change === 'cancel' ? '已核对取消请求' : followupActionText[intent];
         const btn = actionButton(label, () => act(task, intent));
         if (['accept', 'retry', 'talked', 'sent', 'checked'].includes(intent)) btn.classList.add('primary');
-        if (callResults && ['miss', 'partial', 'talked'].includes(intent)) callResults.append(btn);
-        else if (['cancel', 'pause'].includes(intent)) menu.append(btn);
+        if (['cancel', 'pause'].includes(intent)) menu.append(btn);
         else actions.append(btn);
       }
+      const reschedule = task.state === 'retry' ? 'retry' : 'edit';
+      if (permitted(task).includes(reschedule)) actions.append(actionButton('改到明天', () => {
+        const fields = followupTomorrow(task,data.serverNow);
+        if (data.purchases?.length > 1 && !task.purchaseId) act(task,reschedule,{tomorrow:fields});
+        else void write(task,reschedule,fields,[],true);
+      }));
       if (menu.childElementCount > 1) actions.append(menu);
       if (actions.childElementCount) row.append(actions);
-      if (callResults) row.append(callResults);
       content.append(row);
     }
     if (!drawer && items.length > 1) content.append(actionButton(expanded ? '收起' : '另有 ' + (items.length - 1) + ' 项', () => {

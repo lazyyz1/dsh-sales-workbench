@@ -99,7 +99,7 @@ test('估计、来源不可靠、时间冲突、过期、方向未知都只留�
     shot('明天15:30给我电话', { timeEstimated: null }), shot('明天15:30给我电话', { direction: 'unknown' }),
     shot('明天15:30给我电话', { occurredAt: '2026-12-10T14:00:00Z', observedAt: at }),
     shot('下周再看'), shot('今天15:30或16:00打电话'), shot('明天26:10回电'), shot('明天下午给我打电话'),
-    shot('2月30号 16:30 给我打电话'), shot('15:30给我电话')]) {
+    shot('2月30号 16:30 给我打电话'), shot('3:30给我电话'), shot('大概15:30给我电话'), shot('下个月15:30给我电话')]) {
     const [item] = run([message]).items;
     assert.deepEqual(time(item), ['check', null, null, null, null], message.content);
     assert.equal(item.change, undefined);
@@ -194,4 +194,24 @@ test('转写需核对说话人与实际时间，按录音和段号溯源。自�
   assert.equal(uncertain.items[0].kind, 'check');
   assert.deepEqual(check({ revokedAt: at }).items, []);
   assert.deepEqual(check({ state: 'running' }).items, []);
+});
+
+test('省略今天仅按可靠发言日补明确钟点，到点退为核对且不丢依据', () => {
+  for (const text of ['15:30给我电话','我下午三点半有空 可以打电话']) {
+    const [item] = run([shot(text)]).items;
+    assert.deepEqual(time(item), ['call','2026-12-12','15:30',null,10]);
+    assert.equal(item.sourceDay, item.day);
+    assert.equal(item.hasIssue, false);
+    const expired = run([shot(text)], {now:now + 30*60000});
+    assert.equal(expired.items[0].hasIssue,true);
+    assert.ok(expired.sourceIds.includes(item.id));
+    assert.equal(expired.quotes.get(item.id),text);
+    for (const overrides of [{timeEstimated:1},{direction:'unknown'},{occurredAt:'2026-12-12T15:30:00+08:00'}])
+      assert.equal(run([shot(text,overrides)]).items[0].kind,'check');
+  }
+  const row=shot('今天15:30回电');
+  const [item]=run([row]).items;
+  const stop=run([row,shot('勿扰',{id:'stop'})]);
+  assert.equal(stop.quotes.get(item.id),row.content);
+  assert.ok(stop.sourceIds.includes(item.id));
 });

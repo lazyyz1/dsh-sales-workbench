@@ -69,7 +69,7 @@ test('手机网关 · 转写读取、本人重试、分页和拒绝越权均经�
   await call(read.replace('transcript','transcript-extra'),seller,404);
 });
 
-test('录音 · 失败后本人可重新排队，防止跨客户、跨角色或重复操作。自动转写只生成待核对项', async t=>{
+test('录音 · 失败后本人可重新排队，防止跨客户、跨角色或重复操作。自动转写不生成待核对项', async t=>{
   let n=0;
   const f=fixture(t,{env:{DSH_SALES_READONLY_VIEWERS:'*'},transcribe:async()=>{
     if (!n++) throw new Error('offline');
@@ -98,7 +98,7 @@ test('录音 · 失败后本人可重新排队，防止跨客户、跨角色或�
   assert.equal(e.recordings[0].state,'ready');
   assert.equal(e.recordings[0].transcript,undefined);
   const plans=await f.http(relative+'/followups');
-  assert.deepEqual(plans.items.map(item=>[item.kind,item.state,item.sourceType]),[['check','review','phone_asr']]);
+  assert.deepEqual(plans.items,[]);
 });
 
 test('转写分页与版本绑定，已撤销不可查；只读查阅留痕，不返回内部元数据',async t=>{
