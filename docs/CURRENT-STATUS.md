@@ -1,13 +1,13 @@
 # 线上现状
 
 > 开发、排查或上线前先读这份。线上状态以这里记录的部署为准。每次部署或切换开关后都要更新。
-> 2026-12-30 09:44 复核。主工作台运行 **`6fc5c47`**（V1.1-Harden 红队清债 S5-A/B/C 与安全可维护优化 S5-D 全量发布，4 项新增外发/飞书通道开关继续保持默认关闭），独立进线运行 `92f417f`。两套程序独立发布，夜间备份使用单独的服务覆盖配置。
+> 2026-12-30 11:06 复核。主工作台运行 **`df09814`**（跟进计划极简直观化方案 A 上线：每日上传制高确定性明日与当日未过钟点提醒、零模糊核对噪音、一键结果登记与改到明天，4 项新增外发/飞书通道开关继续保持默认关闭），独立进线运行 `92f417f`。两套程序独立发布，夜间备份使用单独的服务覆盖配置。
 
 ## 一、线上版本与服务
 
 | 服务 | 目录 / 单元 | 线上版本 | 说明 |
 |---|---|---|---|
-| 主工作台（电脑、手机 H5、企微侧栏、老板看板与 AI 公司大脑、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`、`dsh-office-gateway.service` | **`6fc5c47`**（2026-12-30 09:41，上线 V1.1-Harden 红队清债 S5-A/B/C + 安全可维护优化 S5-D；既有 `core.json`、`core.env`、`Caddyfile` 与全部生产 drop-in 开关逐字节未改动，4 项新增飞书开关保持默认关闭） | 在 `f0e4590` 基础上关闭 Codex 红队审计全部代码 P0/P1 与 6 项终审阻断，并落地 11 项零破坏优化：① **S5-A 线上业务正确性**：官方知识免模型直返改为原行与结构化条件完整性证明 + 5 分钟新鲜度门禁，回退模型强制保留报价商业条件不误伤普通交付描述；客户承诺归因先于 `［待核价］` 遮罩及流式 `delta` 前拦截（结构化复合句/状语/后置归因/状态尾缀判定）；② **S5-B 飞书外发可靠性与权限收口**：四条外发通道统一 5xx/中断/200 分类（不确定一律 `unknown` 停盲重发）、简报公共 AI 短评 45 指标封闭绑定、简报交办独立子权限与禁转发、预览卡全字段无损校验与脱敏/改名拒签、发前实时 DND 重算、私聊多卡独立意图/UUID/租约/防孤儿卡补登及旧库触发器/PATCH 无损升级；③ **S5-C/D 架构与安全可维护**：消除全部 3 处 Core 反向导入、画像验收与只读任务全隔离、进度轮询与批量拟稿 408/unknown 锁定、ACL 8 场景对账与生产路径拒跑、14 项历史测试基线清零，以及配置日志脱敏、移动端轮询重订阅修复、`feishu-identifiers.mjs` 统一校验与退役死代码清理（`OPT-01..11`）。 |
+| 主工作台（电脑、手机 H5、企微侧栏、老板看板与 AI 公司大脑、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`、`dsh-office-gateway.service` | **`df09814`**（2026-12-30 11:04，上线跟进计划简化与直观化方案 A；既有 `core.json`、`core.env`、`Caddyfile` 与全部生产 drop-in 开关逐字节未改动，4 项新增飞书开关保持默认关闭） | 在 `6fc5c47` 基础上落地销售端跟进计划极简直观改造：① **每日上传制高确定性过滤**：彻底停产模糊词、过期时间、跨消息拼接与未核对说话人录音的「核对跟进安排」待确认噪音（仅保留近 7 天明天及以后明确安排，以及当日尚未到点的明确开始时刻——支持可靠发言省略「今天」的定点许可口语，早上上传下午预约可提示、到点或晚间补传自动淘汰，并保留已存计划溯源 `sourceIds`/`quotes` 防误冻及全部勿扰/拒电/改约/多事项合规护栏）；② **双端直观卡片与一步操作**：桌面端右侧「跟进计划」仅计真正在办数、空态提供 `+ 明天跟进 / + 3天后 / + 下周一` 内联快录、建议卡直接外显原话与来源日、一键「已接通/未接通/已完成/改到明天/不用」免多余弹窗、唯一匹配客户改约/取消直接合入原计划卡；新建默认明天并对选今天已过/未定时给出 `[切到明天]` 提示，手机 H5 与全局队列同步对齐；③ 零额外模型调用、不新增第五种计划类型，不改变老板看板与 4B `plan-counts` 口径。 |
 | 夜间备份 | `dsh-sales-backup.timer` 和 `dsh-sales-backup.service` | 12 月 23 日起使用[只报告模式](../deploy/linux/backup/README.md) | 独立保留历史归档，观察期暂停自动到期删除。 |
 | 独立企微进线（M1） | `/opt/dsh-sales-intake` · `dsh-sales-intake.service`（`127.0.0.1:8091`） | `92f417f`（2026-12-18 切表） | 负责企微客户联系轮询、接待核验和进线事件供给。发布目标与发布权已切至新客户总表（`XTgub7EhgaV1UNsmOxbcC4qlnFe` / `tblZCYUw01caeJ7P`） |
 | Work Pulse | `plugins/dsh-work-pulse/` · `dsh-work-pulse-core.service` 等 | `da3cca2`（**2026-12-22 12:36 已停用**） | 员工工作脉搏与日报。近期不使用，已停止并取消开机自启，数据和配置保留。恢复前先看下方停用记录 |
@@ -16,7 +16,7 @@
 
 ### 集成版本与分阶段启用范围
 
-本次先部署已验收提交 `6fc5c47`，待人工确认后再同步 `main` 与 GitHub 远端。运行版本以主机实际程序、开关和部署记录为准。独立 M1 保持 `92f417f`，事件消费开关独立管理。
+本次先部署已验收提交 `df09814`，待人工确认后再同步 `main` 与 GitHub 远端。运行版本以主机实际程序、开关和部署记录为准。独立 M1 保持 `92f417f`，事件消费开关独立管理。
 
 | 范围 | 当前能力 | 下一步核对 |
 |---|---|---|
@@ -26,6 +26,20 @@
 | 登录与媒体 | 保留移动端同页回跳和大录音上传 | 在手机及电脑的已登录会话核对上传、重复提交、外部转写、回放和撤权 |
 
 ## 二、上线记录
+
+### 2026-12-30 11:04 · 主工作台 df09814，上线跟进计划简化与直观化（方案 A · 每日上传制高确定性提醒与一步操作）
+
+- **版本与内容**：生产程序由 `6fc5c47` 切至 `df09814`（合入 `simplify_sales_followup @ 6b06fb2`，24 文件；`6fc5c47..df09814` 增量发布包留档于 `/backup/sales-release-df09814/release.bundle`，SHA-256 `096aa69d412246d7b10de6d8be1015c7b846e85946fd0faaf0447b3fd7cb99fc`）。既有 `/etc/dsh-sales/core.json`、`core.env`、`/etc/caddy/Caddyfile` 与全部生产 systemd drop-in 开关逐字节未改动，全部 4 项新增外发/飞书通道开关继续保持**默认关闭**。
+  - **后端噪音源头裁剪与防误冻（`plan-suggestions.mjs`、`followup-plan-logic.mjs`、`plan-language.mjs`、`plan-recognition.mjs`）**：按北京时间自然日与当前时刻过滤被动建议——仅推送近 7 天内明天及以后明确动作+日期，或当日尚未到达的明确开始时刻（支持可靠发言省略「今天」的明确钟点口语，如早上上传「我下午三点有空，可以打电话/给我回电」可提醒，到点或晚间补传自动淘汰）；彻底停产模糊词、过期、跨消息拼接（`timeLink`）与未核对说话人录音的「核对跟进安排」；后续已核实通话比原话晚超 1 小时自动略过旧回电建议；完整保留 `sourceIds`/`quotes`/`timeQuotes` 索引确保已保存 `evidence` 计划过期不误冻且撤销必冻结，勿扰/等待/拒电/拒特定产品/多事项及已保存计划客户取消/改约保护零削弱；同步更新 `docs/sales-sop-rules.md`。
+  - **桌面端与手机 H5 直观重设计（`visual-workbench.js`、`v2-followups.js`、`v2-crm.js`、`visual-style.js`、`followup-panel.js`、`followup-queue.js`、`followups.js`）**：右侧「跟进计划」头部仅计真正在办数，空态保留 `+ 明天跟进 / + 3天后 / + 下周一` 与内联 1 行快录（多购买事项自动分流编辑器、仅文字客户禁回电，原 `AI 建议` 移入完整新建弹窗）；建议卡直接外显原话摘录与来源日；在办卡直出一键「已接通/未接通/已发资料/已完成/改到明天」（`evidence` 来源自动附合规依据、冲突或 409 回退编辑器），去多余确认弹窗；唯一匹配客户改约/取消合入原计划卡；新建默认明天，选今天已过/未定时给出温和提示与 `[切到明天]`；`.planCard` 复用语义化主题变量兼容暗色模式；重建 `sales-inbox/client.js` 与 `mobile-client/dist/assets/app-b22546b0.js`。
+- **维护窗口与备份恢复点**：北京时间 11:04:03 确认 `inFlight=0` 后停网关与 Core，执行官方 `dsh-sales-backup.service` 全量快照与校验（恢复点 `/backup/dsh-sales/20261230-110403`，5 库 + 静态归档 `sales-static-1223-v1`，只报告模式 `deleted=0`，227.7 MB），11:04:24 完成原子切服与健康就绪（总维护窗口 **20.79 秒**；M1 `92f417f` 与 Caddy 未重启；前序程序保留于 `/opt/dsh-sales-workbench-prev-6fc5c47-df09814`）。
+- **预检与上线后实况验收（2026-12-30 11:06 复核）**：
+  - **Windows 合入基线（Node 24.20.0）**：4 项前端构建 `--check`、`verify.mjs --checks` 与 18 组专项回归（含跟进计划、桌面/手机 UI、4B、V10 档案、独立网关）**170/170 全通过（0 失败，0 跳过）**；
+  - **云端 Linux Node 24.18.0（候选目录、`dsh-sales`）**：4 项前端构建 `--check`、`verify.mjs --checks` 与 16 组云端回归测试 **145/145 全通过（0 失败，0 跳过）**；
+  - **公网与运行稳态**：4 服务（`dsh-sales-core`、`dsh-office-gateway`、`dsh-sales-intake`、`caddy`）全 `active`；Core 存储 `ready`、调度运行 **26 项**定时任务、`inFlight=0`、豆包语音 `volc.seedasr.auc`、飞书机器人 `connected`（`failures=0`）、`model.configured=true`；切服后 Core 与网关错误日志均为 **0**；
+  - **公网 HTTPS 探活与新产物校验**：`office.ipcontenthub.com`（`/office-login` 200、`/?sales-entry=workbench` 302、`/boss-board` 401、`/api/boss-board/v1/brain/meta` 401、`/sales/m-api/customers` 401、`/healthz` 404，裸 POST `voice-transcribe` 返回 `403` + `cache-control: private, no-store` + `x-content-type-options: nosniff`）与 `sales.ipcontenthub.com`（`/sales/m/` 200 下发并实测 200 拉通新产物 `app-b22546b0.js` 与 `app-ad441052.css`、`/sales/m-api/customers` 401、`/healthz` 404），磁盘两端产物均核验包含新逻辑；
+  - **备份副本 4B 只读全池对账**：在 `/backup/dsh-sales/20261230-110403/data/data/workbench.sqlite` 的 `VACUUM INTO` 独立只读副本上运行 `scripts/verify-sales-4b-tools.mjs --allow-readonly-copy --json`，**7 项不变量全为 `true`**（`summaryParity`、`cohortParity`、`focusParity`、`workItemsInvariants`、`zeroWrites`、`zeroModelCalls`、`privacySafe`），`fileUnchanged=true`、`fileHashUnchanged=true`、`forbiddenReads=0`、`totalChanges=0`（总客资 545 户 = 在池 409 + 待认领/离职 136，四源去重已上传 12 户 / 上传率 2.2%，显式逾期计划 0）。
+- **回退方式**：停 `dsh-office-gateway` 与 `dsh-sales-core`，另取当前库快照（严禁覆盖发布后业务数据），换回 `/opt/dsh-sales-workbench-prev-6fc5c47-df09814` 并重启两项服务。
 
 ### 2026-12-30 09:41 · 主工作台 6fc5c47，上线 V1.1-Harden 红队清债（S5-A/B/C）与安全可维护优化（S5-D）
 
