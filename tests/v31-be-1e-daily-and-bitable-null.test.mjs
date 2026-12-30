@@ -35,6 +35,8 @@ function team(f, name) {
 test('真实团队入口按确认号和团队过滤，交接不转业绩，22 点边界和分币与工作号预览一致', async t => {
   const f = fixture(t), west = f.employee('west', 'sales_rep');
   f.write(db => {
+    // The first deal is registered at the start of the business day.
+    db.prepare('UPDATE employee_wecom_accounts SET bound_at=? WHERE corp_id=?').run(instant('2026-12-09','22:00:00'),f.corp);
     const update = db.prepare('UPDATE people_access SET teams=? WHERE person_id=?');
     for (const person of [f.seller, f.manager]) update.run('["east"]', person.id);
     update.run('["west"]', west.id);

@@ -39,7 +39,7 @@ function hrDatabase(folder) {
   return database;
 }
 
-function fixture(t, oauth = true, workPulseAvailable, employee, followup, wecom, claim, otherRoles) {
+function fixture(t, oauth = true, workPulseAvailable, employee, followup, wecom, claim, otherRoles, env) {
   const folder = mkdtempSync(join(tmpdir(), 'office-api-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   let at = Date.now();
@@ -82,7 +82,7 @@ function fixture(t, oauth = true, workPulseAvailable, employee, followup, wecom,
     currentPerson: id => accounts.directory.get(id), fetchImpl: mockFeishu, now });
   const offboarding = employee && createOffboarding({ storage, accounts, settings:{get:()=>null}, rolesFor: p => accounts.officeRolesFor(p),
     tenant: () => tenantKey, appId: () => appId, now, platforms: { employee, wecom, department: async () => '同名部门' } });
-  const api = createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginConfig: wxConfig, offboarding,
+  const api = createOfficeApi({ env, accounts, feishuLogin, wecomLogin, wecomLoginConfig: wxConfig, offboarding,
     claimFetch:claim?.fetch, readSyncConfig:wxConfig, followup, customerAccess:createCustomerAccess({storage,now,configuredCorps:()=>[corpId]}),
     companyIdentity, storage, hrRoles:otherRoles ?? hrRoles, now, workPulseAvailable, officeConfig: { feishuRoles: { [tenantKey]: {
       seller: { sales: 'sales', ...(workPulseAvailable !== undefined && { 'work-pulse': 'employee' }) },
@@ -862,4 +862,38 @@ test('迁档按原件和负责人版本一次授权，重复请求只返回进�
   assert.equal(count(),0);
   for(let i=0;i<2;i++)assert.equal((await (await approve('v1')).json()).archive.authorized,true);
   assert.equal(count(),1);
+});
+
+test('work account directory and retirement use sales super-admin session and independent switches', async t => {
+  const env = {};
+  const claim = { fetch: async url => {
+    if (url.pathname.endsWith('/gettoken')) return Response.json({errcode:0,access_token:'mock'});
+    if (url.pathname.endsWith('/get_follow_user_list')) return Response.json({errcode:0,follow_user:['retire','unbound']});
+    return Response.json({errcode:0,userid:url.searchParams.get('userid'),status:1,name:'企微姓名',alias:'企微别名'});
+  } };
+  const f = fixture(t,true,undefined,undefined,undefined,undefined,claim,undefined,env);
+  const admin = (await f.signIn('admin','company')).session;
+  const operator = (await f.signIn('operator','company')).session;
+  await f.signIn('seller','sales');
+  const employeeId = f.person('seller').id;
+  const input = { corpId,userId:'retire',employeeId,reason:'voluntary_deprecated',note:'已核实' };
+  f.accounts.directory.bind(employeeId,{corpId,userId:input.userId,name:'工作号'});
+  const get = who => f.request('admin/wecom-directory',undefined,who);
+  assert.equal((await get(admin)).status,404);
+  env.DSH_SALES_WECOM_ACCOUNT_RETIRE='1';
+  assert.equal((await get(operator)).status,403);
+  const directory = await (await get(admin)).json();
+  assert.equal(directory.syncEnabled,false);
+  assert.ok(directory.items.some(r=>r.employeeId===employeeId));
+  assert.equal((await f.request('admin/wecom-directory/sync',{},admin)).status,404);
+  env.DSH_SALES_WECOM_DIRECTORY_SYNC='1';
+  assert.equal((await f.request('admin/wecom-directory/sync',{},admin)).status,200);
+  const row = (await (await get(admin)).json()).items.find(r=>r.userId==='unbound');
+  assert.deepEqual([row.employeeId,row.liveName,row.liveAlias,row.directoryStatus],[null,'企微姓名','企微别名','active']);
+  const path='admin/wecom-retirement/';
+  assert.equal((await f.request(path+'preview',input,operator)).status,403);
+  const p=await (await f.request(path+'preview',input,admin)).json();
+  assert.ok(p.preview);
+  assert.equal((await f.request(path+'confirm',{...input,preview:p.preview,acceptLastAccount:true},admin)).status,200);
+  assert.equal(f.accounts.directory.bindingOwner(corpId,input.userId),undefined);
 });

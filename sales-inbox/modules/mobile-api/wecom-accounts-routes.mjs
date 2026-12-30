@@ -76,7 +76,7 @@ export function boardWecomDirectory(db, tenant, customerAccounts, corps) {
   return rows.map(accountView);
 }
 
-export function createWecomAccountsRoute({ storage, mobileAuth, configuredCorps = () => [], now = Date.now }) {
+export function createWecomAccountsRoute({ storage, observation, mobileAuth, configuredCorps = () => [], now = Date.now }) {
   return mobileTenantRoute(mobileAuth, async (request, { actor, session }, url) => {
     parameters(url.searchParams, []);
     const admin = can(actor, 'settings:manage');
@@ -90,6 +90,11 @@ export function createWecomAccountsRoute({ storage, mobileAuth, configuredCorps 
       for (const row of accounts) {
         if (row.status !== 'active' || row.bindingStatus !== 'verified') continue;
         Object.assign(row,accountHistory(storage,args.tenant,row.corpId,row.userId));
+        const observed = observation?.(args.tenant,row.corpId,row.userId);
+        if (observed) {
+          const { liveName, liveAlias, directoryStatus, lastNameChangedAt } = observed;
+          Object.assign(row, { liveName, liveAlias, directoryStatus, lastNameChangedAt });
+        }
         const restriction = addRestriction(storage, args.tenant, row.corpId, row.userId, now());
         if (restriction) row.restriction = restriction;
         row.canEditRestriction = session.sessionKind !== 'boss_feishu' && (admin || row.ownerId === actor.realActorId);

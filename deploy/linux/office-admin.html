@@ -1270,6 +1270,62 @@ const reviewLabels = {
         await act('/office-api/admin/reception/confirm',{...change,preview:p.preview,reason:reason.value.trim()},'接待号已更新，原客户保持不变。');
       } catch (error) { notice(error.message,false); }
     }
+    async function retireWorkAccount(account, employee) {
+      const reason = el('select',{'aria-label':'退役原因'},
+        el('option',{value:''},'选择退役原因'),
+        el('option',{value:'voluntary_deprecated'},'主动弃用'),
+        el('option',{value:'confirmed_deleted'},'已确认注销（需企微删除回执）'));
+      const note = el('input',{maxlength:200,placeholder:'请填写核实依据','aria-label':'核实依据'});
+      const label = employee+' · '+account.userId;
+      if (!await confirmBox('退役 '+label,'仅移除这个工作号的绑定和访问权限。客户主责与历史业绩保留。',
+        '预览影响',el('div',{class:'ops'},reason,note))) return;
+      const change = { employeeId:account.employeeId, corpId:account.corpId, userId:account.userId,
+        reason:reason.value, note:note.value.trim() };
+      if (!change.reason || !change.note) return notice('请选原因并填写核实依据。',false);
+      try {
+        const p = await api('/office-api/admin/wecom-retirement/preview',change);
+        const info = '跟进池 '+p.activeCustomers+' 户，历史保留 '+p.historicalHold+' 户，未完计划 '+p.openPlans+
+          ' 项，档案绑定 '+p.archives+' 份，涉及军师记录 '+p.coachTurns+' 条。待处理截图 '+p.pendingScreenshots+' 批。';
+        const loss = el('input',{type:'checkbox'}), last = el('input',{type:'checkbox'});
+        const summary = el('div',{},el('p',{},info),
+          p.primary && el('p',{},'保留主号 '+p.primary.name+'（'+p.primary.userId+'）'+(p.primary.verified?'':'，待核验')),
+          p.removedCoachTurns>0 && el('label',{},loss,' 确认永久清除该绑定的 '+p.removedCoachTurns+' 条军师记录'),
+          p.lastAccount && el('p',{},el('label',{},last,' 确认退役最后一个工作号。员工将无法用企微接待，旧客户仍归本人。')));
+        if (p.pendingScreenshots) {
+          await confirmBox(label, '请先处理在途或待确认截图，再重新预览。','知道了',summary);
+          return;
+        }
+        if (!await confirmBox('确认退役 '+label,'仅撤销此号会话、交换码和在途访问。','确认退役',summary)) return;
+        if (p.removedCoachTurns && !loss.checked || p.lastAccount && !last.checked)
+          return notice('未确认全部影响，未提交退役。',false);
+        await act('/office-api/admin/wecom-retirement/confirm',{...change,preview:p.preview,
+          acceptCoachLoss:loss.checked,acceptLastAccount:last.checked},'工作号已退役，客户归属保留。');
+      } catch (error) { notice(error.message,false); }
+    }
+    function workDirectoryView() {
+      const data = state.workDirectory;
+      const status = { active:'在用', disabled:'已禁用', inactive:'未激活', exited:'已退出',
+        missing_review:'缺失待核', deleted:'已删除', unknown:'待核实' };
+      const people = new Map(state.employees.map(p=>[p.id,p.name]));
+      return el('details',{},el('summary',{},'公司企微工作号 · '+data.items.length+' 个'),
+        el('div',{class:'check-tools'},el('div',{class:'copy'},data.breaker ?
+          '上次同步异常，已保留旧观测。请核对应用权限、成员范围与配置。' : '未绑定的工作号仅供核对，不会自动分配。'),
+          data.syncEnabled && el('button',{class:'btn',onclick:()=>act('/office-api/admin/wecom-directory/sync',{},'已完成目录检查。')},'同步目录')),
+        el('div',{class:'scroll'},el('table',{class:'stack'},
+          el('thead',{},el('tr',{},['企微姓名与账号','企微别名','目录状态','使用人','操作'].map(t=>el('th',{},t)))),
+          el('tbody',{},data.items.map(a=>{
+            const employee = a.employeeId ? people.get(a.employeeId) || '使用人待核' : '未绑定';
+            return el('tr',{},
+              el('td',{'data-l':'企微姓名与账号'},el('b',{},a.liveName || a.name),el('div',{class:'muted'},a.userId)),
+              el('td',{'data-l':'企微别名'},a.liveAlias || '—',
+                a.customAlias && el('div',{class:'muted'},'自定义 · '+a.customAlias)),
+              el('td',{'data-l':'目录状态'},dotStatus(status[a.directoryStatus] || '待核实',a.directoryStatus==='active'?'g':'a'),
+                el('div',{class:'muted'},when(a.lastCheckedAt))),
+              el('td',{'data-l':'使用人'},employee+(a.primary?' · 主号':'')),
+              el('td',{'data-l':'操作'},data.retireEnabled && a.employeeId ?
+                el('button',{class:'btn quiet',onclick:()=>retireWorkAccount(a,employee)},'退役') : '—'));
+          })))));
+    }
     function employeesView() {
       const rows = visibleEmployees();
       const setup=state.salesSetup;
@@ -1280,7 +1336,7 @@ const reviewLabels = {
         !setup.binding.enabled && '企微网页扫码待配置，请核对'+setup.binding.missing.join('、')+'。已绑定工作号和飞书登录可继续使用。',
       ].filter(Boolean);
       const statusDot = status => status === 'active' ? dotStatus('在职', 'g') : status === 'disabled' ? dotStatus('已离职', '') : dotStatus(status || '未知', 'a');
-      return [...(hints?.length ? [el('div',{class:'check-tools'},el('div',{class:'copy'},
+      return [...(state.workDirectory ? [workDirectoryView()] : []), ...(hints?.length ? [el('div',{class:'check-tools'},el('div',{class:'copy'},
         el('b',{},'销售入职检查'),hints.map(text=>el('div',{class:'muted'},text))))] : []),
         el('div', { class: 'scroll' }, rows.length ? el('table', { class: 'stack staff-table' },
         el('thead', {}, el('tr', {}, ['员工与主部门', '公司状态', '岗位与权限', '企微工作号'].map(text => el('th', {}, text)))),
@@ -1477,6 +1533,11 @@ const reviewLabels = {
       state.salesPolicy = current.employees?.salesPolicy;
       state.wecomCorpId = current.employees?.wecomCorpId;
       state.salesSetup = current.employees?.salesSetup;
+      state.workDirectory = null;
+      if (state.salesSetup?.workDirectory && current.me?.roles?.sales === 'admin') {
+        try { state.workDirectory = await api('/office-api/admin/wecom-directory'); }
+        catch (error) { failed.directory = '企微工作号 · '+error.message; }
+      }
       state.singleReception = Boolean(state.salesSetup?.singleReception || current.unclaimed?.singleReception);
       state.employees = current.employees?.employees || [];
       state.unboundHrAccounts = current.employees?.unboundHrAccounts || [];

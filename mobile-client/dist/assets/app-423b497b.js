@@ -1,6 +1,13 @@
 (() => {
 'use strict';
 const errorMessages = Object.freeze({
+  INVALID_INPUT: '请检查提交内容和核实依据。',
+  LOGIN_REQUIRED: '请先登录公司工作台。',
+  ACCESS_DENIED: '没有此操作权限，请核对当前岗位。',
+  NOT_FOUND: '找不到此操作或功能尚未启用。',
+  CONFLICT: '当前状态已变化或操作受限，请刷新核对。',
+  UPSTREAM_ERROR: '外部服务暂时无法响应，请稍后再试。',
+  SERVICE_UNAVAILABLE: '工作台暂时不可用，请稍后再试。',
   TRANSCRIPT_FORMAT: '未识别出有效的多人转写，请检查 UTF-8 编码、发言人标签和正文。',
   CALL_CHANGED: '通话已更新或录音已关联，请刷新后核对。',
   UNAUTHORIZED: '请登录后再操作。',

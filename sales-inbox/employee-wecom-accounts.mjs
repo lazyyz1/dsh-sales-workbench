@@ -235,6 +235,7 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
     const released = db.prepare(`UPDATE employee_wecom_accounts SET status = 'unbound', unbound_at = ?, unbind_reason = ?
       WHERE employee_id = ? AND corp_id = ? AND user_id = ? AND status = 'active' RETURNING id`).get(timestamp(), reason, id, account.corpId, account.userId);
     if (released) revokeMobilePerson(storage, id, { bindingId: released.id });
+    return released?.id;
   }
 
   function releaseAll(db, id, reason) {
@@ -247,6 +248,12 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
     const successor = remaining.find(row => row.bindingStatus === 'verified') ?? remaining[0];
     if (successor) db.prepare("UPDATE employee_wecom_accounts SET is_primary=1 WHERE employee_id=? AND corp_id=? AND user_id=? AND status='active'")
       .run(id, successor.corpId, successor.userId);
+  }
+
+  function retireBinding(db, id, account, actorId, reason) {
+    if (release(db, id, account, reason) !== account.bindingId) throw new RequestError(409, '工作号已变化，请重新预览');
+    replaceReleasedPrimary(db, id, account);
+    audit(db, id, actorId, 'wecom-unbind', timestamp(), { corpId:account.corpId, userId:account.userId, reason });
   }
 
   function releaseUnverified(db, id, corpId, userId) {
@@ -512,7 +519,7 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
   }
 
   return {
-    wecomAccounts, bindingOwner, forWeCom, leadOwner, add, releaseAll, releasePrimary, releaseUnverified, removeDirectoryAccount, clearEmptyQueue, pendingClaimChecks, previewClaim,
+    wecomAccounts, bindingOwner, forWeCom, leadOwner, retireBinding, add, releaseAll, releasePrimary, releaseUnverified, removeDirectoryAccount, clearEmptyQueue, pendingClaimChecks, previewClaim,
     receptionRevision, previewReception, confirmReception,
     primaryWecom, unbindWecom, unclaimed, assignUnclaimed,
     ignoreUnclaimed: (corp, user, actor) => setIgnored(corp, user, actor, true),

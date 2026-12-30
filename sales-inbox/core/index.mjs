@@ -34,6 +34,7 @@ import { createWeComEnvironment } from './wecom-environment.mjs';
 import { createAccountServices, createAccountsRoute } from './accounts.mjs';
 import { externalGrants } from './external-grants.mjs';
 import { createExternalDelivery } from './external-outbox.mjs';
+import { createDirectorySync, directoryInterval } from './wecom-directory-sync.mjs';
 import { createOfficeApi } from './office-api.mjs';
 import { receptionIntakeStorage } from './reception-intake.mjs';
 import { createLeadServices, createLeadCallback } from './leads.mjs';
@@ -471,9 +472,10 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const dailyUpload = new Proxy({}, { get: (_, key) => reportServices().dailyUpload[key] });
   const officeConfig = config.office || ((config.cloud || sourceEnv.DSH_OFFICE_DOMAIN || sourceEnv.DSH_HARNESS_PUBLIC_ORIGIN ||
     sourceEnv.DSH_OFFICE_PUBLIC_ORIGIN || sourceEnv.DSH_OFFICE_PUBLIC_HOST || sourceEnv.HR_WORKBENCH_PUBLIC_ORIGIN) ? {} : undefined);
+  const claimDatabase = () => masterConfig?.claimDbFile ?? (readSyncConfig().intakeMaster ?? masterConfig)?.dbFile ?? intakeFile;
   const { accounts, wecomLogin, wecomLoginConfig, companyIdentity, gatewayConfig } =
     createAccountServices({ folder, storage, readSyncConfig, settings, wecom: config.wecom,
-      claimDatabase: () => masterConfig?.claimDbFile ?? (readSyncConfig().intakeMaster ?? masterConfig)?.dbFile ?? intakeFile,
+      claimDatabase,
       office: officeConfig, publish: (...args) => platform.context('sales').publish(...args),
       disableGateway: sourceEnv.DSH_SALES_SANDBOX_LOCAL === '1', fetchImpl, now });
   const dismissedMembers = () => accounts.members({ includeDismissed: true, includePlaceholders: true })
@@ -1073,6 +1075,9 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       return client.api;
     };
   }
+  const directorySync = createDirectorySync({ storage, claimDatabase, directory: accounts?.directory, config: wecomLoginConfig,
+    tenant: () => companyIdentity()?.tenantKey, env: sourceEnv, fetchImpl, now,
+    paused: () => !automaticJobs || !accounts?.directory || sandbox.settings().enabled });
   const offboarding = createOffboarding({ storage, accounts, settings, initialMode: config.offboarding?.wecomInherit,
     initialReconcileAt: config.offboarding?.reconcileAt,
     departments: config.office?.departments,
@@ -1231,7 +1236,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     ...chatReadRoutes(customerCoach),
     [mobileCustomersRouteSpec.path, mobileCustomers], [dealsRouteSpec.path, mobileCustomers], [revokeDealRouteSpec.path, mobileCustomers], [mobileRecordingUploadSpec.path, mobileCustomers],
     [viewAuditRouteSpec.path, createViewAuditRoute({ storage, mobileAuth: mobileLogin.mobileAuth })],
-    [wecomAccountsRouteSpec.path, createWecomAccountsRoute({ storage, mobileAuth: mobileLogin.mobileAuth, now,
+    [wecomAccountsRouteSpec.path, createWecomAccountsRoute({ storage, observation: directorySync.observation, mobileAuth: mobileLogin.mobileAuth, now,
       configuredCorps })],
     [tagSuggestionsRouteSpec.path, createTagSuggestionsRoute({ storage, mobileAuth: mobileLogin.mobileAuth, readProfile, now })],
     [momentsRouteSpec.path, createMomentsRoute({ mobileAuth: mobileLogin.mobileAuth })],
@@ -1466,6 +1471,10 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     });
   }
   const scheduler = createScheduler(storage.readOnly ? [] : [
+    ...(automaticJobs && directorySync.enabled() ? [
+      ['wecom-directory', directoryInterval, stopped => directorySync.enabled() &&
+        !sandbox.settings().enabled && directorySync.sync(stopped), '企微工作号目录同步失败'],
+    ] : []),
     ...(automaticJobs ? [
       ['boss-brain-cleanup', 60 * 60_000, brainStore.cleanup, '老板大脑过期会话清理失败', { unref:true, immediate:true }],
     ] : []),
@@ -1799,7 +1808,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
         alert: config.onOfficeDeliveryAlert ?? (detail => logger.error('[office] external delivery', detail)) });
     } catch { external = undefined; logger.error('[office] external delivery disabled, check signer configuration'); }
   }
-  const office = createOfficeApi({ external, env: sourceEnv, accounts, feishuLogin, wecomLogin, wecomLoginConfig, companyIdentity, storage,
+  const office = createOfficeApi({ directorySync, external, env: sourceEnv, accounts, feishuLogin, wecomLogin, wecomLoginConfig, companyIdentity, storage,
     verifyDesktop: request => mobileLogin.mobileAuth(request),
     readSyncConfig, claimFetch: fetchImpl,
     mobileFeishu: { callback: callbackUrl(mobileRedirect), getApp: officeApp, fetchImpl,

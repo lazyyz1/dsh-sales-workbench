@@ -1,5 +1,6 @@
 import { waitingCustomers } from './wecom-takeovers.mjs';
-import { dailyMetrics, dealRegistrationTime, effectiveCommunications } from './daily-metrics.mjs';
+import { recordOperator } from './daily-account-access.mjs';
+import { dealOperators, dailyMetrics, dealRegistrationTime, effectiveCommunications } from './daily-metrics.mjs';
 import { summarizeConfirmedDeals } from './customer-deals.mjs';
 import { dailyAccountId, otherDailyAccountId } from './business-ownership.mjs';
 import { customerAcquisitions, countAcquisitions, emptyAcquisitions, ownershipConflicts } from './daily-acquisitions.mjs';
@@ -42,10 +43,12 @@ export function dailyAccountDirectory(db, tenant, configuredCorp) {
         (!p.status || p.status === 'active')) holders.add(p.id);
   }
   for (const key of ownerTenants.values()) knownTenants.add(key);
-  const bindings = readRows('employee_wecom_accounts', `SELECT corp_id,user_id,name,status,employee_id FROM employee_wecom_accounts
+  const bindings = readRows('employee_wecom_accounts', `SELECT * FROM employee_wecom_accounts
     ORDER BY (status='active'), id`);
+  const tenures = Map.groupBy(bindings, b => dailyAccountId(b.corp_id,b.user_id));
   for (const b of bindings) {
     const key = ownerTenants.get(b.employee_id);
+    b.tenant = key;
     remember(b.corp_id, key);
     accounts.set(dailyAccountId(b.corp_id,b.user_id), { tenant: key, name: b.name,
       employeeId: b.status === 'active' ? b.employee_id : null });
@@ -68,7 +71,7 @@ export function dailyAccountDirectory(db, tenant, configuredCorp) {
   }
   const waiting = new Set(waitingCustomers(db,tenant).keys());
   const conflicts = ownershipConflicts(db, tables, tenant, [configuredCorp], waiting);
-  return { accounts, waiting, conflicts, held: id => holders.has(id), includes(lead) {
+  return { accounts, tenures, waiting, conflicts, held: id => holders.has(id), includes(lead) {
     const account = accounts.get(dailyAccountId(lead.wecom?.corpId, lead.wecom?.memberId));
     const ownerTenant = ownerTenants.get(lead.owner?.id);
     const key = lead.tenantKey ?? ownerTenant ?? account?.tenant;
@@ -79,9 +82,9 @@ export function dailyAccountDirectory(db, tenant, configuredCorp) {
 }
 
 export function dailyAccountPreview({ date, today, window, rosterStart, leads, directory, visible, companyRollup = !visible,
-  acquisition, recordings, screenshots=[], tenant, focusFor, deals = [], receiptIds, receipt, dealAccess, onDeal }) {
+  acquisition, recordings, screenshots=[], tenant, focusFor, deals = [], receiptIds, receipt, dealAccess, onDeal, operators = new Map() }) {
   const acquisitions = emptyAcquisitions();
-  const operators = new Map();
+  const handled = (id, owner, at) => recordOperator(operators, directory, id, owner, at);
   const inDay = value => {
     const at = new Date(value).getTime();
     return at >= window.start && at < window.end;
@@ -115,6 +118,7 @@ export function dailyAccountPreview({ date, today, window, rosterStart, leads, d
       const saleId = deal.wecomAccountId || id;
       if (!receiptIds) candidates.add(saleId);
       if (deal.status !== 'confirmed' || !inScope(saleId)) continue;
+      for (const owner of dealOperators(deal)) handled(saleId, owner, dealRegistrationTime(deal));
       if (dealAccess && !dealAccess(lead)) continue;
       onDeal?.(lead, deal, saleId);
       const row = rowFor(saleId, saleId === id ? name : deal.ownerName);
@@ -135,6 +139,10 @@ export function dailyAccountPreview({ date, today, window, rosterStart, leads, d
       const key = dailyAccountId(r.corp, r.member);
       return directory.accounts.get(key)?.ignored ? otherDailyAccountId : key;
     };
+    for (const r of result.actual) {
+      const workId = originalId(r);
+      if (inScope(workId)) handled(workId, r.owner, r.ms);
+    }
     countAcquisitions(acquisitions, result, r => inScope(originalId(r)));
     if (result.winner) {
       const first = originalId(result.winner);
@@ -142,9 +150,6 @@ export function dailyAccountPreview({ date, today, window, rosterStart, leads, d
         const row = rowFor(first, first === id ? name : result.winner.member);
         row.wechatAdded++;
         (row.acquisitionRefs ??= []).push(result.winner.ref);
-        if (!operators.has(first)) operators.set(first, new Set());
-        operators.get(first).add(result.winner.owner || null);
-        if (operators.get(first).size > 1) row.mixedOperators = true;
       }
     }
     for (const r of result.external) {
@@ -156,6 +161,7 @@ export function dailyAccountPreview({ date, today, window, rosterStart, leads, d
     for (const [index,event] of communications.entries()) {
       const workId = originalId({corp:lead.wecom?.corpId,member:event.member});
       if (!inScope(workId)) continue;
+      handled(workId, event.ownerId, event.at);
       if (index === 0 || event.recording) {
         const row = rowFor(workId,workId === id ? name : event.member);
         if (!index) row.communicationConfirmed++;
@@ -180,7 +186,10 @@ export function dailyAccountPreview({ date, today, window, rosterStart, leads, d
     if (prior) rowFor(id, prior.confirmedFields?.销售);
   }
   const rows = [...groups.values()].sort((a,b) => a.id.localeCompare(b.id));
-  for (const row of rows) row.acquisitionRefs?.sort();
+  for (const row of rows) {
+    row.acquisitionRefs?.sort();
+    if (operators.get(row.id)?.people.size > 1) row.mixedOperators = true;
+  }
   const totals = Object.fromEntries([...dailyMetrics.map(m => m.id), 'payments', 'newLeads', 'appointmentConfirmed',
     'diagnosisConfirmed'].map(key => [key, rows.reduce((sum, row) => sum + row[key], 0)]));
   if (focusFor) Object.assign(totals,focus);

@@ -55,6 +55,13 @@
       ['decision', '决策人关系'],
     ];
     Object.assign(v2Messages, {
+      INVALID_INPUT: '请检查提交内容和核实依据。',
+      LOGIN_REQUIRED: '请先登录公司工作台。',
+      ACCESS_DENIED: '没有此操作权限，请核对当前岗位。',
+      NOT_FOUND: '找不到此操作或功能尚未启用。',
+      CONFLICT: '当前状态已变化或操作受限，请刷新核对。',
+      UPSTREAM_ERROR: '外部服务暂时无法响应，请稍后再试。',
+      SERVICE_UNAVAILABLE: '工作台暂时不可用，请稍后再试。',
       CURSOR_INVALID: '分页已失效，已回到第一页。',
       VERSION_CONFLICT: '客户已被别人更新，已刷新为最新内容。',
       MANUAL_CUSTOMER_ONLY: '仅手动添加的客资支持删除，系统同步客资不可删除。',

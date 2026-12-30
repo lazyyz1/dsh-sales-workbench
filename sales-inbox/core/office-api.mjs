@@ -1,3 +1,5 @@
+import { createAccountRetirement } from './account-retirement.mjs';
+import { createDirectorySync } from './wecom-directory-sync.mjs';
 import { verifyClaimDetails } from '../modules/intake-master/claim-details.mjs';
 import { accountHistory } from '../wecom-account-history.mjs';
 import { createHash, randomBytes } from 'node:crypto';
@@ -17,8 +19,9 @@ import { isMediaHotDisabled } from './external-proof.mjs';
 
 const methods = new Map([
   ...['plugins', 'me', 'media-entry', 'wecom/finish', 'admin/employees', 'admin/unclaimed', 'admin/offboarding',
-    'admin/offboarding/details','admin/archive','admin/archive/overview'].map(path => [path, 'GET']),
+    'admin/wecom-directory','admin/offboarding/details','admin/archive','admin/archive/overview'].map(path => [path, 'GET']),
   ...['login/start', 'login/poll', 'enter', 'logout', 'wecom/start', 'wecom/primary', 'wecom/unbind', 'admin/roles',
+    'admin/wecom-directory/sync', 'admin/wecom-retirement/preview', 'admin/wecom-retirement/confirm',
     'admin/reception/preview', 'admin/reception/confirm',
     'admin/unclaimed/preview', 'admin/unclaimed/assign', 'admin/unclaimed/ignore', 'admin/unclaimed/restore', 'admin/settings',
     'admin/sales-policy', 'admin/sales-policy/preview', 'admin/sales-access', 'admin/sales-manager', 'wecom/restriction', 'admin/wecom-restriction',
@@ -35,12 +38,15 @@ const showAccount = ({ corpId, userId, name, primary, status }) => ({ corpId, us
 const ok = () => reply(200, { ok: true });
 const denied = plugin => '你没有' + plugin.name + '岗位权限，请联系管理员';
 
-export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncConfig, claimFetch, wecomLogin, wecomLoginConfig, companyIdentity, verifyDesktop,
+export function createOfficeApi({ directorySync, accounts, feishuLogin, mobileFeishu, readSyncConfig, claimFetch, wecomLogin, wecomLoginConfig, companyIdentity, verifyDesktop,
   offboarding, followup, customerAccess, publish, hrRoles, storage, officeConfig = {}, workPulseAvailable = false, workJournalAvailable = false,
   external, env = process.env, salesEnabled = true, now = Date.now, logger = console }) {
   const flows = new Map();
   const directory = accounts.directory;
   const tenant = () => companyIdentity()?.tenantKey;
+  const workDirectory = directorySync ?? createDirectorySync({ storage, directory, tenant,
+    config: wecomLoginConfig, env, now, fetchImpl:claimFetch });
+  const retirementEnabled = () => env.DSH_SALES_WECOM_ACCOUNT_RETIRE === '1';
   const mediaLive = () => Boolean(external) && !isMediaHotDisabled(env, now);
   const pilot = () => salesEnabled && receptionPilot(officeConfig, tenant());
   const reception = person => singleReception(officeConfig, person)
@@ -583,6 +589,30 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
       if (data.salesManagement.governed && !data.salesManagement.manageSales &&
           !['admin/employees','admin/roles'].includes(path))
         return errorReply(403,'此操作需要销售管理权限');
+      if (path.startsWith('admin/wecom-directory') || path.startsWith('admin/wecom-retirement/')) {
+        const company = tenant(), corpId = wecomLoginConfig?.()?.corpId;
+        const check = () => {
+          if (!salesEnabled || !company || company !== tenant() || !corpId || corpId !== wecomLoginConfig?.()?.corpId ||
+              data.roles.sales !== 'admin' || session.salesRevoked || accounts.currentSession(session) !== actor ||
+              baseRolesFor(localPerson(actor),false).sales !== 'admin') throw new RequestError(403,'请使用本公司销售超级管理员身份');
+          accounts.currentSalesSession(session);
+          return 'admin';
+        };
+        check();
+        if (path === 'admin/wecom-directory') {
+          if (!workDirectory.enabled() && !retirementEnabled()) return errorReply(404, '工作号管理未启用');
+          return reply(200, { ...workDirectory.read(), retireEnabled:retirementEnabled() });
+        }
+        if (path === 'admin/wecom-directory/sync') {
+          if (!workDirectory.enabled()) return errorReply(404, '目录同步未启用');
+          const result = await workDirectory.sync(undefined, check);
+          check();
+          if (result.stale || result.breaker) return errorReply(409, '配置、工作号或目录数量异常，已保留上次观测，请核实后刷新');
+          return reply(200, result);
+        }
+        const retirement = createAccountRetirement({ storage, directory, tenant, corp:() => corpId, authorize:check, deletion:workDirectory.deletion, env, now });
+        return reply(200, path.endsWith('/preview') ? retirement.preview(actor,body) : retirement.confirm(actor,body));
+      }
       if (['admin/offboarding/details','admin/transfer/check','admin/transfer/confirm','admin/archive','admin/archive/overview',
         'admin/archive/folder','admin/archive/retry','admin/offboarding/approve-unmatched'].includes(path)) {
         if (!data.roles.sales || session.salesRevoked || !customerAccess) return errorReply(403,'请先核实销售工作台资格');
@@ -854,7 +884,8 @@ export function createOfficeApi({ accounts, feishuLogin, mobileFeishu, readSyncC
             })) };
         });
         return reply(200, { employees, ...(canSeeReception && {wecomCorpId:wecomLoginConfig?.()?.corpId}), salesPolicy: accounts.salesPolicy.policy(tenant()),
-          salesSetup:{binding:bindingSetup(), ...(pilot() && { singleReception:true }),companyAdmins:employees.filter(p=>p.status==='active' && p.roles.company==='admin').length,
+          salesSetup:{binding:bindingSetup(),
+            ...(salesEnabled && data.roles.sales === 'admin' && (workDirectory.enabled() || retirementEnabled()) && { workDirectory:true }), ...(pilot() && { singleReception:true }),companyAdmins:employees.filter(p=>p.status==='active' && p.roles.company==='admin').length,
             salesSuperAdmins:employees.filter(p=>p.status==='active' && p.roles.sales==='admin').length},
           unboundHrAccounts: data.roles.company === 'admin' ? hrRoles?.unboundActors() || [] : [] });
       }

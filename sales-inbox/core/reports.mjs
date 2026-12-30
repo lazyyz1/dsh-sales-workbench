@@ -210,6 +210,14 @@ export function createDailyService({ paused, tenantForDaily, load, updateLead, s
     readProfile, dateFor, uploadTargetVersion,
     uploadConfigured, ai, notifyDaily,
     paused, runState, changes: createDailyChanges(storage),
+    // Even after a fact is withdrawn a locked remote receipt may still contain it.
+    mixedReceipts: date => {
+      const tenant = tenantForDaily?.();
+      if (!tenant || storage.readOnly && !storage.sqlite) return new Set();
+      return storage.read(db => new Set(db.prepare(`SELECT DISTINCT body->>'$.accountId' AS id FROM documents
+        WHERE namespace='daily-acquisition-receipts' AND key->>0=? AND body->>'$.date'=? AND body->>'$.mixedOperators'=1`)
+        .all(tenant, date).map(row => row.id)));
+    },
     recordAcquisitionReceipt: entry => {
       const tenant = tenantForDaily?.();
       if (!tenant || storage.readOnly) return;

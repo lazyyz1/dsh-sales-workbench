@@ -286,15 +286,16 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
         const links = companyOnly ? [] : directory.wecomAccounts(person.id);
         // 先移出销售或先收到企微删除时，仍能找到本任期最后一次确属本人的绑定。
         const historical = companyOnly ? [] : storage.read(db => db.prepare(`SELECT a.corp_id AS corpId, a.user_id AS userId, a.bound_at AS boundAt,
-          a.unbind_reason AS reason FROM employee_wecom_accounts a
+          a.name, a.unbind_reason AS reason FROM employee_wecom_accounts a
           WHERE a.employee_id=? AND a.binding_status='verified' AND a.status='unbound'
-          AND a.unbind_reason IN ('销售岗位停用','企微通讯录删除成员') AND a.unbound_at>=?
+          AND a.unbind_reason IN ('销售岗位停用','企微通讯录删除成员','confirmed_deleted','voluntary_deprecated') AND a.unbound_at>=?
           AND NOT EXISTS (SELECT 1 FROM employee_wecom_accounts b WHERE b.corp_id=a.corp_id AND b.user_id=a.user_id AND b.id>a.id)`)
           .all(person.id, term?.at || ''));
         const groups = [...links.filter(a => a.bindingStatus === 'verified'), ...historical].map(a => {
           const receipt = metadata.get('deleted-account:' + JSON.stringify([a.corpId, a.userId]));
-          const deleted = a.reason === '企微通讯录删除成员' || Boolean(receipt?.owner === person.id && receipt.boundAt === a.boundAt);
-          return { corpId:a.corpId, userId:a.userId, boundAt:a.boundAt, deleted, scanned:false, contacts:[],
+          const deleted = ['企微通讯录删除成员','confirmed_deleted'].includes(a.reason) || Boolean(receipt?.owner === person.id && receipt.boundAt === a.boundAt);
+          return { corpId:a.corpId, userId:a.userId, boundAt:a.boundAt, deleted,
+            ...(a.reason === 'voluntary_deprecated' && { voluntarilyDeprecated:true }), scanned:false, contacts:[],
             name:a.name || a.userId, mode:deleted ? 'transfer' : 'reuse',
             customerIds:[], takeoverId:randomUUID(), revision:randomUUID() };
         });
@@ -390,7 +391,7 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
         WHERE corp_id=? AND user_id=? ORDER BY id DESC LIMIT 1`).get(corpId, memberId));
       if (row && directory.get(row.employee_id)?.feishu_tenant === tenant() && Math.floor(Date.parse(row.bound_at) / 1000) <= occurred) {
         if (row.status === 'active') directory.removeDirectoryAccount(row.employee_id, corpId, memberId, eventId);
-        metadata.set('deleted-account:' + JSON.stringify([corpId, memberId]), { owner: row.employee_id, boundAt: row.bound_at });
+        metadata.set('deleted-account:' + JSON.stringify([corpId, memberId]), { owner: row.employee_id, boundAt: row.bound_at, eventId, occurred });
         const job = jobs.get(termKey(row.employee_id, employment(row.employee_id)?.id));
         if (job) markDeleted(job, corpId, memberId, row.bound_at);
       }
@@ -812,7 +813,9 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
       if (stopped()) return;
       try { await platforms.wecom(group.corpId).get('/user/get', { userid: group.userId }); }
       catch (error) {
-        if (error.code === 60111) markDeleted(job, group.corpId, group.userId, group.boundAt);
+        if (error.code === 60111) {
+          if (!group.voluntarilyDeprecated) markDeleted(job, group.corpId, group.userId, group.boundAt);
+        }
         else firstError ||= error;
       }
     }
