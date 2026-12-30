@@ -386,13 +386,17 @@ const bundle = {
         width:224px; flex:none; border-right:1px solid var(--bb-line); background:var(--bb-card);
         display:flex; flex-direction:column; min-height:0;
       }
-      .bb-nav-head { display:flex; flex:none; height:56px; padding:0 12px 0 18px;
+      .bb-nav-head { display:flex; flex:none; height:72px; padding:0 12px 0 14px;
         align-items:center; justify-content:space-between; border-bottom:1px solid var(--bb-line); }
-      .bb-brand-mark { display:block; width:32px; height:22px; flex:none; }
-      .bb-brand-bars-path { fill:var(--bb-brand-ink); stroke:var(--bb-brand-ink); stroke-width:0.9; stroke-linejoin:round; }
+      .bb-brand-mark { display:block; width:46px; height:32px; flex:none; }
+      .bb-brand-bars-path { fill:var(--bb-brand-ink); stroke:var(--bb-brand-ink); stroke-width:0.75; stroke-linejoin:round; }
       .bb-brand-dot { fill:var(--bb-brand-dot); }
-      .bb-brand-title { display:inline-flex; align-items:center; gap:9px; font-size:15px; font-weight:700; white-space:nowrap; color:var(--bb-brand-ink); }
-      .bb-brand-ai { color:var(--bb-brand-dot); font-weight:800; }
+      .bb-brand-title { display:inline-flex; align-items:center; gap:10px; white-space:nowrap; color:var(--bb-brand-ink); }
+      .bb-brand-copy { display:flex; flex-direction:column; gap:2px; }
+      .bb-brand-name { font-family:"Noto Serif SC","Source Han Serif SC","STZhongsong","Songti SC","SimSun",Georgia,serif;
+        font-size:18.5px; font-weight:800; letter-spacing:0.03em; line-height:1.15; }
+      .bb-brand-ai { font-family:Georgia,"Times New Roman",serif; color:var(--bb-brand-dot); font-weight:800; letter-spacing:0.02em; }
+      .bb-brand-sub { font-size:9.5px; letter-spacing:0.24em; color:var(--bb-subtle); font-weight:600; line-height:1.2; }
       .bb-dept-nav { display:flex; flex-direction:column; gap:4px; padding:14px 10px; overflow:auto; }
       .bb-nav-label { margin:6px 10px 4px; color:var(--bb-muted); font-size:11.5px; font-weight:500; }
       .bb-nav-label:not(:first-child) { padding-top:18px; margin-top:12px; border-top:1px solid var(--bb-line); }
@@ -425,6 +429,9 @@ const bundle = {
         .bb-shell { flex-direction:column; position:relative; }
         .bb-shell .bb-nav-rail { width:100%; height:48px; flex-direction:row; border-right:0; border-bottom:1px solid var(--bb-line); }
         .bb-nav-head { height:100%; border:0; width:100%; }
+        .bb-brand-mark { width:34px; height:23px; }
+        .bb-brand-name { font-size:16px; }
+        .bb-brand-sub { display:none; }
         .bb-nav-rail[data-collapsed="true"] .bb-nav-head { width:48px; }
         .bb-nav-rail[data-collapsed="true"] .bb-dept-nav { flex-direction:row; padding:4px 6px; gap:6px; }
         .bb-nav-rail[data-collapsed="false"] .bb-dept-nav { position:absolute; inset:48px 0 auto; z-index:30; max-height:calc(100% - 48px);
@@ -4399,7 +4406,9 @@ const bundle = {
                 h('svg', { className: 'bb-brand-mark', viewBox: '0 0 64 44', 'aria-hidden': true, focusable: false },
                   h('path', { className: 'bb-brand-bars-path', d: 'M20.71 41.37C14.15 41.16 8.9 40.69 4.57 39.93C3.68 39.77 2.83 39.64 2.68 39.64C1.29 39.62 5.48 38.85 9.38 38.4C15.7 37.68 17.42 37.62 31.94 37.62C46.8 37.62 48.85 37.69 55.51 38.49C58.64 38.86 62.23 39.46 61.9 39.56C61.47 39.68 56.79 40.39 55.08 40.59C48.78 41.34 31.88 41.72 20.71 41.37ZM21.09 28.12C17.7 27.96 13.19 27.58 13.05 27.43C13 27.38 13.1 27.35 13.27 27.35C13.45 27.35 15.12 27.2 17 27.02C22.07 26.55 42.09 26.56 47.3 27.04C49.31 27.22 50.99 27.41 51.03 27.46C51.07 27.5 50.99 27.54 50.84 27.54C50.69 27.54 49.23 27.67 47.59 27.83C44.1 28.17 26.48 28.36 21.09 28.12ZM24.26 18.5C22.36 18.4 20.67 18.26 20.52 18.19C19.95 17.92 23.24 17.79 31.56 17.77C39.85 17.75 43.75 17.86 43.75 18.13C43.75 18.52 29.8 18.78 24.26 18.5Z' }),
                   h('circle', { className: 'bb-brand-dot', cx: 32, cy: 5.73, r: 3.8 })),
-                h('span', null, '鑫世界 ', h('span', { className: 'bb-brand-ai' }, 'AI'))),
+                h('span', { className: 'bb-brand-copy' },
+                  h('span', { className: 'bb-brand-name' }, '鑫世界 ', h('span', { className: 'bb-brand-ai' }, 'AI')),
+                  h('small', { className: 'bb-brand-sub' }, 'XIN WORLD'))),
               h('button', { type:'button', className:'bb-nav-toggle', title:collapseLabel,
                 'aria-label':collapseLabel, 'aria-expanded':!navCollapsed, onClick:() => setNavCollapsed(v => !v) },
                 h(Icon, { name:navCollapsed ? 'panelRight' : 'panelLeft', size:18 }))),

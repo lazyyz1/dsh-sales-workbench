@@ -378,13 +378,17 @@
         width:224px; flex:none; border-right:1px solid var(--bb-line); background:var(--bb-card);
         display:flex; flex-direction:column; min-height:0;
       }
-      .bb-nav-head { display:flex; flex:none; height:56px; padding:0 12px 0 18px;
+      .bb-nav-head { display:flex; flex:none; height:72px; padding:0 12px 0 14px;
         align-items:center; justify-content:space-between; border-bottom:1px solid var(--bb-line); }
-      .bb-brand-mark { display:block; width:32px; height:22px; flex:none; }
-      .bb-brand-bars-path { fill:var(--bb-brand-ink); stroke:var(--bb-brand-ink); stroke-width:0.9; stroke-linejoin:round; }
+      .bb-brand-mark { display:block; width:46px; height:32px; flex:none; }
+      .bb-brand-bars-path { fill:var(--bb-brand-ink); stroke:var(--bb-brand-ink); stroke-width:0.75; stroke-linejoin:round; }
       .bb-brand-dot { fill:var(--bb-brand-dot); }
-      .bb-brand-title { display:inline-flex; align-items:center; gap:9px; font-size:15px; font-weight:700; white-space:nowrap; color:var(--bb-brand-ink); }
-      .bb-brand-ai { color:var(--bb-brand-dot); font-weight:800; }
+      .bb-brand-title { display:inline-flex; align-items:center; gap:10px; white-space:nowrap; color:var(--bb-brand-ink); }
+      .bb-brand-copy { display:flex; flex-direction:column; gap:2px; }
+      .bb-brand-name { font-family:"Noto Serif SC","Source Han Serif SC","STZhongsong","Songti SC","SimSun",Georgia,serif;
+        font-size:18.5px; font-weight:800; letter-spacing:0.03em; line-height:1.15; }
+      .bb-brand-ai { font-family:Georgia,"Times New Roman",serif; color:var(--bb-brand-dot); font-weight:800; letter-spacing:0.02em; }
+      .bb-brand-sub { font-size:9.5px; letter-spacing:0.24em; color:var(--bb-subtle); font-weight:600; line-height:1.2; }
       .bb-dept-nav { display:flex; flex-direction:column; gap:4px; padding:14px 10px; overflow:auto; }
       .bb-nav-label { margin:6px 10px 4px; color:var(--bb-muted); font-size:11.5px; font-weight:500; }
       .bb-nav-label:not(:first-child) { padding-top:18px; margin-top:12px; border-top:1px solid var(--bb-line); }
@@ -417,6 +421,9 @@
         .bb-shell { flex-direction:column; position:relative; }
         .bb-shell .bb-nav-rail { width:100%; height:48px; flex-direction:row; border-right:0; border-bottom:1px solid var(--bb-line); }
         .bb-nav-head { height:100%; border:0; width:100%; }
+        .bb-brand-mark { width:34px; height:23px; }
+        .bb-brand-name { font-size:16px; }
+        .bb-brand-sub { display:none; }
         .bb-nav-rail[data-collapsed="true"] .bb-nav-head { width:48px; }
         .bb-nav-rail[data-collapsed="true"] .bb-dept-nav { flex-direction:row; padding:4px 6px; gap:6px; }
         .bb-nav-rail[data-collapsed="false"] .bb-dept-nav { position:absolute; inset:48px 0 auto; z-index:30; max-height:calc(100% - 48px);

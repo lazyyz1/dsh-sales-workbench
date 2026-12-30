@@ -293,15 +293,19 @@
     body { padding:58px 22px; }
     main { width:min(100%,840px); display:grid; grid-template-columns: 0.88fr 1.12fr; background:var(--l1); border:1px solid var(--line); border-radius:22px; overflow:hidden; box-shadow:var(--ui-login-shadow); }
     .login-brand { display:flex; flex-direction:column; gap:26px; justify-content:center; padding:42px 34px; background:radial-gradient(360px 260px at 0% 0%, var(--accent-soft), transparent 72%), var(--ui-surface); border-right:1px solid var(--line); }
-    .brands { justify-content:start; gap:12px; margin:0; }
-    .brand { flex-direction:row; gap:7px; min-width:0; }
+    .brands { justify-content:start; gap:14px; margin:0; }
+    .brand { flex-direction:row; gap:10px; min-width:0; }
     .brand svg { width:26px; height:26px; }
-    .brand svg.xinshijie-mark { width:34px; height:23px; flex:none; }
-    .xinshijie-mark .brand-bars { fill:#25272d; stroke:#25272d; stroke-width:.9; stroke-linejoin:round; }
+    .brand svg.xinshijie-mark { width:48px; height:33px; flex:none; }
+    .xinshijie-mark .brand-bars { fill:#25272d; stroke:#25272d; stroke-width:.75; stroke-linejoin:round; }
     .xinshijie-mark .brand-dot { fill:#d93f36; stroke:none; }
     :root[data-theme="dark"] .xinshijie-mark .brand-bars { fill:#ffffff; stroke:#ffffff; }
-    .brand-ai { color:#d93f36; font-weight:800; }
-    .brand-sep { width:1px; height:16px; background:var(--line-strong); flex:none; }
+    .brand-copy { display:flex; flex-direction:column; gap:1px; }
+    .brand-company .brand-name { font-family:"Noto Serif SC","Source Han Serif SC","STZhongsong","Songti SC","SimSun",Georgia,serif; font-size:19px; font-weight:800; letter-spacing:.03em; line-height:1.15; color:#25272d; }
+    :root[data-theme="dark"] .brand-company .brand-name { color:#ffffff; }
+    .brand-ai { font-family:Georgia,"Times New Roman",serif; color:#d93f36; font-weight:800; }
+    .brand-sub { display:block; font-size:9px; letter-spacing:.24em; color:var(--subtle); font-weight:600; line-height:1.2; }
+    .brand-sep { width:1px; height:22px; background:var(--line-strong); flex:none; }
     .brand-name { color:var(--heading); font-size:13px; }
     .login-brand h2 { font-size:23px; line-height:1.4; font-weight:600; margin:0; }
     .login-brand p { font-size:13px; line-height:1.8; color:var(--muted); margin:7px 0 0; }
@@ -388,7 +392,7 @@
   <main>
     <aside class="login-brand" aria-label="登录流程">
       <!-- 图形许可见 sales-inbox/sales-team.html。飞书图形为 ByteDance IconPark NewLark（Copyright 2019-present Bytedance Inc.，Apache-2.0，http://www.apache.org/licenses/LICENSE-2.0）。 -->
-      <div class="brands" data-login-provider="feishu"><div class="brand brand-company"><svg class="xinshijie-mark" viewBox="0 0 64 44" aria-hidden="true" focusable="false"><path class="brand-bars" d="M20.71 41.37C14.15 41.16 8.9 40.69 4.57 39.93C3.68 39.77 2.83 39.64 2.68 39.64C1.29 39.62 5.48 38.85 9.38 38.4C15.7 37.68 17.42 37.62 31.94 37.62C46.8 37.62 48.85 37.69 55.51 38.49C58.64 38.86 62.23 39.46 61.9 39.56C61.47 39.68 56.79 40.39 55.08 40.59C48.78 41.34 31.88 41.72 20.71 41.37ZM21.09 28.12C17.7 27.96 13.19 27.58 13.05 27.43C13 27.38 13.1 27.35 13.27 27.35C13.45 27.35 15.12 27.2 17 27.02C22.07 26.55 42.09 26.56 47.3 27.04C49.31 27.22 50.99 27.41 51.03 27.46C51.07 27.5 50.99 27.54 50.84 27.54C50.69 27.54 49.23 27.67 47.59 27.83C44.1 28.17 26.48 28.36 21.09 28.12ZM24.26 18.5C22.36 18.4 20.67 18.26 20.52 18.19C19.95 17.92 23.24 17.79 31.56 17.77C39.85 17.75 43.75 17.86 43.75 18.13C43.75 18.52 29.8 18.78 24.26 18.5Z"/><circle class="brand-dot" cx="32" cy="5.73" r="3.8"/></svg><span class="brand-name">鑫世界 <b class="brand-ai">AI</b></span></div><span class="brand-sep" aria-hidden="true"></span><div class="brand"><svg class="feishu-mark" viewBox="0 0 48 48" fill="none" aria-hidden="true" focusable="false">
+      <div class="brands" data-login-provider="feishu"><div class="brand brand-company"><svg class="xinshijie-mark" viewBox="0 0 64 44" aria-hidden="true" focusable="false"><path class="brand-bars" d="M20.71 41.37C14.15 41.16 8.9 40.69 4.57 39.93C3.68 39.77 2.83 39.64 2.68 39.64C1.29 39.62 5.48 38.85 9.38 38.4C15.7 37.68 17.42 37.62 31.94 37.62C46.8 37.62 48.85 37.69 55.51 38.49C58.64 38.86 62.23 39.46 61.9 39.56C61.47 39.68 56.79 40.39 55.08 40.59C48.78 41.34 31.88 41.72 20.71 41.37ZM21.09 28.12C17.7 27.96 13.19 27.58 13.05 27.43C13 27.38 13.1 27.35 13.27 27.35C13.45 27.35 15.12 27.2 17 27.02C22.07 26.55 42.09 26.56 47.3 27.04C49.31 27.22 50.99 27.41 51.03 27.46C51.07 27.5 50.99 27.54 50.84 27.54C50.69 27.54 49.23 27.67 47.59 27.83C44.1 28.17 26.48 28.36 21.09 28.12ZM24.26 18.5C22.36 18.4 20.67 18.26 20.52 18.19C19.95 17.92 23.24 17.79 31.56 17.77C39.85 17.75 43.75 17.86 43.75 18.13C43.75 18.52 29.8 18.78 24.26 18.5Z"/><circle class="brand-dot" cx="32" cy="5.73" r="3.8"/></svg><span class="brand-copy"><span class="brand-name">鑫世界 <b class="brand-ai">AI</b></span><small class="brand-sub">XIN WORLD</small></span></div><span class="brand-sep" aria-hidden="true"></span><div class="brand"><svg class="feishu-mark" viewBox="0 0 48 48" fill="none" aria-hidden="true" focusable="false">
 <path d="M17 29C21 29 25 26.9339 28 23.4065C36 14 41.4242 16.8166 44 17.9998C38.5 20.9998 40.5 29.6233 33 35.9998C28.382 39.9259 23.4945 41.014 19 41C12.5231 40.9799 6.86226 37.7637 4 35.4063V16.9998" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
 <path d="M5.64808 15.8669C5.02231 14.9567 3.77715 14.7261 2.86694 15.3519C1.95673 15.9777 1.72615 17.2228 2.35192 18.1331L5.64808 15.8669ZM36.0021 35.7309C36.958 35.1774 37.2843 33.9539 36.7309 32.9979C36.1774 32.042 34.9539 31.7157 33.9979 32.2691L36.0021 35.7309ZM2.35192 18.1331C5.2435 22.339 10.7992 28.144 16.8865 32.2239C19.9345 34.2667 23.217 35.946 26.449 36.7324C29.6946 37.522 33.0451 37.4428 36.0021 35.7309L33.9979 32.2691C32.2049 33.3072 29.9929 33.478 27.3947 32.8458C24.783 32.2103 21.9405 30.7958 19.1135 28.9011C13.4508 25.106 8.2565 19.661 5.64808 15.8669L2.35192 18.1331Z" fill="currentColor"/>
 <path d="M33.5947 17C32.84 14.7027 30.8551 9.94054 27.5947 7H11.5947C15.2174 10.6757 23.0002 16 27.0002 24" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>

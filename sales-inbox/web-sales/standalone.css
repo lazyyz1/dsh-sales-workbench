@@ -122,8 +122,8 @@
 /* End office theme */
 :root {
   color-scheme: light;
-  --nav-width: 196px;
-  --nav-width-compact: 168px;
+  --nav-width: 224px;
+  --nav-width-compact: 192px;
   --nav-width-collapsed: 50px;
   font: 13.5px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   color: var(--ui-heading);
@@ -165,14 +165,16 @@ aside {
   box-shadow: none;
   overflow: hidden;
 }
-.brand { height: 54px; display: flex; align-items: center; gap: 9px; padding: 0 10px 0 13px; flex: none; }
-.brand-mark { display: block; width: 32px; height: 22px; flex: none; fill: none; stroke: none; }
-.brand-mark .brand-bars { fill: #25272d; stroke: #25272d; stroke-width: .9; stroke-linejoin: round; }
+.brand { height: 74px; display: flex; align-items: center; gap: 10px; padding: 0 10px 0 14px; flex: none; border-bottom: 1px solid var(--ui-line); margin-bottom: 4px; }
+.brand-mark { display: block; width: 48px; height: 33px; flex: none; fill: none; stroke: none; }
+.brand-mark .brand-bars { fill: #25272d; stroke: #25272d; stroke-width: .75; stroke-linejoin: round; }
 .brand-mark .brand-dot { fill: #d93f36; stroke: none; }
 :root[data-theme="dark"] .brand-mark .brand-bars { fill: #ffffff; stroke: #ffffff; }
-.brand strong { font-size: 14px; font-weight: 700; letter-spacing: -.01em; white-space: nowrap; color: #25272d; }
+.brand-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.brand strong { font-family: "Noto Serif SC", "Source Han Serif SC", "STZhongsong", "Songti SC", "SimSun", Georgia, serif; font-size: 19px; font-weight: 800; letter-spacing: .03em; line-height: 1.15; white-space: nowrap; color: #25272d; }
 :root[data-theme="dark"] .brand strong { color: #ffffff; }
-.brand .brand-ai { color: #d93f36; font-weight: 800; letter-spacing: .01em; }
+.brand .brand-ai { font-family: Georgia, "Times New Roman", serif; color: #d93f36; font-weight: 800; letter-spacing: .02em; }
+.brand .brand-sub { display: block; font-size: 9.5px; letter-spacing: .24em; color: var(--ui-subtle); font-weight: 600; line-height: 1.2; white-space: nowrap; }
 nav { background: var(--ui-nav-bg); flex: 1; min-height: 0; overflow: auto; padding: 4px 8px 8px; }
 nav :is(a,button) {
   display: flex; width: 100%; align-items: center; gap: 8px; padding: 7px 9px; min-height: 34px;
@@ -217,8 +219,10 @@ main { border-radius: 0; overflow: hidden; background: var(--ui-bg); }
 iframe { display: block; width: 100%; height: 100%; border: 0; background: transparent; }
 @media (max-width: 1120px) {
   :root { --nav-width: var(--nav-width-compact); }
-  .brand { gap: 6px; padding-inline: 9px; }
-  .brand-mark { width: 28px; height: 19px; }
+  .brand { height: 64px; gap: 8px; padding-inline: 10px; }
+  .brand-mark { width: 38px; height: 26px; }
+  .brand strong { font-size: 16px; }
+  .brand .brand-sub { font-size: 8.5px; letter-spacing: .18em; }
   nav { padding-inline: 6px; }
   #modules { margin-left: 12px; padding-left: 6px; }
   #modules button { padding-inline: 6px; }
@@ -229,8 +233,8 @@ iframe { display: block; width: 100%; height: 100%; border: 0; background: trans
 }
 #nav-toggle:hover { color: var(--ui-accent); background: var(--ui-hover); }
 #workspace.nav-collapsed { --nav-width: var(--nav-width-collapsed); }
-.nav-collapsed :is(nav, footer, .brand-mark, .brand strong) { display: none; }
-.nav-collapsed .brand { padding: 0; justify-content: center; }
+.nav-collapsed :is(nav, footer, .brand-mark, .brand-copy, .brand strong) { display: none; }
+.nav-collapsed .brand { height: 54px; padding: 0; justify-content: center; border-bottom: 0; margin-bottom: 0; }
 .nav-collapsed #nav-toggle { margin: 0; }
 .nav-collapsed #nav-toggle svg { transform: scaleX(-1); }
 @media (max-width: 850px) {
