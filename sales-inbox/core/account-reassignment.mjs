@@ -9,7 +9,8 @@ import { RequestError } from './request-error.mjs';
 import { reservation } from './wecom-claim-scope.mjs';
 
 const namespace = 'wecom-seat-reassignments';
-const lifetime = 30 * 60_000;
+const prepareLifetime = 30 * 60_000;
+const authorizedLifetime = 24 * 60 * 60_000;
 const permits = new WeakMap();
 export const seatPermit = identity => permits.get(identity);
 const open = o => o.status === 'preparing' || o.status === 'authorized';
@@ -93,7 +94,7 @@ export function createAccountReassignment({ storage,accounts,tenant,corp,office 
       const o = { id:randomUUID(),version:0,tenantKey:tenant(),corpId:corp(),userId,name:binding.name,
         fromEmployeeId:from.id,toEmployeeId,fromEpoch:from.sales_epoch,toEpoch:to.sales_epoch,
         authorizedBy:actorId,authorizerEpoch:actor.sales_epoch,oldBindingId:binding.id,
-        clearCustomAlias,createdAt:atMs,expiresAt:atMs+lifetime };
+        clearCustomAlias,createdAt:atMs,expiresAt:atMs+prepareLifetime };
       const {counts,proof} = inspect(db,o,atMs);
       return save(db,o,'preparing',atMs,actorId,{impact:counts,proof});
     });
@@ -118,7 +119,7 @@ export function createAccountReassignment({ storage,accounts,tenant,corp,office 
       if (counts.removedCoachTurns && input.acceptCoachLoss !== true) throw conflict('请确认永久清除私人军师记录');
       if (counts.lastAccount && input.acceptLastAccount !== true) throw conflict('请确认原使用人将无已核验工作号');
       supersedeReassignments(storage,atMs,other => other.id !== o.id && other.oldBindingId === o.oldBindingId);
-      return save(db,o,'authorized',atMs,actorId,{authorizedAt:atMs,expiresAt:atMs+lifetime,
+      return save(db,o,'authorized',atMs,actorId,{authorizedAt:atMs,expiresAt:atMs+authorizedLifetime,
         acceptCoachLoss:input.acceptCoachLoss === true,acceptLastAccount:input.acceptLastAccount === true});
     });
   }

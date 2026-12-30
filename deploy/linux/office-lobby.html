@@ -725,15 +725,16 @@
         const order=claims.find(o=>o.id===notice.claim);
         notice={text:order && message(order) || '请核对下方绑定状态，存量承接结果请联系管理员确认。'};
       }
+      const expires = at => new Date(at).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
       const assigned = claims.filter(o=>o.status!=='completed').map(o=>el('section',{class:'takeover'},
         el('b',{},o.name+'（'+o.userId+'）'),
         o.status==='authorized' ? el('p',{},'扫码将绑定此号并承接已授权的 '+o.eligible+' 位客户。'+
-          new Date(o.expiresAt).toLocaleTimeString('zh-CN')+' 前有效。') : el('p',{},message(o)),
+          expires(o.expiresAt)+' 前有效。') : el('p',{},message(o)),
         o.status==='authorized' && el('button',{type:'button',class:'primary',disabled:me.wecomBindingEnabled===false,
           onclick:event=>startWecom(event,target,me.employee.id,null,{id:o.id,version:o.version})},'扫码领号并承接')));
       for (const o of seats.filter(o=>o.status==='authorized')) {
         assigned.push(el('section',{class:'takeover'},el('b',{},'在职换人 · '+o.name+'（'+o.userId+'）'),
-          el('p',{},'请在 '+new Date(o.expiresAt).toLocaleTimeString('zh-CN')+' 前用指定工作号扫码。核对通过后立即接手 '+o.transferable+' 位客户。'),
+          el('p',{},'请在 '+expires(o.expiresAt)+' 前用指定工作号扫码。核对通过后立即接手 '+o.transferable+' 位客户。'),
           el('button',{type:'button',class:'primary',disabled:me.wecomBindingEnabled===false,
             onclick:event=>startWecom(event,target,me.employee.id,null,null,{id:o.id,version:o.version})},'扫码接手工作号')));
       }

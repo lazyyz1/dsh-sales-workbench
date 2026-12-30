@@ -57,9 +57,12 @@ export function fixture(t, count = 2, userId = 'inventory') {
     const session = f.accounts.teamSession(cookie,appId,tenantKey);
     const id = session.person.id;
     office.employeeRoles[id] = {sales};
-    return {id,session,cookie};
+    return {id,name,sales,session,cookie};
   }
   const admin=login('chief','admin'), target=login('seller','sales'), other=login('other','sales');
+  function relogin() {
+    for (const who of [admin,target,other]) Object.assign(who,login(who.name,who.sales));
+  }
   const slot=f.directory.leadOwner(corpId,userId,'库存号');
   const ids = [], id=external=>weComCustomerId(corpId,external);
   function add(external) {
@@ -95,5 +98,5 @@ export function fixture(t, count = 2, userId = 'inventory') {
     return cookie=>request('wecom/finish'+ticket.search,undefined,{cookie:cookie??who.cookie+'; '+proof});
   }
   const order=o=>f.storage.doc('wecom-claim-orders').get(o.id);
-  return Object.assign(f,{restart,admin,target,other,slot,ids,id,add,scan,request,call,action,input,prepare,authorize,bind,callback,order});
+  return Object.assign(f,{restart,relogin,admin,target,other,slot,ids,id,add,scan,request,call,action,input,prepare,authorize,bind,callback,order});
 }

@@ -198,7 +198,7 @@ node scripts/verify-boss-4a-cohort.mjs --db snapshot.sqlite --context context.js
 | --- | --- |
 | `GET /office-api/admin/wecom-claims` | 返回本公司订单摘要 `orders`，包含状态、有效期、人数和已完成回执。管理台「未认领企微号」显示订单，空队列清理后仍可查。 |
 | `POST /office-api/admin/wecom-claims/prepare` | 传 `userId`、`employeeId`，或传已变更单的 `id`、`version` 重新计算。返回 5 分钟有效的服务端订单引用、可承接数 `eligible`、排除数 `excluded`、原因分布 `breakdown`、档案数 `archives` 和计划及任务记录数 `plans`。无合格客户返回 `empty`，不建单。M1 不可用拒绝准备，仍可单独绑定。 |
-| `POST /office-api/admin/wecom-claims/authorize` | 原预览超管仅传 `id`、`version`。复验后锁定工作号与整包范围，有效期 30 分钟。重新授权时若原扫码绑定仍有效，直接复核执行，无须再次扫码。 |
+| `POST /office-api/admin/wecom-claims/authorize` | 原预览超管仅传 `id`、`version`。复验后锁定工作号与整包范围，有效期 24 小时（扫码时仍严格按 5 分钟窗口实时复核 M1 与逐户版本）。重新授权时若原扫码绑定仍有效，直接复核执行，无须再次扫码。 |
 | `POST /office-api/admin/wecom-claims/cancel` | 传 `id`、`version` 取消未完成授权。保留已完成绑定。 |
 | `POST /office-api/admin/wecom-claims/retry` | 传 `id`、`version` 重试已绑定待执行单或临时失败单。完成单返回原回执，含 `orderId`、`bindingId`、`transferred` 和 `completedAt`。 |
 | `GET /office-api/me`、`POST /office-api/wecom/start`、`GET /office-api/wecom/finish` | 本人从 `wecomClaims` 读取指定工作号，扫码只传 `{"claim":{"id":"…","version":2}}`。沿用一次性浏览器证明、办公回跳票据和原飞书会话。回跳后重新读取本人状态，只有 `completed` 展示已承接户数。 |
@@ -226,7 +226,7 @@ node scripts/verify-boss-4a-cohort.mjs --db snapshot.sqlite --context context.js
 
 - 预览的 `transferable` 等于 `activeCustomers` 加 `historicalHold`。逐户核对索引与卡片主责、企微归属、企业和成员、规范客户键及租户。异常、已移除、本地卡、试点卡、待交接或冲突记录列入 `anomalies` / `excluded`，按 `breakdown` 分组，保留原状。另列未完计划 `openPlans`、档案绑定 `archives`、原员工剩余主号 `primary`、末号风险 `lastAccount` 和自定义别名 `customAlias`。
 - 释放绑定清理原员工该号的私人军师记录。客户换主责还会触发 `coach_chat_transfer`，清除转交客户的全部军师记录，含电脑无绑定和其他工作号。两者按记录去重，`coachTurns` 与 `removedCoachTurns` 相等，不迁移给接手人。同范围识别中和有效待确认截图按批去重，`pendingScreenshots` 非零阻断授权与完成。
-- `wecom-seat-reassignments` 保存 `preparing` 和 `authorized`，两阶段分别有效 30 分钟，`expiresAt` 为整数毫秒。授权后原人继续办理和接收新客。工作号仅防止其他绑定、领号和换人，不计入离职待接管。优先顺序为正式离职撤权、企微正式删除成员、在职换人、普通绑定与认领。离职、正式删除、原号解绑在撤权事务内将相关未完成单置为 `superseded`，关开关仍执行。到期 `expired`、取消 `cancelled` 和被取代单不可扫码执行。
+- `wecom-seat-reassignments` 保存 `preparing`（有效 30 分钟）和 `authorized`（有效 24 小时），`expiresAt` 为整数毫秒。授权后原人继续办理和接收新客。工作号仅防止其他绑定、领号和换人，不计入离职待接管。优先顺序为正式离职撤权、企微正式删除成员、在职换人、普通绑定与认领。离职、正式删除、原号解绑在撤权事务内将相关未完成单置为 `superseded`，关开关仍执行。到期 `expired`、取消 `cancelled` 和被取代单不可扫码执行。
 - 企微核验在事务外进行。扫码完成在一次 SQLite 写事务内复验开关、公司策略、本人飞书及销售会话、超管资格、三方销售任期、原绑定和正式接管锁。重算客户、计划、档案、军师、截图、剩余号和别名版本。新增客户或范围变化整单转 `stale`，原号与客户保持原状，超管重新预览授权后再扫码。客户端不得提交客户清单、计数或交接来源。
 - 成功时统一使用同一毫秒的 ISO 时间 `T`，原号 `unbound_at`、新号 `bound_at`、每户 `handoff.at`、回执 `effectiveAt` 相等。仅撤销旧绑定的移动会话、交换码和在途流，优先保留双方其他已核验主号。原获客人和原添加成员保留，客户主责与企微归属转给接手人，写入 `archiveReview`，飞书权限另核。仅明确选中清除且别名及更新时间仍匹配时清空显示名。
 - `wecom-binding-origins` 保存新绑定来源，早于 T 的迟到新卡进入待核。`wecom-seat-reassignment-receipts` 按单保存 `orderId`、`effectiveAt`、`oldBindingId`、`newBindingId`、`transferred`。重复完成返回原回执。关开关停止新单和待办执行，原有期限不延长，已完成业务、历史池及历史日报任期规则永久保留。

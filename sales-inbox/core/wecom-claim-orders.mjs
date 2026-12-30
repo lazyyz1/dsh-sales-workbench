@@ -191,7 +191,7 @@ export function createClaimOrders({storage, accounts, tenant, corp, office = {},
         orders.set(prior.id,{...prior,version:prior.version+1,replacedBy:o.id,updatedAt:now()});
       }
       const authorizedAt = now();
-      const next = transition(db,o,'authorized',{authorizedAt,expiresAt:authorizedAt+1800000});
+      const next = transition(db,o,'authorized',{authorizedAt,expiresAt:authorizedAt+24*60*60_000});
       return next.bindingId ? transition(db,next,'bound_pending') : next;
     });
     return result.bindingId ? execute(result,check,signal) : summary(result);
