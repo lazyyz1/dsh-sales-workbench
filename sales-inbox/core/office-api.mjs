@@ -1,3 +1,4 @@
+import { createClaimOrders } from './wecom-claim-orders.mjs';
 import { createAccountRetirement } from './account-retirement.mjs';
 import { createDirectorySync } from './wecom-directory-sync.mjs';
 import { verifyClaimDetails } from '../modules/intake-master/claim-details.mjs';
@@ -18,9 +19,10 @@ import { salesHandover } from './sales-handover.mjs';
 import { isMediaHotDisabled } from './external-proof.mjs';
 
 const methods = new Map([
-  ...['plugins', 'me', 'media-entry', 'wecom/finish', 'admin/employees', 'admin/unclaimed', 'admin/offboarding',
+  ...['admin/wecom-claims', 'plugins', 'me', 'media-entry', 'wecom/finish', 'admin/employees', 'admin/unclaimed', 'admin/offboarding',
     'admin/wecom-directory','admin/offboarding/details','admin/archive','admin/archive/overview'].map(path => [path, 'GET']),
   ...['login/start', 'login/poll', 'enter', 'logout', 'wecom/start', 'wecom/primary', 'wecom/unbind', 'admin/roles',
+    'admin/wecom-claims/prepare','admin/wecom-claims/authorize','admin/wecom-claims/cancel','admin/wecom-claims/retry',
     'admin/wecom-directory/sync', 'admin/wecom-retirement/preview', 'admin/wecom-retirement/confirm',
     'admin/reception/preview', 'admin/reception/confirm',
     'admin/unclaimed/preview', 'admin/unclaimed/assign', 'admin/unclaimed/ignore', 'admin/unclaimed/restore', 'admin/settings',
@@ -46,6 +48,8 @@ export function createOfficeApi({ directorySync, accounts, feishuLogin, mobileFe
   const tenant = () => companyIdentity()?.tenantKey;
   const workDirectory = directorySync ?? createDirectorySync({ storage, directory, tenant,
     config: wecomLoginConfig, env, now, fetchImpl:claimFetch });
+  const claims = createClaimOrders({storage,accounts,tenant,corp:()=>wecomLoginConfig?.()?.corpId,
+    office:officeConfig,salesRole:p=>baseRolesFor(p,false).sales,audit:auditPerson,readSyncConfig,fetchImpl:claimFetch,now,env});
   const retirementEnabled = () => env.DSH_SALES_WECOM_ACCOUNT_RETIRE === '1';
   const mediaLive = () => Boolean(external) && !isMediaHotDisabled(env, now);
   const pilot = () => salesEnabled && receptionPilot(officeConfig, tenant());
@@ -477,7 +481,7 @@ export function createOfficeApi({ directorySync, accounts, feishuLogin, mobileFe
       }
       if (path.startsWith('login/')) return await login(path, request, body);
       if (path === 'wecom/finish') return await wecomLogin.officeFinish(request, id => Boolean(baseRolesFor(localPerson(id),false).sales),
-        resolveSession, (id,task,profile)=>offboarding.verifyAccount(id,task,profile));
+        resolveSession, (id,task,profile)=>offboarding.verifyAccount(id,task,profile), claims);
       const session = await resolveSession(request.headers.get('cookie'));
       if (path === 'media-entry') {
         if (!mediaLive()) return errorReply(404,'找不到此操作');
@@ -507,6 +511,8 @@ export function createOfficeApi({ directorySync, accounts, feishuLogin, mobileFe
       if (path === 'me') {
         if (data.roles.sales) {
           data.wecomBindingEnabled=bindingSetup().enabled;
+          if (claims.available() && wecomLoginConfig?.()?.corpId)
+            data.wecomClaims = claims.list(accounts.currentSalesSession(session));
           data.pendingTransfers=storage.doc('sales-active-handovers').entries().filter(([,p])=>p.state==='pending' &&
             p.tenant===tenant() && p.corp===wecomLoginConfig()?.corpId && p.receiverId===data.employee.id).length;
         }
@@ -558,6 +564,13 @@ export function createOfficeApi({ directorySync, accounts, feishuLogin, mobileFe
         if (path === 'wecom/start') {
           if (data.receptionState && !body.takeover && data.receptionState !== 'missing')
             return errorReply(409, '请先核对当前接待状态，不能添加第二个工作号');
+          if (Object.hasOwn(body,'claim')) {
+            if (url.search || Object.keys(body).length !== 1 || typeof body.claim?.id !== 'string' ||
+                !Number.isSafeInteger(body.claim.version) || Object.keys(body.claim).length !== 2)
+              return errorReply(400,'请只提交授权单编号及版本');
+            const claim = claims.start(session,body.claim);
+            return wecomLogin.begin(session,url.origin,undefined,claim);
+          }
           let task;
           if (body.takeover) {
             const available = offboarding.takeoversFor(accounts.currentSalesSession(session));
@@ -589,6 +602,24 @@ export function createOfficeApi({ directorySync, accounts, feishuLogin, mobileFe
       if (data.salesManagement.governed && !data.salesManagement.manageSales &&
           !['admin/employees','admin/roles'].includes(path))
         return errorReply(403,'此操作需要销售管理权限');
+      if (path.startsWith('admin/wecom-claims')) {
+        const check = () => {
+          if (!salesEnabled || session.salesView || session.salesRevoked || accounts.currentSalesSession(session)!==actor ||
+              baseRolesFor(localPerson(actor),false).sales!=='admin') throw new RequestError(403,'请使用本公司销售超级管理员身份');
+        };
+        check();
+        if (path==='admin/wecom-claims') return reply(200,{orders:claims.list()});
+        const action = path.split('/').at(-1);
+        const fields = action==='prepare' && !Object.hasOwn(body,'id') ? ['userId','employeeId'] : ['id','version'];
+        if (url.search || Object.keys(body).length!==2 || !fields.every(k=>Object.hasOwn(body,k)) ||
+            (fields[0]==='id' && (typeof body.id!=='string' || !body.id || !Number.isSafeInteger(body.version))))
+          return errorReply(400,'请只提交工作号和员工，或授权单编号及版本');
+        if (action==='cancel') return reply(200,claims.cancel(actor,body));
+        const result = action==='retry' ? await claims.execute(body,check,request.signal)
+          : await claims[action](actor,body,check,request.signal);
+        check();
+        return reply(200,result);
+      }
       if (path.startsWith('admin/wecom-directory') || path.startsWith('admin/wecom-retirement/')) {
         const company = tenant(), corpId = wecomLoginConfig?.()?.corpId;
         const check = () => {
@@ -885,6 +916,8 @@ export function createOfficeApi({ directorySync, accounts, feishuLogin, mobileFe
         });
         return reply(200, { employees, ...(canSeeReception && {wecomCorpId:wecomLoginConfig?.()?.corpId}), salesPolicy: accounts.salesPolicy.policy(tenant()),
           salesSetup:{binding:bindingSetup(),
+            ...(salesEnabled && !session.salesView && data.roles.sales==='admin' && claims.available() &&
+              wecomLoginConfig?.()?.corpId && {preauthorizedClaim:true}),
             ...(salesEnabled && data.roles.sales === 'admin' && (workDirectory.enabled() || retirementEnabled()) && { workDirectory:true }), ...(pilot() && { singleReception:true }),companyAdmins:employees.filter(p=>p.status==='active' && p.roles.company==='admin').length,
             salesSuperAdmins:employees.filter(p=>p.status==='active' && p.roles.sales==='admin').length},
           unboundHrAccounts: data.roles.company === 'admin' ? hrRoles?.unboundActors() || [] : [] });

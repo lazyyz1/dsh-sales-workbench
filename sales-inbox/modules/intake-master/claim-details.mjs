@@ -22,7 +22,7 @@ async function onlyFollower(api, external, user, enteredAt) {
   return match;
 }
 
-export async function verifyClaimDetails(pending, corp, user, config, fetchImpl, signal) {
+export async function verifyClaimDetails(pending, corp, user, config, fetchImpl, signal, { requireComplete = false } = {}) {
   const verified = new Map();
   if (!pending.size) return verified;
   const unavailable = () => new RequestError(409, '无法核实企微接待关系，请稍后重新预览');
@@ -45,6 +45,6 @@ export async function verifyClaimDetails(pending, corp, user, config, fetchImpl,
     }
   }
   await Promise.all(Array.from({length:Math.min(3,pending.size)},worker));
-  if (deadline.aborted || signal?.aborted || failed === pending.size) throw unavailable();
+  if (deadline.aborted || signal?.aborted || failed === pending.size || (requireComplete && failed)) throw unavailable();
   return verified;
 }

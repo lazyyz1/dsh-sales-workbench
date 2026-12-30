@@ -1,3 +1,4 @@
+import { supersedeClaims } from './wecom-claim-orders.mjs';
 import { dateInTimezone, instantForDate, validClockTime } from '../business-clock.mjs';
 import { createAccountTakeover } from './account-takeover.mjs';
 import { reserveAccount, releaseReservation } from '../wecom-takeovers.mjs';
@@ -387,6 +388,7 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
     storage.transaction(() => {
       const key = 'wecom-delete:' + eventId;
       if (metadata.get(key)) return;
+      supersedeClaims(storage,now(),order => order.tenantKey === tenant() && order.corpId === corpId && order.userId === memberId);
       const row = storage.read(db => db.prepare(`SELECT employee_id, bound_at, status FROM employee_wecom_accounts
         WHERE corp_id=? AND user_id=? ORDER BY id DESC LIMIT 1`).get(corpId, memberId));
       if (row && directory.get(row.employee_id)?.feishu_tenant === tenant() && Math.floor(Date.parse(row.bound_at) / 1000) <= occurred) {

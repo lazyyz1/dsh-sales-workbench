@@ -1,10 +1,10 @@
 import { claimEvidence } from './modules/intake-master/claim-evidence.mjs';
-import { singleReception, receptionState, receptionPilot, receptionProtected, receptionProtectedTenant } from './single-reception.mjs';
+import { singleReception, receptionState, receptionProtected, receptionProtectedTenant } from './single-reception.mjs';
 import { followupPool } from './followup-pool.mjs';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
-import { weComCustomerId, validWeComId } from './wecom-leads.mjs';
+import { clearEmptyQueue, validateClaimAuthority, collectClaimCandidates, commitClaimBatch } from './core/wecom-claim-scope.mjs';
 import { RequestError } from './core/request-error.mjs';
-import { transferCustomerBatch } from './core/customer-handoff.mjs';
+import { assertBindingAvailable, supersedeClaims } from './core/wecom-claim-orders.mjs';
 import { pendingTakeover, requireFreeAccount } from './wecom-takeovers.mjs';
 import { accountHistory, syncAccountName } from './wecom-account-history.mjs';
 import { revokeMobilePerson } from './modules/auth/mobile-sessions.mjs';
@@ -158,16 +158,13 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
     });
   }
 
-  function clearEmptyQueue(db, corpId, userId) {
-    db.prepare(`DELETE FROM unclaimed_wecom_accounts WHERE corp_id=? AND user_id=?
-      AND NOT EXISTS (SELECT 1 FROM customers WHERE owner_id=unclaimed_wecom_accounts.owner_key)`).run(corpId, userId);
-  }
-
-  function add(id, { corpId, userId, name }, { actorId = id, admin = false, bindingStatus = 'verified' } = {}) {
+  function add(id, identity, { actorId = id, admin = false, bindingStatus = 'verified' } = {}) {
+    const { corpId, userId, name } = identity;
     return write(db => {
       const employee = get(id);
       if (employee?.status !== 'active' || employee.sales_removed) throw new RequestError(409, '人员已停用或已移出销售岗位');
       if (!validId(corpId) || !validId(userId)) throw new RequestError(400, '企微账号标识无效');
+      assertBindingAvailable(db,id,identity,now());
       const single = singleReception(office, employee);
       if (!single && receptionProtected(office, employee)) throw legacyOperation();
       if (single) {
@@ -234,7 +231,10 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
   function release(db, id, account, reason) {
     const released = db.prepare(`UPDATE employee_wecom_accounts SET status = 'unbound', unbound_at = ?, unbind_reason = ?
       WHERE employee_id = ? AND corp_id = ? AND user_id = ? AND status = 'active' RETURNING id`).get(timestamp(), reason, id, account.corpId, account.userId);
-    if (released) revokeMobilePerson(storage, id, { bindingId: released.id });
+    if (released) {
+      supersedeClaims(storage,now(),order => order.bindingId === released.id);
+      revokeMobilePerson(storage, id, { bindingId: released.id });
+    }
     return released?.id;
   }
 
@@ -383,37 +383,13 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
   }
 
   function claimScope(db, corpId, userId, id, actorId, until, selective, details) {
-    requireFreeAccount(storage,corpId,userId);
-    const slot = queued(db, corpId, userId);
     const employee = get(id), actor = get(actorId);
     const tenant = tenantKey?.() || actor?.feishu_tenant;
-    if (!tenant || !slot || actor?.feishu_tenant !== tenant || employee?.feishu_tenant !== tenant ||
-        slot.tenant_key && slot.tenant_key !== tenant) throw new RequestError(404, '找不到本公司的待认领工作号');
-    if (slot.ignored || employee.status !== 'active' || employee.sales_removed || actor.status !== 'active')
-      throw new RequestError(409, '员工或企微号状态已变化');
-    const pilot = receptionPilot(office, tenant);
-    if (receptionProtectedTenant(office, tenant) && (!pilot || !isSalesAdmin(actor)))
-      throw new RequestError(403, '请由销售超级管理员在接待号试点期间处理待分配客户');
-    if (pilot && !selective && !details?.pending) throw new RequestError(400, '请逐户预览并勾选待分配客户');
-    const binding = db.prepare(`SELECT id,employee_id,binding_status FROM employee_wecom_accounts
-      WHERE corp_id=? AND user_id=? AND status='active'`).get(corpId, userId);
-    const customerOnly = pausedQueue(slot,tenant,binding);
-    if (customerOnly && !canReceive(employee)) throw new RequestError(409, '请选择本公司有销售资格的接手人');
-    if (!customerOnly && (!binding || binding.employee_id !== id || binding.binding_status !== 'verified'))
-      throw new RequestError(409, '请先由本人核验并绑定此企微工作号，再预览认领');
-    if (pilot && (!canReceive(employee) || (!customerOnly && receptionState(office, employee) === 'conflict')))
-      throw new RequestError(409, '请核实接待号与销售资格后再分配客户');
-    const candidates = storage.listCustomers({ ownerId: slot.owner_key }).filter(({body}) => body.tenantKey == null || body.tenantKey === tenant);
-    if (db.prepare(`SELECT 1 FROM people WHERE id=? AND (placeholder=0 OR feishu_tenant IS NOT NULL)`).get(slot.owner_key))
-      throw new RequestError(409, '队列与真实员工身份冲突，请先核对');
-    const eligible = candidates.filter(({ body: card }) => !card.feishuPilot && !card.wecom?.local && card.owner?.id === slot.owner_key &&
-      (!card.tenantKey || card.tenantKey === tenant) && card.wecom?.corpId === corpId &&
-      card.wecom.memberId === userId && validWeComId(card.wecom.externalId) &&
-      !card.wecom.removed && !card.wecom.transferReview && !card.wecom.pendingInheritance &&
-      !(card.wecom.relations || []).some(r=>r.conflict || r.memberId !== userId) &&
-      (!customerOnly || card.wecom.pausedBindingId === binding.id && !card.wecom.backfill) &&
-      card.id === weComCustomerId(corpId, card.wecom.externalId) &&
-      (!card.wecomOwnerId || card.wecomOwnerId === slot.owner_key));
+    const ctx = { storage, office, tenant, corpId, userId, employee, actor, now, isSalesAdmin, canReceive,
+      pausedQueue, selective, pending:details?.pending };
+    const authority = validateClaimAuthority(db,ctx);
+    const { slot, binding, customerOnly, pilot } = authority;
+    const { candidates, eligible } = collectClaimCandidates(db,ctx,authority);
     const proof = eligible.length ? claimEvidence(claimDatabase, corpId, userId, now(), details) : new Map();
     if (details?.pending) {
       const allowed = new Set(eligible.map(r => r.body.wecom.externalId));
@@ -487,19 +463,9 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
       if (selective && rows.length!==selected.length) throw new RequestError(409,'所选客户不在本次预览中');
       if (!rows.length && view.excluded) throw new RequestError(409, '客户归属存在冲突，请先核实');
       const reason = view.customerOnly ? '停用期间新客分配' : '企微号认领';
-      transferCustomerBatch({ storage, rows, person: employee, actor, reason, now, claimOwnerKey: slot.owner_key,
-        ...(view.customerOnly && {project: lead => ({...lead,wecomOwnerId:linkedId})}) });
-      clearEmptyQueue(db, corpId, userId);
-      audit(db, id, actorId, 'wecom-claim', timestamp(), { corpId, userId, previousOwner: slot.owner_key,
-        customers: rows.length, excluded: view.excluded, reason });
-      const result = { ok: true, transferred: rows.length, excluded: view.excluded };
-      // A large batch can straddle a callback. Abort the workbench transaction
-      // if the independent intake ledger changed while the cards were written.
-      if (rows.length) {
-        const latest = claimEvidence(claimDatabase, corpId, userId, now(), { verified });
-        if (now() >= until || rows.some(({body}) => latest.get(body.wecom.externalId) !== proof.get(body.wecom.externalId)))
-          throw new RequestError(409, '接待关系或核验时效已变化，请重新预览');
-      }
+      const result = commitClaimBatch(db,{storage,rows,employee,actor,slot,now,reason,claimDatabase,until,
+        verified,proof,audit,excluded:view.excluded,
+        ...(view.customerOnly && {project:lead => ({...lead,wecomOwnerId:linkedId})})});
       receipts.set(key, selective ? {...result,selection} : result);
       return result;
     });
@@ -511,6 +477,7 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, 
       const slot = queued(db, corpId, userId);
       if (!slot) throw new RequestError(404, '找不到未认领企微账号');
       if (slot.tenant_key && slot.tenant_key !== get(actorId)?.feishu_tenant) throw new RequestError(404, '找不到本公司工作号');
+      if (ignored) assertBindingAvailable(db,actorId,{corpId,userId},now());
       if (ignored && bindingOwner(corpId, userId)) throw new RequestError(409, '已绑定账号不可忽略');
       if (Boolean(slot.ignored) === ignored) return;
       db.prepare('UPDATE unclaimed_wecom_accounts SET ignored = ? WHERE corp_id = ? AND user_id = ?').run(Number(ignored), corpId, userId);

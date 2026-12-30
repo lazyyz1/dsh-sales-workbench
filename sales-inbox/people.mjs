@@ -1,3 +1,4 @@
+import { assertBindingAvailable, supersedeClaims } from './core/wecom-claim-orders.mjs';
 import { endReservations } from './wecom-takeovers.mjs';
 import { createRevocationService } from './core/revocation.mjs';
 import { enqueueDeparture } from './core/external-grants.mjs';
@@ -188,6 +189,7 @@ export function createPeople(storage, now = Date.now, office, publish, tenantKey
       const current = get(id);
       if (current?.status !== 'active') throw new RequestError(409, '人员已停用或不在名单');
       requireLegacyBinding(current);
+      storage.read(db => assertBindingAvailable(db,id,identity,now()));
       revocation.revoke(current, actorId, 'rebind', identity, db => {
         accounts.releasePrimary(db, id, '管理员换绑');
         accounts.add(id, identity, { admin: true, actorId, bindingStatus });
@@ -243,6 +245,7 @@ export function createPeople(storage, now = Date.now, office, publish, tenantKey
       revocation.revoke(person, actorId, type, detail, (db, time) => {
         storage.doc('office-sales-managers').delete(id);
         storage.doc('office-sales-grants').delete(id);
+        supersedeClaims(storage,now(),order => order.employeeId === id || order.authorizedBy === id);
         accounts.releaseAll(db, id, '员工离职');
         enqueueDeparture(db, person, time);
         db.prepare("UPDATE people SET status = 'disabled', company_departure_source=?, updated_at = ? WHERE id = ?").run(detail.source, time, id);

@@ -190,6 +190,32 @@ node scripts/verify-boss-4a-cohort.mjs --db snapshot.sqlite --context context.js
 
 沿用办公错误码。400 `INVALID_INPUT` 表示参数或依据有误，401 `LOGIN_REQUIRED` 要求重新登录，403 `ACCESS_DENIED` 表示权限不足，404 `NOT_FOUND` 表示未启用，409 `CONFLICT` 表示状态变化、熔断或确认条件不满足，502 `UPSTREAM_ERROR` 表示企微目录读取失败，503 `SERVICE_UNAVAILABLE` 表示工作台暂不可用。请按返回的中文说明处理。
 
+### V3 第三期 · 预授权领号与存量承接（功能分支，默认关闭）
+
+仅 `DSH_SALES_WECOM_PREAUTHORIZED_CLAIM=1` 启用，其他值均关闭。公司命中单接待试点保护或 `guardOnly` 时不可办理。管理端限本公司在职销售超级管理员的管理会话。企业和租户取自服务端。原 `admin/unclaimed/preview`、`assign` 仍要求已核验绑定，保留原有停用期间分配规则和逐选上限。预授权不接受客户列表、验证结果、跳过绑定参数或交接来源。
+
+| 办公接口 | 输入与返回 |
+| --- | --- |
+| `GET /office-api/admin/wecom-claims` | 返回本公司订单摘要 `orders`，包含状态、有效期、人数和已完成回执。管理台「未认领企微号」显示订单，空队列清理后仍可查。 |
+| `POST /office-api/admin/wecom-claims/prepare` | 传 `userId`、`employeeId`，或传已变更单的 `id`、`version` 重新计算。返回 5 分钟有效的服务端订单引用、可承接数 `eligible`、排除数 `excluded`、原因分布 `breakdown`、档案数 `archives` 和计划及任务记录数 `plans`。无合格客户返回 `empty`，不建单。M1 不可用拒绝准备，仍可单独绑定。 |
+| `POST /office-api/admin/wecom-claims/authorize` | 原预览超管仅传 `id`、`version`。复验后锁定工作号与整包范围，有效期 30 分钟。重新授权时若原扫码绑定仍有效，直接复核执行，无须再次扫码。 |
+| `POST /office-api/admin/wecom-claims/cancel` | 传 `id`、`version` 取消未完成授权。保留已完成绑定。 |
+| `POST /office-api/admin/wecom-claims/retry` | 传 `id`、`version` 重试已绑定待执行单或临时失败单。完成单返回原回执，含 `orderId`、`bindingId`、`transferred` 和 `completedAt`。 |
+| `GET /office-api/me`、`POST /office-api/wecom/start`、`GET /office-api/wecom/finish` | 本人从 `wecomClaims` 读取指定工作号，扫码只传 `{"claim":{"id":"…","version":2}}`。沿用一次性浏览器证明、办公回跳票据和原飞书会话。回跳后重新读取本人状态，只有 `completed` 展示已承接户数。 |
+
+订单保存在 `documents` 的 `wecom-claim-orders` 命名空间。预计算生成 `preparing`，确认后进入 `authorized`。服务端固定授权人、员工及双方销售任期、租户、企业、成员、队列归属、M1 实例、逐户版本、关系代次、添加时间、证据指纹以及档案、计划、绑定历史和策略版本。整包无 100 户勾选限制。排除归属不明、已移除、跨号、离职接管、暂停接待、交接冲突、已成交、待核或处理中的截图、存在军师记录等清理风险的客户。授权后新增的客户不加入原单。
+
+1. 指定员工扫码匹配企业及成员后，事务一复验本人会话、双方资格与任期、策略、版本、有效期和工作号占用。绑定、绑定来源、审计与 `bound_pending` 同时提交。其他扫码、手机、手选和管理员换绑入口无法消费订单。服务重启后由超管重试，无须重绑。
+2. 事务外重读 M1，接待证据只在 5 分钟内有效。遇到 84061 等成员跳过时逐户完整分页补证。临时中断或部分请求失败进入 `retryable`，保留绑定。M1 实例、原客户、主责、接待关系或业务版本发生变化时整包暂停为 `stale`，重新计算后须由超管明确授权。
+3. 事务二复验开关、原授权、任期、真实绑定 ID 与冻结范围。交接更新主责、企微归属和档案待核标记。提交前再次读取本地 M1，核验失败回滚整包。仅清理真正空的队列。审计、`wecom-claim-receipts` 回执和 `completed` 同事务提交。无模型调用，无飞书档案权限调整，不追记历史业绩。
+4. 过期 `expired`、取消 `cancelled`、被离职、正式删除成员或解绑取代的 `superseded` 均不可重试。关开关停止新授权和执行，不延长未到期预约，不撤销已完成的业务。新绑定来源按真实绑定 ID 持久保存。新建卡的实际添加时间早于生效时间、暂定、冲突或无法证明同一绑定时进入待核队列。已有卡沿用原归属保护。
+
+沿用办公错误码，参数不符返回 400 `INVALID_INPUT`，失去登录返回 401 `LOGIN_REQUIRED`，无权办理返回 403 `ACCESS_DENIED` 或原销售撤权码，未开启或找不到订单返回 404 `NOT_FOUND`，试点保护、证据不足、过期或版本冲突返回 409 `CONFLICT`。已绑定后的业务结果以订单状态为准。
+
+### 历史沉睡池兼容（永久生效）
+
+服务端在原 `handoff` 事件上记录 `handoffKind`。仅 `account-inventory-claim` 及预留的 `account-seat-reassign` 不唤醒历史客户。连续静默交接仍保留历史池，普通交接、真实跟进、尝试、触达、新关系、材料、计划和成交按原规则唤醒。撤销事件不生效。客户列表、4A、4B、老板看板和大脑检索沿用同一判定。关开关和重启不改变已保存的标记，不修改历史名单。本期不提供在职换人或归属差异核对入口。
+
 ### 日报授权（永久生效）
 
 按北京时间前日 22:00 至当日 22:00 的左闭右开窗口核对已验证任期 `[bound_at, unbound_at)`、当前销售资格和实际经办证据。覆盖 `receipt`、`reviewRows`、`personnel-preview`、`deal-details` 以及 `daily-upload`、`daily-confirm-upload`、`daily-finalize`、`daily-withdraw`。当前持号人不继承前任历史回执。归属断档、冲突或经办依据不足时不开放个人整号权限。获客、有效沟通、录音或核实通话、成交和收款共同判定 `mixedOperators`。同日多人经办时保留个人事实统计，整号混合回执仅在获准的公司范围内可读。自动上传与全员补传保留系统范围，继续遵守手工定版和撤回锁。飞书写入前复验权限、上传目标与业务版本。
