@@ -1,13 +1,13 @@
 # 线上现状
 
 > 开发、排查或上线前先读这份。线上状态以这里记录的部署为准。每次部署或切换开关后都要更新。
-> 2026-12-30 11:06 复核。主工作台运行 **`df09814`**（跟进计划极简直观化方案 A 上线：每日上传制高确定性明日与当日未过钟点提醒、零模糊核对噪音、一键结果登记与改到明天，4 项新增外发/飞书通道开关继续保持默认关闭），独立进线运行 `92f417f`。两套程序独立发布，夜间备份使用单独的服务覆盖配置。
+> 2026-12-30 12:42 复核。主工作台运行 **`5869df4`**（老板看板全公司总客资池对齐 AI 公司大脑，双 `ALL` 范围下显示全公司含待认领/原归属总盘，并移除同批大红条、KPI/卡片 3px 顶彩线与冗余分隔比例横线；既有配置与 4 项新增飞书开关继续保持默认关闭），独立进线运行 `92f417f`。两套程序独立发布，夜间备份使用单独的服务覆盖配置。
 
 ## 一、线上版本与服务
 
 | 服务 | 目录 / 单元 | 线上版本 | 说明 |
 |---|---|---|---|
-| 主工作台（电脑、手机 H5、企微侧栏、老板看板与 AI 公司大脑、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`、`dsh-office-gateway.service` | **`df09814`**（2026-12-30 11:04，上线跟进计划简化与直观化方案 A；既有 `core.json`、`core.env`、`Caddyfile` 与全部生产 drop-in 开关逐字节未改动，4 项新增飞书开关保持默认关闭） | 在 `6fc5c47` 基础上落地销售端跟进计划极简直观改造：① **每日上传制高确定性过滤**：彻底停产模糊词、过期时间、跨消息拼接与未核对说话人录音的「核对跟进安排」待确认噪音（仅保留近 7 天明天及以后明确安排，以及当日尚未到点的明确开始时刻——支持可靠发言省略「今天」的定点许可口语，早上上传下午预约可提示、到点或晚间补传自动淘汰，并保留已存计划溯源 `sourceIds`/`quotes` 防误冻及全部勿扰/拒电/改约/多事项合规护栏）；② **双端直观卡片与一步操作**：桌面端右侧「跟进计划」仅计真正在办数、空态提供 `+ 明天跟进 / + 3天后 / + 下周一` 内联快录、建议卡直接外显原话与来源日、一键「已接通/未接通/已完成/改到明天/不用」免多余弹窗、唯一匹配客户改约/取消直接合入原计划卡；新建默认明天并对选今天已过/未定时给出 `[切到明天]` 提示，手机 H5 与全局队列同步对齐；③ 零额外模型调用、不新增第五种计划类型，不改变老板看板与 4B `plan-counts` 口径。 |
+| 主工作台（电脑、手机 H5、企微侧栏、老板看板与 AI 公司大脑、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`、`dsh-office-gateway.service` | **`5869df4`**（2026-12-30 12:41，上线老板看板全公司总盘对齐与视觉去噪；既有 `core.json`、`core.env`、`Caddyfile` 与全部生产 drop-in 开关逐字节未改动，4 项新增飞书开关保持默认关闭） | 在 `df09814` 基础上落地老板看板数据口径对齐与界面视觉减噪：① **全公司总客资对齐 AI 大脑**：`boss-board/board.mjs` 仅在 `boss:board` 与 `sales:board:read` 同为 `ALL` 时向 `sales` 传入 `companyRollup: true`，使网页版老板看板「私域销售部」总客资与 AI 公司大脑一致展示全公司总盘（含活跃池、历史归档池与待认领/原归属池），限定部门或仅本人权限保持零越权；② **视觉去噪与重点突出**：移除同批核对顶部整条红色横向状态条、KPI 顶栏及卡片 3px 彩顶线与 3 处冗余比例分隔横线，柔化卡片与表头分割线；待认领/原归属数大于 0 时橙色提示，有绑定账号时自动隐藏未绑定且零活动占位账号；重建 `boss-board/client.js`。 |
 | 夜间备份 | `dsh-sales-backup.timer` 和 `dsh-sales-backup.service` | 12 月 23 日起使用[只报告模式](../deploy/linux/backup/README.md) | 独立保留历史归档，观察期暂停自动到期删除。 |
 | 独立企微进线（M1） | `/opt/dsh-sales-intake` · `dsh-sales-intake.service`（`127.0.0.1:8091`） | `92f417f`（2026-12-18 切表） | 负责企微客户联系轮询、接待核验和进线事件供给。发布目标与发布权已切至新客户总表（`XTgub7EhgaV1UNsmOxbcC4qlnFe` / `tblZCYUw01caeJ7P`） |
 | Work Pulse | `plugins/dsh-work-pulse/` · `dsh-work-pulse-core.service` 等 | `da3cca2`（**2026-12-22 12:36 已停用**） | 员工工作脉搏与日报。近期不使用，已停止并取消开机自启，数据和配置保留。恢复前先看下方停用记录 |
@@ -16,7 +16,7 @@
 
 ### 集成版本与分阶段启用范围
 
-本次先部署已验收提交 `df09814`，待人工确认后再同步 `main` 与 GitHub 远端。运行版本以主机实际程序、开关和部署记录为准。独立 M1 保持 `92f417f`，事件消费开关独立管理。
+本次先部署已验收提交 `5869df4`，待人工确认后再同步 `main` 与 GitHub 远端。运行版本以主机实际程序、开关和部署记录为准。独立 M1 保持 `92f417f`，事件消费开关独立管理。
 
 | 范围 | 当前能力 | 下一步核对 |
 |---|---|---|
@@ -26,6 +26,19 @@
 | 登录与媒体 | 保留移动端同页回跳和大录音上传 | 在手机及电脑的已登录会话核对上传、重复提交、外部转写、回放和撤权 |
 
 ## 二、上线记录
+
+### 2026-12-30 12:41 · 主工作台 5869df4，老板看板全公司总客资对齐 AI 大脑与视觉去噪
+
+- **版本与内容**：生产程序由 `df09814` 切至 `5869df4`（合入 `feat/boss-board-pool-and-ui @ 8e44bb1`；`df09814..5869df4` 增量发布包留档于 `/backup/sales-release-5869df4/release.bundle`，6,442 bytes）。既有 `/etc/dsh-sales/core.json`、`core.env`、`/etc/caddy/Caddyfile` 与全部生产 systemd drop-in 开关逐字节未改动，全部 4 项新增外发/飞书通道开关继续保持**默认关闭**。
+  - **全公司总客资口径对齐（`boss-board/board.mjs`）**：仅当 `boss:board`（`query.scope`）与 `sales:board:read`（`salesScope`）同为 `ALL` 时向 `sales` 传入 `companyRollup: true`，网页版老板看板「私域销售部」总客资与 AI 公司大脑 1:1 对齐（涵盖活跃池、历史归档池与待认领/原归属池），部门/受限范围保持严格隔离不越权。
+  - **界面去噪与可读性优化（`boss-board/client-src/sales-view.js`、`boss-board/client-src/styles.js`）**：移除同批核对卡片顶部红色横向色条（`cohortStack`）、KPI 单元格 `inset 0 3px` 顶线、卡片 `border-top: 3px` 彩顶线及 3 处无区分度 `.bb-prop-bar` 分隔横线并柔化分割线；待认领/原归属数大于 0 时显示橙色高亮提示（`data-tone="orange"`）；存在已绑定工作号时隐藏未绑定且零活动的占位企微号；重建 `boss-board/client.js`。
+- **维护窗口与备份恢复点**：确认 `127.0.0.1:3093/healthz` `inFlight=0` 后停网关与 Core，执行官方 `dsh-sales-backup.service` 全量快照与校验（恢复点 `/backup/dsh-sales/20261230-124150`），完成原子切服与健康就绪（M1 `92f417f` 与 Caddy 未重启；前序程序保留于 `/opt/dsh-sales-workbench-prev-df09814-5869df4`）。
+- **预检与上线后实况验收（2026-12-30 12:42 复核）**：
+  - **Windows 合入基线（Node 24.20.0）**：`build-boss-board-client.mjs --check`、`verify.mjs --checks` 与老板看板及跨端回归套件 **157/157 全通过（0 失败）**；
+  - **云端 Linux Node 24.18.0（候选目录、`dsh-sales`）**：3 项前端构建 `--check`、`verify.mjs --checks` 与 10 组老板看板专项回归 **95/95 全通过（0 失败）**；
+  - **公网与运行稳态**：4 服务（`dsh-sales-core`、`dsh-office-gateway`、`dsh-sales-intake`、`caddy`）全 `active`；Core 存储 `ready`、调度运行 **26 项**定时任务、切服后日志错误数为 **0**；公网 HTTPS 探活 `office-login` 200、`boss-board` 401、`sales` 302；实测线上 `boss-board/client.js` 产物确认 `bb-prop-bar=0`、`inset 0 3px=0`、`bb-pool-grid=2`；
+  - **备份副本 4B 只读全池对账**：在 `/backup/dsh-sales/20261230-124150` 的 `VACUUM INTO` 只读副本上核验，**7 项不变量全为 `true`**，全公司总客资池对齐为 `total=546`（`activePool=173`、`historicalHold=315`、`unclaimedOrFormer=58`、`uploadedTotal=12`）。
+- **回退方式**：停 `dsh-office-gateway` 与 `dsh-sales-core`，另取当前库快照（严禁覆盖发布后业务数据），换回 `/opt/dsh-sales-workbench-prev-df09814-5869df4` 并重启两项服务。
 
 ### 2026-12-30 11:04 · 主工作台 df09814，上线跟进计划简化与直观化（方案 A · 每日上传制高确定性提醒与一步操作）
 
