@@ -10,6 +10,8 @@ import { ensureIntakeFacts } from '../sales-inbox/modules/intake-master/facts.mj
 import { setupSpeakerStore } from '../sales-inbox/modules/merge/speaker-store.mjs';
 import { weComCustomerId } from '../sales-inbox/customer-keys.mjs';
 import { createSalesDaily } from '../sales-inbox/sales-daily.mjs';
+import { createBossBoardPluginService } from '../boss-board/service.mjs';
+import { actorContext } from '../sales-inbox/platform/authorization.mjs';
 import { bossPage } from '../mobile-client/src/pages/boss.js';
 
 const readText = rel => readFileSync(new URL('../' + rel, import.meta.url), 'utf8');
@@ -182,6 +184,26 @@ test('upload-driven customerPool: exact 3-way partition, upload split, zero lega
   assert.equal(body.data.customerPool.total, 4);
   assert.equal(body.data.customerPool.uploadedTotal, 2);
   assert.equal(body.data.customerPool.explicitOverduePlans, 1);
+
+  // Web Boss Board plugin passes companyRollup:true for full-company boss so pool total aligns 1:1 with AI Brain
+  const boardSvc = createBossBoardPluginService({
+    now,
+    getHost: () => ({
+      profile: () => ({ timezone: 'Asia/Shanghai' }),
+      people: () => accounts.activeSalesMembers('tenant').map(p => ({ personId: p.id, name: p.name, department: 'sales' })),
+      readSalesBoard: (query, actor) => core.bossBoardHost.readSalesBoard(query, actor),
+    }),
+  });
+  const webBossRes = await boardSvc.handleApi(
+    new Request('https://offline.invalid/api/boss-board/v1/departments/sales?range=today'),
+    actorContext(boss.id, 'boss', null, { tenantId: 'tenant' }),
+  );
+  assert.equal(webBossRes.status, 200);
+  const webBossBody = await webBossRes.json();
+  assert.equal(webBossBody.customerPool.total, body.data.customerPool.total);
+  assert.equal(webBossBody.customerPool.uploadedTotal, body.data.customerPool.uploadedTotal);
+  assert.equal(webBossBody.customerPool.explicitOverduePlans, body.data.customerPool.explicitOverduePlans);
+  assert.equal(webBossBody.customerPool.unclaimedOrFormer, 1);
 });
 
 test('full-site UI theme unification & strict backend/frontend interface parity', () => {

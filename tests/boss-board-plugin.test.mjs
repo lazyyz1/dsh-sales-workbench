@@ -143,13 +143,22 @@ test('sales access requires an explicit scoped permission and rejects legacy gra
     assert.equal((await (await service.handleApi(request, legacy)).json()).status, 'forbidden');
     const response = await service.handleApi(request, actorContext(role, role));
     assert.equal(response.status, role === 'boss' ? 200 : 403);
-    if (role === 'boss') assert.equal((await response.json()).status, 'ok');
+    if (role === 'boss') {
+      assert.equal((await response.json()).status, 'ok');
+      assert.equal(seen.at(-1).companyRollup, true);
+    }
   }
   const scoped = { ...bossActor, realActorId: people[0].personId,
     scopeOf: permission => permission === 'sales:board:read' ? 'SELF' : 'ALL' };
   assert.equal((await (await service.handleApi(request, scoped)).json()).status, 'ok');
   assert.equal(seen.at(-1).scope, 'SELF');
+  assert.equal(seen.at(-1).companyRollup, undefined);
   assert.deepEqual(seen.at(-1).personIds, [people[0].personId]);
+  const teamScoped = { ...bossActor, realActorId: people[0].personId,
+    scopeOf: () => 'TEAM', teamIds: ['t1'], teamsFor: id => id === people[0].personId ? ['t1'] : [] };
+  assert.equal((await (await service.handleApi(request, teamScoped)).json()).status, 'ok');
+  assert.equal(seen.at(-1).scope, 'TEAM');
+  assert.equal(seen.at(-1).companyRollup, undefined);
 });
 
 test('a revoked session during provider work returns 401 JSON and permission errors preserve 403', async () => {

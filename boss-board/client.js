@@ -157,8 +157,8 @@ const bundle = {
       .bb-brain-card h4 { display:flex; align-items:center; gap:8px; margin:0 0 12px; font-size:14px; color:var(--bb-heading); }
       .bb-brain-card dl { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(106px,100%),1fr)); gap:8px; margin:0; }
       .bb-brain-card dl + .bb-pill { margin-top:10px; }
-      .bb-brain-card dl div,.bb-cohort dl div { background:var(--bb-tint); border-radius:8px; padding:10px 12px;
-        border-top:3px solid var(--bb-accent); }
+      .bb-brain-card dl div { background:var(--bb-surface); border:1px solid var(--bb-line); border-radius:8px; padding:10px 12px; }
+      .bb-cohort dl div { background:var(--bb-bg); border:1px solid var(--bb-line); border-radius:8px; padding:10px 12px; }
       .bb-brain-card dt,.bb-cohort dt { color:var(--bb-muted); font-size:12px; font-weight:500; }
       .bb-brain-card dd { margin:2px 0 0; font-size:24px; line-height:1.3; font-weight:650; color:var(--bb-accent); }
       .bb-brain-table { width:100%; min-width:410px; border-collapse:separate; border-spacing:0 6px; text-align:left; table-layout:fixed; }
@@ -218,15 +218,15 @@ const bundle = {
         .bb-cohort dl { grid-template-columns:repeat(2,minmax(0,1fr)); }
         .bb-cohort dl div:last-child { grid-column:1/-1; }
       }
-      .bb-acq { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); margin:12px 0; padding:16px 0 0;
-        background:var(--bb-surface); border:1px solid var(--bb-line); border-radius:13px; }
-      .bb-acq div { padding:0 18px; border-left:1px solid var(--bb-line); }
+      .bb-acq { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); margin:12px 0; padding:14px 0 0;
+        background:var(--bb-surface); border:1px solid var(--bb-line); border-radius:12px; }
+      .bb-acq div { padding:0 18px; border-left:1px solid var(--bb-line-soft); }
       .bb-acq div:first-child { border:0; }
       .bb-acq strong { color:var(--bb-heading); font-size:23px; margin-right:4px; font-weight:600; font-variant-numeric:tabular-nums; }
       .bb-acq div:nth-child(2) strong { color:var(--bb-blue); }
       .bb-acq small:first-child { display:block; margin-bottom:5px; }
       .bb-acq small,.bb-acq p { color:var(--bb-muted); font-size:12px; }
-      .bb-acq p { grid-column:1/-1; margin:14px 18px 0; padding-block:10px; border-top:1px solid var(--bb-line); line-height:1.6; }
+      .bb-acq p { grid-column:1/-1; margin:8px 18px 0; padding:4px 0 12px; color:var(--bb-subtle); line-height:1.6; }
       @container (max-width:620px){.bb-acq{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:10px}}
       /* Attio / Linear Modern Light Precision CRM — Full-Bleed Architectural Hairline Grid */
       .bb-root {
@@ -599,7 +599,6 @@ const bundle = {
         background: var(--bb-bg);
       }
       .bb-kpi-cell {
-        box-shadow:inset 0 3px var(--bb-accent);
         padding: 15px 20px;
         border-left: 1px solid var(--bb-line);
         display: flex;
@@ -751,45 +750,20 @@ const bundle = {
       }
       .bb-funnel-val small { font-size: 11px; font-weight: 400; color: var(--bb-subtle); margin-left: 2px; }
 
-      /* Chart 2: Attio 10px Flat Stage Bar + Crisp 5-Col Legend (Overflow-Safe) */
-      .bb-prop-bar {
-        display: flex;
-        gap: 2px;
-        height: 10px;
-        border-radius: 6px;
-        overflow: hidden;
-        background: var(--bb-track);
-        min-width: 0;
-      }
-      .bb-prop-seg {
-        min-width: 0;
-        height: 100%;
-        transition: flex 300ms ease;
-      }
-      .bb-prop-seg:first-child { border-radius: 6px 0 0 6px; }
-      .bb-prop-seg:last-child { border-radius: 0 6px 6px 0; }
-      .bb-prop-seg[data-tone="blue"] { background: #266df0; }
-      .bb-prop-seg[data-tone="amber"] { background: #f59e0b; }
-      .bb-prop-seg[data-tone="purple"] { background: #7c5cff; }
-      .bb-prop-seg[data-tone="cyan"] { background: #0ea5e9; }
-      .bb-prop-seg[data-tone="green"] { background: #18a058; }
-      .bb-prop-seg[data-tone="gold"] { background: #d97706; }
-      .bb-prop-seg[data-tone="coral"] { background: #e5484d; }
+      /* Chart 2: Crisp 5-Col Stage Distribution (Overflow-Safe) */
 
       .bb-stage-legend {
         display: grid;
         grid-template-columns: repeat(5, minmax(0, 1fr));
-        gap: 6px 0;
+        gap: 6px 10px;
         padding-top: 2px;
       }
       .bb-stage-cell {
-        padding: 2px 10px;
-        border-left: 1px solid var(--bb-line-soft);
+        padding: 4px 2px;
         display: grid;
         gap: 3px;
         min-width: 0;
       }
-      .bb-stage-cell:first-child { border-left: 0; padding-left: 0; }
       .bb-stage-lbl {
         font-size: 11px;
         color: var(--bb-muted);
@@ -815,8 +789,7 @@ const bundle = {
         align-items: center;
         justify-content: space-between;
         gap: 10px;
-        padding-top: 10px;
-        border-top: 1px solid var(--bb-line-soft);
+        padding-top: 6px;
         font-size: 11.5px;
         color: var(--bb-subtle);
       }
@@ -903,9 +876,11 @@ const bundle = {
       }
       .bb-pool-stat[data-tone="blue"] { background: var(--bb-blue-fill); border-color: var(--bb-blue-stroke); }
       .bb-pool-stat[data-tone="indigo"] { background: var(--bb-indigo-fill); border-color: var(--bb-indigo-stroke); }
+      .bb-pool-stat[data-tone="orange"] { background: var(--bb-orange-fill); border-color: var(--bb-orange-stroke); }
       .bb-pool-stat small { font-size: 11px; color: var(--bb-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .bb-pool-stat[data-tone="blue"] small, .bb-pool-stat[data-tone="blue"] strong { color: var(--bb-blue); }
       .bb-pool-stat[data-tone="indigo"] small, .bb-pool-stat[data-tone="indigo"] strong { color: var(--bb-indigo); }
+      .bb-pool-stat[data-tone="orange"] small, .bb-pool-stat[data-tone="orange"] strong { color: var(--bb-orange); }
       .bb-pool-stat strong { font-size: 17px; font-weight: 650; letter-spacing: -0.02em; color: var(--bb-heading); }
       .bb-dbar-up { height: 8px; border-radius: 0 3px 3px 0; background: var(--bb-teal); min-width: 2px; transition: width 280ms ease; }
       .bb-dbar-risk[data-danger="true"] { background: var(--bb-red); }
@@ -1787,7 +1762,6 @@ const bundle = {
           h('h2', null, '上个业务日进线 · ', c.total, ' 位'),
           c.status === 'partial' && h('span', { className: 'bb-pill', 'data-tone': 'orange' }, '数据不全，仅供参考'),
           h('span', null, time(c.window.start), ' 至 ', time(c.window.end), ' · 跟进截至 ', time(asOf), '（北京时间）')),
-        cohortStack(c),
         h('dl', null, ...[...cohortBuckets, ['actionable', '可复核', c.actionable > 0 ? 'red' : 'green']].map(([key, label, tone]) =>
           h('div', { key, 'data-tone':tone },
             h('dt', null, label), h('dd', { className: 'bb-num' }, c[key], ' 位')))),
@@ -2014,7 +1988,17 @@ const bundle = {
       const activeMode = hasV2Matrix ? teamViewMode : 'legacy';
       const queryLower = matrixQuery.trim().toLowerCase();
       const hasRowIssue = row => (row.explicitOverduePlans || 0) > 0 || (row.redlineOpen || 0) > 0 || ['warning', 'danger'].includes(row.health);
-      const filteredAccounts = byWecomAccount.filter(row => {
+      const isMeaningfulAccount = row => Boolean(
+        row.personId || (row.totalCustomers || 0) > 0 || (row.customers || 0) > 0 ||
+        (row.newCustomers || 0) > 0 || (row.effectiveComm || 0) > 0 ||
+        (row.uploadedCustomers || 0) > 0 || (row.redlineOpen || 0) > 0 ||
+        ['warning', 'danger'].includes(row.health)
+      );
+      const displayWecomAccounts = useMemo(() => {
+        const active = byWecomAccount.filter(isMeaningfulAccount);
+        return active.length > 0 ? active : byWecomAccount;
+      }, [byWecomAccount]);
+      const filteredAccounts = displayWecomAccounts.filter(row => {
         if (queryLower && ![row.displayName, row.personName].some(v => String(v || '').toLowerCase().includes(queryLower))) return false;
         if (onlyIssues && !hasRowIssue(row)) return false;
         return true;
@@ -2125,16 +2109,12 @@ const bundle = {
                 h('div', { className: 'bb-seg', role: 'group', 'aria-label': '切换全量总盘与日常跟进池' },
                   h('button', { type: 'button', 'aria-pressed': poolScope === 'all', onClick: () => setPoolScope('all') }, '全量总盘 (' + pool.total + ')'),
                   h('button', { type: 'button', 'aria-pressed': poolScope === 'active', onClick: () => setPoolScope('active') }, '日常跟进池 (' + pool.activePool + ')'))),
-              pool.total > 0 && h('div', { className: 'bb-prop-bar', 'aria-label': '总客资三层比例条' },
-                pool.activePool > 0 && h('div', { className: 'bb-prop-seg', 'data-tone': 'blue', style: { flex: pool.activePool }, title: '日常跟进池 ' + pool.activePool + ' 位' }),
-                pool.historicalHold > 0 && h('div', { className: 'bb-prop-seg', 'data-tone': 'purple', style: { flex: pool.historicalHold, opacity: 0.72 }, title: '历史归档池 ' + pool.historicalHold + ' 位' }),
-                pool.unclaimedOrFormer > 0 && h('div', { className: 'bb-prop-seg', style: { flex: pool.unclaimedOrFormer, background: 'var(--bb-line-strong)' }, title: '待认领 / 原归属 ' + pool.unclaimedOrFormer + ' 位' })),
               h('div', { className: 'bb-pool-grid' },
                 h('div', { className: 'bb-pool-stat', 'data-tone': 'blue' },
                   h('small', null, '日常跟进池（活跃）'), h('strong', { className: 'bb-num' }, pool.activePool + ' 位')),
                 h('div', { className: 'bb-pool-stat', 'data-tone': 'indigo' },
                   h('small', null, '历史归档池（可唤醒）'), h('strong', { className: 'bb-num' }, pool.historicalHold + ' 位')),
-                h('div', { className: 'bb-pool-stat' },
+                h('div', { className: 'bb-pool-stat', 'data-tone': pool.unclaimedOrFormer > 0 ? 'orange' : undefined },
                   h('small', null, '待认领 / 原归属'), h('strong', { className: 'bb-num' }, pool.unclaimedOrFormer + ' 位'))),
               h('div', { className: 'bb-funnel' },
                 ...poolFunnelRows.map((row, i) => h('div', { key: row.key, className: 'bb-funnel-row' },
@@ -2159,19 +2139,7 @@ const bundle = {
               h('div', { className: 'bb-pane-title' },
                 h('h2', null, pool && poolScope === 'all' ? '全量总盘阶段分布' : '日常跟进池阶段分布')),
               h('span', { className: 'bb-pill bb-num' }, shownStages.length ? '共 ' + stageTotal + ' 位' : '暂无快照')),
-            stageTotal > 0
-              ? h('div', { className: 'bb-prop-bar', 'aria-label': '阶段比例条' },
-                ...shownStages.filter(s => (s.count || 0) > 0).map(s => {
-                  const pct = Math.round((s.count / stageTotal) * 100);
-                  return h('div', {
-                    key: s.key,
-                    className: 'bb-prop-seg',
-                    'data-tone': stageToneMap[s.key] || 'blue',
-                    style: { flex: s.count },
-                    title: s.label + ' ' + s.count + ' 位（' + pct + '%）',
-                  });
-                }))
-              : h('div', { className: 'bb-meta-line', style: { padding: '6px 0' } }, '当前暂无客户阶段快照'),
+            !shownStages.length && h('div', { className: 'bb-meta-line', style: { padding: '6px 0' } }, '当前暂无客户阶段快照'),
             shownStages.length > 0 && h('div', { className: 'bb-stage-legend' },
               ...shownStages.map(s => {
                 const pct = stageTotal > 0 ? Math.round(((s.count || 0) / stageTotal) * 100) : 0;
@@ -2184,7 +2152,7 @@ const bundle = {
                     s.count ?? 0,
                     stageTotal > 0 && h('small', null, pct + '%')));
               })),
-            pool && h('div', { className: 'bb-funnel', style: { paddingTop: '10px', borderTop: '1px solid var(--bb-line-soft)' } },
+            pool && h('div', { className: 'bb-funnel', style: { paddingTop: '6px' } },
               ...flowRows.map((stage, i) => h('div', { key: stage.key, className: 'bb-funnel-row', title: stage.definition },
                 h('span', { className: 'bb-funnel-name' }, '本期' + stage.label),
                 h('div', { className: 'bb-funnel-track' },
@@ -2202,7 +2170,7 @@ const bundle = {
               h('div', { className: 'bb-pane-title' },
                 h('h2', null, '团队客资盘子与上传产出矩阵'),
                 hasV2Matrix && h('div', { className: 'bb-seg', role: 'group', 'aria-label': '切换企微号或销售矩阵' },
-                  h('button', { type: 'button', 'aria-pressed': activeMode === 'accounts', onClick: () => selectMode('accounts') }, '按企微号 (' + byWecomAccount.length + ')'),
+                  h('button', { type: 'button', 'aria-pressed': activeMode === 'accounts', onClick: () => selectMode('accounts') }, '按企微号 (' + displayWecomAccounts.length + ')'),
                   h('button', { type: 'button', 'aria-pressed': activeMode === 'sales', onClick: () => selectMode('sales') }, '按销售 (' + bySales.length + ')')),
                 (accHealthCounts.healthy + accHealthCounts.warning + accHealthCounts.danger) > 0 && h('span', { className: 'bb-meta-line bb-num' },
                   '健康 ' + accHealthCounts.healthy + (accHealthCounts.warning ? ' · 注意 ' + accHealthCounts.warning : '') + (accHealthCounts.danger ? ' · 风险 ' + accHealthCounts.danger : ''))),
@@ -2469,9 +2437,6 @@ const bundle = {
                     'aria-pressed': focusGrade === key,
                     onClick: () => setFocusGrade(key),
                   }, label))),
-                focusRows.length > 0 && (sCount > 0 || aCount > 0) && h('div', { className: 'bb-prop-bar', style: { height: '6px' }, 'aria-label': 'S/A 客户占比分布' },
-                  sCount > 0 && h('div', { className: 'bb-prop-seg', 'data-tone': 'gold', style: { flex: sCount }, title: 'S 级 ' + sCount + ' 位' }),
-                  aCount > 0 && h('div', { className: 'bb-prop-seg', 'data-tone': 'coral', style: { flex: aCount }, title: 'A 级 ' + aCount + ' 位' })),
                 filteredFocus.length > 0
                   ? h('ul', { className: 'bb-list' },
                     ...filteredFocus.map(row => {

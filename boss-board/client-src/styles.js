@@ -149,8 +149,8 @@
       .bb-brain-card h4 { display:flex; align-items:center; gap:8px; margin:0 0 12px; font-size:14px; color:var(--bb-heading); }
       .bb-brain-card dl { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(106px,100%),1fr)); gap:8px; margin:0; }
       .bb-brain-card dl + .bb-pill { margin-top:10px; }
-      .bb-brain-card dl div,.bb-cohort dl div { background:var(--bb-tint); border-radius:8px; padding:10px 12px;
-        border-top:3px solid var(--bb-accent); }
+      .bb-brain-card dl div { background:var(--bb-surface); border:1px solid var(--bb-line); border-radius:8px; padding:10px 12px; }
+      .bb-cohort dl div { background:var(--bb-bg); border:1px solid var(--bb-line); border-radius:8px; padding:10px 12px; }
       .bb-brain-card dt,.bb-cohort dt { color:var(--bb-muted); font-size:12px; font-weight:500; }
       .bb-brain-card dd { margin:2px 0 0; font-size:24px; line-height:1.3; font-weight:650; color:var(--bb-accent); }
       .bb-brain-table { width:100%; min-width:410px; border-collapse:separate; border-spacing:0 6px; text-align:left; table-layout:fixed; }
@@ -210,15 +210,15 @@
         .bb-cohort dl { grid-template-columns:repeat(2,minmax(0,1fr)); }
         .bb-cohort dl div:last-child { grid-column:1/-1; }
       }
-      .bb-acq { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); margin:12px 0; padding:16px 0 0;
-        background:var(--bb-surface); border:1px solid var(--bb-line); border-radius:13px; }
-      .bb-acq div { padding:0 18px; border-left:1px solid var(--bb-line); }
+      .bb-acq { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); margin:12px 0; padding:14px 0 0;
+        background:var(--bb-surface); border:1px solid var(--bb-line); border-radius:12px; }
+      .bb-acq div { padding:0 18px; border-left:1px solid var(--bb-line-soft); }
       .bb-acq div:first-child { border:0; }
       .bb-acq strong { color:var(--bb-heading); font-size:23px; margin-right:4px; font-weight:600; font-variant-numeric:tabular-nums; }
       .bb-acq div:nth-child(2) strong { color:var(--bb-blue); }
       .bb-acq small:first-child { display:block; margin-bottom:5px; }
       .bb-acq small,.bb-acq p { color:var(--bb-muted); font-size:12px; }
-      .bb-acq p { grid-column:1/-1; margin:14px 18px 0; padding-block:10px; border-top:1px solid var(--bb-line); line-height:1.6; }
+      .bb-acq p { grid-column:1/-1; margin:8px 18px 0; padding:4px 0 12px; color:var(--bb-subtle); line-height:1.6; }
       @container (max-width:620px){.bb-acq{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:10px}}
       /* Attio / Linear Modern Light Precision CRM — Full-Bleed Architectural Hairline Grid */
       .bb-root {
@@ -591,7 +591,6 @@
         background: var(--bb-bg);
       }
       .bb-kpi-cell {
-        box-shadow:inset 0 3px var(--bb-accent);
         padding: 15px 20px;
         border-left: 1px solid var(--bb-line);
         display: flex;
@@ -743,45 +742,20 @@
       }
       .bb-funnel-val small { font-size: 11px; font-weight: 400; color: var(--bb-subtle); margin-left: 2px; }
 
-      /* Chart 2: Attio 10px Flat Stage Bar + Crisp 5-Col Legend (Overflow-Safe) */
-      .bb-prop-bar {
-        display: flex;
-        gap: 2px;
-        height: 10px;
-        border-radius: 6px;
-        overflow: hidden;
-        background: var(--bb-track);
-        min-width: 0;
-      }
-      .bb-prop-seg {
-        min-width: 0;
-        height: 100%;
-        transition: flex 300ms ease;
-      }
-      .bb-prop-seg:first-child { border-radius: 6px 0 0 6px; }
-      .bb-prop-seg:last-child { border-radius: 0 6px 6px 0; }
-      .bb-prop-seg[data-tone="blue"] { background: #266df0; }
-      .bb-prop-seg[data-tone="amber"] { background: #f59e0b; }
-      .bb-prop-seg[data-tone="purple"] { background: #7c5cff; }
-      .bb-prop-seg[data-tone="cyan"] { background: #0ea5e9; }
-      .bb-prop-seg[data-tone="green"] { background: #18a058; }
-      .bb-prop-seg[data-tone="gold"] { background: #d97706; }
-      .bb-prop-seg[data-tone="coral"] { background: #e5484d; }
+      /* Chart 2: Crisp 5-Col Stage Distribution (Overflow-Safe) */
 
       .bb-stage-legend {
         display: grid;
         grid-template-columns: repeat(5, minmax(0, 1fr));
-        gap: 6px 0;
+        gap: 6px 10px;
         padding-top: 2px;
       }
       .bb-stage-cell {
-        padding: 2px 10px;
-        border-left: 1px solid var(--bb-line-soft);
+        padding: 4px 2px;
         display: grid;
         gap: 3px;
         min-width: 0;
       }
-      .bb-stage-cell:first-child { border-left: 0; padding-left: 0; }
       .bb-stage-lbl {
         font-size: 11px;
         color: var(--bb-muted);
@@ -807,8 +781,7 @@
         align-items: center;
         justify-content: space-between;
         gap: 10px;
-        padding-top: 10px;
-        border-top: 1px solid var(--bb-line-soft);
+        padding-top: 6px;
         font-size: 11.5px;
         color: var(--bb-subtle);
       }
@@ -895,9 +868,11 @@
       }
       .bb-pool-stat[data-tone="blue"] { background: var(--bb-blue-fill); border-color: var(--bb-blue-stroke); }
       .bb-pool-stat[data-tone="indigo"] { background: var(--bb-indigo-fill); border-color: var(--bb-indigo-stroke); }
+      .bb-pool-stat[data-tone="orange"] { background: var(--bb-orange-fill); border-color: var(--bb-orange-stroke); }
       .bb-pool-stat small { font-size: 11px; color: var(--bb-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .bb-pool-stat[data-tone="blue"] small, .bb-pool-stat[data-tone="blue"] strong { color: var(--bb-blue); }
       .bb-pool-stat[data-tone="indigo"] small, .bb-pool-stat[data-tone="indigo"] strong { color: var(--bb-indigo); }
+      .bb-pool-stat[data-tone="orange"] small, .bb-pool-stat[data-tone="orange"] strong { color: var(--bb-orange); }
       .bb-pool-stat strong { font-size: 17px; font-weight: 650; letter-spacing: -0.02em; color: var(--bb-heading); }
       .bb-dbar-up { height: 8px; border-radius: 0 3px 3px 0; background: var(--bb-teal); min-width: 2px; transition: width 280ms ease; }
       .bb-dbar-risk[data-danger="true"] { background: var(--bb-red); }

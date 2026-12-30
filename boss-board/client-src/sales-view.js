@@ -330,7 +330,6 @@
           h('h2', null, '上个业务日进线 · ', c.total, ' 位'),
           c.status === 'partial' && h('span', { className: 'bb-pill', 'data-tone': 'orange' }, '数据不全，仅供参考'),
           h('span', null, time(c.window.start), ' 至 ', time(c.window.end), ' · 跟进截至 ', time(asOf), '（北京时间）')),
-        cohortStack(c),
         h('dl', null, ...[...cohortBuckets, ['actionable', '可复核', c.actionable > 0 ? 'red' : 'green']].map(([key, label, tone]) =>
           h('div', { key, 'data-tone':tone },
             h('dt', null, label), h('dd', { className: 'bb-num' }, c[key], ' 位')))),
@@ -557,7 +556,17 @@
       const activeMode = hasV2Matrix ? teamViewMode : 'legacy';
       const queryLower = matrixQuery.trim().toLowerCase();
       const hasRowIssue = row => (row.explicitOverduePlans || 0) > 0 || (row.redlineOpen || 0) > 0 || ['warning', 'danger'].includes(row.health);
-      const filteredAccounts = byWecomAccount.filter(row => {
+      const isMeaningfulAccount = row => Boolean(
+        row.personId || (row.totalCustomers || 0) > 0 || (row.customers || 0) > 0 ||
+        (row.newCustomers || 0) > 0 || (row.effectiveComm || 0) > 0 ||
+        (row.uploadedCustomers || 0) > 0 || (row.redlineOpen || 0) > 0 ||
+        ['warning', 'danger'].includes(row.health)
+      );
+      const displayWecomAccounts = useMemo(() => {
+        const active = byWecomAccount.filter(isMeaningfulAccount);
+        return active.length > 0 ? active : byWecomAccount;
+      }, [byWecomAccount]);
+      const filteredAccounts = displayWecomAccounts.filter(row => {
         if (queryLower && ![row.displayName, row.personName].some(v => String(v || '').toLowerCase().includes(queryLower))) return false;
         if (onlyIssues && !hasRowIssue(row)) return false;
         return true;
@@ -668,16 +677,12 @@
                 h('div', { className: 'bb-seg', role: 'group', 'aria-label': '切换全量总盘与日常跟进池' },
                   h('button', { type: 'button', 'aria-pressed': poolScope === 'all', onClick: () => setPoolScope('all') }, '全量总盘 (' + pool.total + ')'),
                   h('button', { type: 'button', 'aria-pressed': poolScope === 'active', onClick: () => setPoolScope('active') }, '日常跟进池 (' + pool.activePool + ')'))),
-              pool.total > 0 && h('div', { className: 'bb-prop-bar', 'aria-label': '总客资三层比例条' },
-                pool.activePool > 0 && h('div', { className: 'bb-prop-seg', 'data-tone': 'blue', style: { flex: pool.activePool }, title: '日常跟进池 ' + pool.activePool + ' 位' }),
-                pool.historicalHold > 0 && h('div', { className: 'bb-prop-seg', 'data-tone': 'purple', style: { flex: pool.historicalHold, opacity: 0.72 }, title: '历史归档池 ' + pool.historicalHold + ' 位' }),
-                pool.unclaimedOrFormer > 0 && h('div', { className: 'bb-prop-seg', style: { flex: pool.unclaimedOrFormer, background: 'var(--bb-line-strong)' }, title: '待认领 / 原归属 ' + pool.unclaimedOrFormer + ' 位' })),
               h('div', { className: 'bb-pool-grid' },
                 h('div', { className: 'bb-pool-stat', 'data-tone': 'blue' },
                   h('small', null, '日常跟进池（活跃）'), h('strong', { className: 'bb-num' }, pool.activePool + ' 位')),
                 h('div', { className: 'bb-pool-stat', 'data-tone': 'indigo' },
                   h('small', null, '历史归档池（可唤醒）'), h('strong', { className: 'bb-num' }, pool.historicalHold + ' 位')),
-                h('div', { className: 'bb-pool-stat' },
+                h('div', { className: 'bb-pool-stat', 'data-tone': pool.unclaimedOrFormer > 0 ? 'orange' : undefined },
                   h('small', null, '待认领 / 原归属'), h('strong', { className: 'bb-num' }, pool.unclaimedOrFormer + ' 位'))),
               h('div', { className: 'bb-funnel' },
                 ...poolFunnelRows.map((row, i) => h('div', { key: row.key, className: 'bb-funnel-row' },
@@ -702,19 +707,7 @@
               h('div', { className: 'bb-pane-title' },
                 h('h2', null, pool && poolScope === 'all' ? '全量总盘阶段分布' : '日常跟进池阶段分布')),
               h('span', { className: 'bb-pill bb-num' }, shownStages.length ? '共 ' + stageTotal + ' 位' : '暂无快照')),
-            stageTotal > 0
-              ? h('div', { className: 'bb-prop-bar', 'aria-label': '阶段比例条' },
-                ...shownStages.filter(s => (s.count || 0) > 0).map(s => {
-                  const pct = Math.round((s.count / stageTotal) * 100);
-                  return h('div', {
-                    key: s.key,
-                    className: 'bb-prop-seg',
-                    'data-tone': stageToneMap[s.key] || 'blue',
-                    style: { flex: s.count },
-                    title: s.label + ' ' + s.count + ' 位（' + pct + '%）',
-                  });
-                }))
-              : h('div', { className: 'bb-meta-line', style: { padding: '6px 0' } }, '当前暂无客户阶段快照'),
+            !shownStages.length && h('div', { className: 'bb-meta-line', style: { padding: '6px 0' } }, '当前暂无客户阶段快照'),
             shownStages.length > 0 && h('div', { className: 'bb-stage-legend' },
               ...shownStages.map(s => {
                 const pct = stageTotal > 0 ? Math.round(((s.count || 0) / stageTotal) * 100) : 0;
@@ -727,7 +720,7 @@
                     s.count ?? 0,
                     stageTotal > 0 && h('small', null, pct + '%')));
               })),
-            pool && h('div', { className: 'bb-funnel', style: { paddingTop: '10px', borderTop: '1px solid var(--bb-line-soft)' } },
+            pool && h('div', { className: 'bb-funnel', style: { paddingTop: '6px' } },
               ...flowRows.map((stage, i) => h('div', { key: stage.key, className: 'bb-funnel-row', title: stage.definition },
                 h('span', { className: 'bb-funnel-name' }, '本期' + stage.label),
                 h('div', { className: 'bb-funnel-track' },
@@ -745,7 +738,7 @@
               h('div', { className: 'bb-pane-title' },
                 h('h2', null, '团队客资盘子与上传产出矩阵'),
                 hasV2Matrix && h('div', { className: 'bb-seg', role: 'group', 'aria-label': '切换企微号或销售矩阵' },
-                  h('button', { type: 'button', 'aria-pressed': activeMode === 'accounts', onClick: () => selectMode('accounts') }, '按企微号 (' + byWecomAccount.length + ')'),
+                  h('button', { type: 'button', 'aria-pressed': activeMode === 'accounts', onClick: () => selectMode('accounts') }, '按企微号 (' + displayWecomAccounts.length + ')'),
                   h('button', { type: 'button', 'aria-pressed': activeMode === 'sales', onClick: () => selectMode('sales') }, '按销售 (' + bySales.length + ')')),
                 (accHealthCounts.healthy + accHealthCounts.warning + accHealthCounts.danger) > 0 && h('span', { className: 'bb-meta-line bb-num' },
                   '健康 ' + accHealthCounts.healthy + (accHealthCounts.warning ? ' · 注意 ' + accHealthCounts.warning : '') + (accHealthCounts.danger ? ' · 风险 ' + accHealthCounts.danger : ''))),
@@ -1012,9 +1005,6 @@
                     'aria-pressed': focusGrade === key,
                     onClick: () => setFocusGrade(key),
                   }, label))),
-                focusRows.length > 0 && (sCount > 0 || aCount > 0) && h('div', { className: 'bb-prop-bar', style: { height: '6px' }, 'aria-label': 'S/A 客户占比分布' },
-                  sCount > 0 && h('div', { className: 'bb-prop-seg', 'data-tone': 'gold', style: { flex: sCount }, title: 'S 级 ' + sCount + ' 位' }),
-                  aCount > 0 && h('div', { className: 'bb-prop-seg', 'data-tone': 'coral', style: { flex: aCount }, title: 'A 级 ' + aCount + ' 位' })),
                 filteredFocus.length > 0
                   ? h('ul', { className: 'bb-list' },
                     ...filteredFocus.map(row => {
