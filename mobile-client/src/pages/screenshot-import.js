@@ -5,7 +5,7 @@ import { compressScreenshots } from '../image-compress.js';
 import { sliceScreenshots, screenshotDraftImages } from '../image-slice.js';
 import { draftPayload, draftProblem, draftRows, riskConfirmation, shotMismatchReasons, shotRiskText, savedText, uploadReceipt } from '../screenshot-logic.js';
 import { actionButton, element, iconSvg, toast } from '../ui.js';
-import { errorMessages } from '../errors.js';
+import { errorMessageFor } from '../errors.js';
 import { shotJobs, shotProgressText } from '../shot-jobs.js';
 
 // 聊天截图入档：选图 → 识别 → 微信气泡核对修改 → 确认归属当前客户后保存。
@@ -55,7 +55,7 @@ export function shotJobStrip({ request, customerId, customerName, signal, onRece
     root.replaceChildren();
     root.dataset.tone = failed ? 'danger' : ready ? 'ready' : 'busy';
     if (failed) {
-      const reason = (errorMessages[failed.code] || '请换清晰的截图重新上传。').replace(/[。.]$/, '');
+      const reason = errorMessageFor(failed.code, '请换清晰的截图重新上传。').replace(/[。.]$/, '');
       root.append(iconSvg('alert', 13), element('span', '截图识别没有成功：' + reason));
       root.append(actionButton('知道了', () => void drop(failed.pendingBatchId)));
     } else if (ready) {

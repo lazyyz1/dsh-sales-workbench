@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { createDailyUpload, dailyUploadFields } from '../sales-inbox/daily-upload.mjs';
 import { createFeishuApi, createFeishuTransport } from '../sales-inbox/feishu-api.mjs';
+import { definitelyRejected } from '../sales-inbox/modules/directives/notifications/feishu-card.mjs';
 import { businessDate } from '../sales-inbox/sales-daily.mjs';
 
 const credentials = { appId: 'cli_fixture', appSecret: 'fixture-secret' };
@@ -87,6 +88,57 @@ test('backs off on HTTP 429 and Feishu frequency codes without retrying an uncer
   assert.equal(requests, 6);
 });
 
+test('取令牌失败尚未发消息，但超时、重置与解析中断仍不重试', async () => {
+  for (const [token,expected] of [
+    [() => rejected(1255001,503),true],
+    [() => rejected(1,504),false],
+    [() => rejected(1,408),false],
+    [() => rejected(10014),true],
+    [() => { throw new DOMException('','TimeoutError'); },false],
+    [() => { throw Object.assign(new Error(),{ cause:{ code:'ECONNRESET' } }); },false],
+    [() => new Response('{'),false],
+  ]) {
+    const client = createFeishuApi({ ...credentials, fetchImpl:feishuFetch(url => {
+      assert.equal(url.pathname,tokenPath);
+      return token();
+    }) });
+    let posts = 0;
+    await assert.rejects(client.authorized('/im/v1/messages',{ method:'POST',preSend:() => posts++ }),error => {
+      assert.equal(error.beforeMessageSend,true);
+      assert.equal(error.definitelyNotSent,expected);
+      assert.equal(definitelyRejected(error),expected);
+      return true;
+    });
+    assert.equal(posts,0);
+  }
+});
+
+test('实际响应状态与业务码独立传递，含糊回执不触发内建令牌刷新或频控重试', async () => {
+  for (const [status,code,id,expected] of [
+    [200,230001,null,true],[200,1255001,null,false],[422,1,null,true],
+    [503,99991400,null,false],[502,99991663,null,false],[429,99991400,'invalid',false],
+    [200,99991663,'om_accepted',false],[408,99991672,null,false],
+  ]) {
+    let posts = 0;
+    const client = createFeishuApi({ ...credentials, sleep:async () => {},fetchImpl:feishuFetch(url => {
+      if (url.pathname === tokenPath) return authorized();
+      posts++;
+      return Response.json({ code,data:{ message_id:id } },{ status });
+    }) });
+    await assert.rejects(client.authorized('/im/v1/messages',{ method:'POST' }),error => {
+      assert.deepEqual([error.httpStatus,error.code,error.hasMessageId,error.definitelyNotSent],
+        [status,code,id !== null,expected]);
+      assert.equal(definitelyRejected(error),expected);
+      return true;
+    });
+    assert.equal(posts,1);
+  }
+  for (const error of [{ httpStatus:500 },{ status:503 },{ httpStatus:408 },{ httpStatus:200 },
+    { httpStatus:403,diagnostic:{ stage:'json' } },{ httpStatus:400,hasMessageId:true },
+    { httpStatus:429,cause:{ code:'ECONNRESET' } },{ name:'AbortError',code:'ENOTFOUND' }])
+    assert.equal(definitelyRejected({ ...error,definitelyNotSent:true }),false);
+});
+
 test('marks a token failure as unsent, reports the attempt, and can obtain a token on retry', async () => {
   let count = 0;
   const client = createFeishuApi({ ...credentials, fetchImpl: feishuFetch(url => {
@@ -98,6 +150,55 @@ test('marks a token failure as unsent, reports the attempt, and can obtain a tok
   assert.match(client.status().token.message, /10014/);
   await client.call(nodeList);
   assert.equal(client.status().token.ok, true);
+});
+
+test('Base 同键合并查询，字段列表强制刷新，缓存从刷新开始保留 60 秒', async () => {
+  let at = 0, calls = 0;
+  const client = createFeishuApi({ ...credentials, now: () => at, fetchImpl: feishuFetch(url => {
+    if (url.pathname === tokenPath) return authorized();
+    if (url.pathname === tablePath + '/fields')
+      return fake({ items: [{ field_id: 'fldKey', field_name: '字段' + ++calls, type: 1 }], has_more: false });
+    return fake({ items: [], has_more: false });
+  }) });
+  const read = async () => (await client.call(base('+record-list'))).fields;
+  assert.deepEqual(await Promise.all([read(), read()]), [['字段1'], ['字段1']]);
+  at = 1000;
+  await client.call(base('+field-list'));
+  at = 60999;
+  assert.deepEqual(await read(), ['字段2']);
+  at = 61000;
+  assert.deepEqual(await Promise.all([read(), read()]), [['字段3'], ['字段3']]);
+  assert.equal(calls, 3);
+});
+
+test('新增 Base 路径时回收已过期字段，保留未过期和仍在途的条目', async t => {
+  let at = 0;
+  const pending = Promise.withResolvers();
+  const empty = () => fake({ items: [], has_more: false });
+  const client = createFeishuApi({ ...credentials, now: () => at, fetchImpl: feishuFetch(url => {
+    if (url.pathname === tokenPath) return authorized();
+    if (url.pathname.endsWith('/tblSlow/fields')) return pending.promise;
+    return empty();
+  }) });
+  const read = id => client.call(base('+record-list').map(arg => arg === 'tblFixture' ? id : arg));
+  await read('tblOld');
+  const slow = read('tblSlow');
+  at = 30000;
+  await read('tblFresh');
+  // 仅观察清扫动作，避免给生产 API 添加缓存调试入口。
+  const deleted = t.mock.method(Map.prototype, 'delete');
+  at = 60000;
+  try {
+    await read('tblNew');
+    const path = tablePath.slice('/open-apis'.length).replace('tblFixture', '');
+    const sweep = deleted.mock.calls.find(call => call.arguments[0] === path + 'tblOld');
+    assert.ok(sweep?.result);
+    assert.deepEqual([...sweep.this.keys()].sort(), ['tblFresh', 'tblNew', 'tblSlow'].map(id => path + id));
+  } finally {
+    deleted.mock.restore();
+    pending.resolve(empty());
+    await slow;
+  }
 });
 
 test('adapts paginated fields, projected filtered records and create/update cells to the CLI contract', async () => {

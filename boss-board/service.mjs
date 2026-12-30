@@ -7,6 +7,7 @@ import {
   bossBoardSummaryPath,
   createStandaloneBossBoard,
 } from './board.mjs';
+import { departmentIdPattern } from './contract.mjs';
 import { createHttpDepartmentProvider } from './http-provider.mjs';
 import { canActor, createBossBoardRegistry } from './registry.mjs';
 
@@ -58,7 +59,7 @@ export function loadConfiguredHttpDepartments(env = process.env, logger = consol
     if (rawJson) entries = JSON.parse(rawJson);
     else if (configFile && existsSync(configFile)) entries = JSON.parse(readFileSync(configFile, 'utf8'));
   } catch (error) {
-    logger.warn?.('[boss-board] 无法解析部门配置:', error.message);
+    logger.warn?.('[boss-board] 无法解析部门配置', error?.name || 'Error');
   }
   if (!Array.isArray(entries)) return list;
   for (const item of entries) {
@@ -69,8 +70,9 @@ export function loadConfiguredHttpDepartments(env = process.env, logger = consol
       if (pulse && !['work-pulse', 'am', 'production'].includes(item.id)) throw new Error('Invalid Work Pulse department');
       const provider = createHttpDepartmentProvider({ ...item, privateKey, ...(pulse && { revision: '1.1' }) }, { logger });
       list.push(pulse ? { ...provider, source: 'work-pulse' } : provider);
-    } catch (error) {
-      logger.warn?.('[boss-board] 跳过无效部门配置:', item?.id, error.message);
+    } catch {
+      const id = item?.id;
+      logger.warn?.('[boss-board] 跳过无效部门配置', typeof id === 'string' && departmentIdPattern.test(id) ? id : '');
     }
   }
   return list;

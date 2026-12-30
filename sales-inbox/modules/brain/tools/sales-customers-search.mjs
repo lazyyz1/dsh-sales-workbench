@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { resolveDrilldown } from '../../../../boss-board/drilldowns.mjs';
+import { resolveSalesDrilldown } from '../../shared/drilldowns.mjs';
 import { crmBusinessDate, dateInTimezone } from '../../../business-clock.mjs';
 import { isManualCustomer } from '../../../customer-keys.mjs';
 import { followupPool } from '../../../followup-pool.mjs';
@@ -150,7 +150,7 @@ function search(input) {
     const { contactRestricted, fullDnd } = restrictions(lead);
     const overdue = !fullDnd && actionBucket(crm, null, { now:at, grade:view, today }).bucket === 'P1_OVERDUE';
     if (overdueOnly && !overdue) continue;
-    const drilldown = resolveDrilldown({ target:'sales.customer', ref:customerId }, 'sales');
+    const drilldown = resolveSalesDrilldown({ target:'sales.customer', ref:customerId }, 'sales');
     if (!drilldown) continue;
     matched.push([customerId, version]);
     if (items.length >= limit) continue;

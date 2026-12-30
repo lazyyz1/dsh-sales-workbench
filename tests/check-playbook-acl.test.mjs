@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { auditPlaybookAcl, readSceneDocs } from '../scripts/check-playbook-acl.mjs';
@@ -12,7 +12,7 @@ const owner = { member_type:'openid', member_id:'ou_owner', perm:'full_access' }
 const reader = { member_type:'openid', member_id:'ou_reader', perm:'view' };
 const scenes = ['overview','icebreak','discovery','price','time_partner','wakeup_rescue','close_invite','pitfalls']
   .map(scene_key => ({ scene_key, node_token:'node_' + scene_key, document_id:'doc_' + scene_key }));
-const input = { spaceId:'space', playbookRoot:root, allowedEditors:[owner.member_id] };
+const input = { spaceId:'space', playbookRoot:root, allowedEditors:[owner.member_id], sceneDocs:scenes };
 
 function fixture(overrides = {}) {
   const calls = [];
@@ -44,6 +44,13 @@ test('只读遍历根和八个场景的 Wiki 与 Docx，白名单和应用自身
   const result = await auditPlaybookAcl({ ...input, transport });
   assert.equal(result.ready_for_strict_allowlist, true);
   assert.equal(result.app_id_missing, false);
+  assert.deepEqual(result.counts, { expected_scenes:8, registered_scenes:8, discovered_scenes:8,
+    wiki_resources:9, docx_resources:9 });
+  assert.equal(result.db_provided, true);
+  assert.equal(result.app_editor_verified, true);
+  assert.deepEqual(result.missing_scenes, []);
+  assert.deepEqual(result.duplicate_scenes, []);
+  assert.deepEqual(result.unregistered_nodes, []);
   assert.deepEqual(result.unsafe_sharing, []);
   assert.deepEqual(result.unknown_editors, []);
   assert.equal(result.resources.length, 18);
@@ -141,4 +148,85 @@ test('兼容 Drive SDK appid 且白名单不放行群组/未知非人员类型',
   assert.equal(fail.ready_for_strict_allowlist, false);
   assert.equal(fail.unknown_editors.length, 1);
   assert.equal(fail.unknown_editors[0].member_type, 'openchat');
+});
+
+test('仅根节点、空成员、无场景副本，即使白名单非空也不能通过', async () => {
+  const { transport } = fixture({ children:() => [], members:() => [] });
+  const result = await auditPlaybookAcl({ ...input, sceneDocs:undefined, transport });
+  assert.equal(result.ready_for_strict_allowlist, false);
+  assert.equal(result.db_provided, false);
+  assert.equal(result.app_editor_verified, false);
+  assert.deepEqual(result.counts, { expected_scenes:8, registered_scenes:0, discovered_scenes:0,
+    wiki_resources:1, docx_resources:1 });
+  assert.deepEqual(result.missing_scenes, scenes.map(row => row.scene_key));
+  assert.deepEqual(result.unverified.map(row => row.reason), ['wiki_empty_members','docx_empty_members']);
+});
+
+test('目录与副本独立对账，补查未列节点不能消除缺失，重复与未登记节点均阻断', async () => {
+  const audit = (sceneDocs, children = scenes) => auditPlaybookAcl({ ...input, sceneDocs,
+    transport:fixture({ children:() => children }).transport });
+  const absent = await audit(undefined);
+  assert.equal(absent.ready_for_strict_allowlist, false);
+  assert.equal(absent.db_provided, false);
+  assert.equal(absent.counts.discovered_scenes, 8);
+  assert.equal(absent.unregistered_nodes.length, 8);
+  const missing = await audit(scenes, scenes.slice(1));
+  assert.equal(missing.ready_for_strict_allowlist, false);
+  assert.deepEqual(missing.missing_scenes, ['overview']);
+  assert.equal(missing.counts.discovered_scenes, 7);
+  assert.equal(missing.resources.length, 18);
+  const duplicate = [...scenes, scenes[1]];
+  for (const result of [await audit(duplicate), await audit(scenes, duplicate)]) {
+    assert.equal(result.ready_for_strict_allowlist, false);
+    assert.deepEqual(result.duplicate_scenes, ['icebreak']);
+  }
+  const extra = await audit(scenes.slice(1));
+  assert.equal(extra.ready_for_strict_allowlist, false);
+  assert.equal(extra.counts.registered_scenes, 7);
+  assert.deepEqual(extra.missing_scenes, ['overview']);
+  assert.equal(extra.unregistered_nodes.length, 1);
+  assert.match(extra.unregistered_nodes[0], /^#[0-9a-f]{12}$/);
+  assert.doesNotMatch(JSON.stringify(extra), /node_overview|doc_overview/);
+});
+
+test('根与每个场景均需 Docx 应用编辑者，Wiki 非空，只有查看权或只在 Wiki 可编辑均不够', async () => {
+  const audit = members => auditPlaybookAcl({ ...input, transport:fixture({ members }).transport });
+  for (const token of ['private_doc_token', 'doc_price']) {
+    for (const incomplete of [[owner], [owner, { ...self, perm:'view' }]]) {
+      const result = await audit(r => r.token === token ? incomplete : [owner,self]);
+      assert.equal(result.app_editor_verified, false);
+      assert.equal(result.ready_for_strict_allowlist, false);
+    }
+  }
+  const emptyWiki = await audit(r => r.token === 'node_price' ? [] : [owner,self]);
+  assert.equal(emptyWiki.ready_for_strict_allowlist, false);
+  assert.ok(emptyWiki.unverified.some(e => e.reason === 'wiki_empty_members'));
+  const valid = await audit(r => r.type === 'wiki' ? [owner] : [{ ...self, perm:'full_access' }]);
+  assert.equal(valid.app_editor_verified, true);
+  assert.equal(valid.ready_for_strict_allowlist, true);
+});
+
+test('拒绝生产目录、环境配置目录及解析后落入生产目录的链接', t => {
+  assert.throws(() => readSceneDocs('/var/lib/dsh-sales/data/live.sqlite', 'tenant'), /拒绝生产数据目录/);
+  const dir = mkdtempSync(join(tmpdir(), 'acl-path-'));
+  t.after(() => rmSync(dir, { recursive:true, force:true }));
+  const live = join(dir, 'live');
+  mkdirSync(live);
+  writeFileSync(join(live, 'db.sqlite'), '');
+  const alias = join(dir, 'alias');
+  symlinkSync(live, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  for (const key of ['DSH_SALES_DATA_DIR','SALES_INBOX_DATA_DIR']) {
+    const prior = process.env[key];
+    try {
+      process.env[key] = live;
+      for (const path of [live, alias]) {
+        assert.throws(() => readSceneDocs(join(path, 'db.sqlite'), 'tenant'), /拒绝生产数据目录/);
+      }
+      process.env[key] = alias;
+      assert.throws(() => readSceneDocs(join(live, 'db.sqlite'), 'tenant'), /拒绝生产数据目录/);
+    } finally {
+      if (prior === undefined) delete process.env[key];
+      else process.env[key] = prior;
+    }
+  }
 });

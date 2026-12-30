@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { deliveryMatrix } from './fixtures/feishu-delivery-classification.mjs';
 import assert from 'node:assert/strict';
 import { setup } from './fixtures/boss-gateway.mjs';
 import { manualCustomerId } from '../sales-inbox/customer-keys.mjs';
@@ -320,10 +321,26 @@ test('超时、中止、断连、未知响应及含消息编号的拒收均记 u
   assert.equal(f.calls.length,reasons.length);
 });
 
+test('统一外发矩阵 · 超期提醒', async t => {
+  const f = await fixture(t);
+  for (const { label,post,expected } of deliveryMatrix) {
+    const id = f.dispatch();
+    f.hooks.message = post;
+    await f.tick();
+    const row = f.row(id);
+    assert.equal(row.delivery_status,expected === 'blocked' ? 'failed' : expected,label);
+    if (expected === 'blocked') assert.deepEqual([row.last_error,row.next_attempt_at],
+      ['PERMISSION_DENIED',Number.MAX_SAFE_INTEGER],label);
+    f.advance(180000);
+    await f.restart().tick();
+    assert.equal(f.calls.filter(c => c.body.uuid === row.send_uuid).length,expected === 'failed' ? 2 : 1,label);
+  }
+});
+
 test('明确拒收按 15 秒、30 秒退避，令牌失效和限流均不隐式重试，三次封顶', async t => {
   const f = await fixture(t);
   const id = f.dispatch();
-  for (const [i,status] of [401,429,503].entries()) {
+  for (const [i,status] of [401,429,422].entries()) {
     f.hooks.message = () => Response.json({code:1},{status});
     await f.tick();
     const row = f.row(id);

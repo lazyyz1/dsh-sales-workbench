@@ -783,7 +783,7 @@ test('侧边栏应用覆盖授权和签名；缺少配对密钥时回退登录�
   }
 });
 
-test('服务重复启动仅登记一次截图清理，计时器 unref 并在停止时清除', async t => {
+test('服务重复启动仅各登记一次截图和老板大脑清理，两个计时器均 unref 并在停止时清除', async t => {
   const timers = new Set();
   const f = fixture(t, {}, { setInterval(callback, interval) {
     const handle = { callback, interval, unref() { this.unreferenced = true; } };
@@ -791,12 +791,17 @@ test('服务重复启动仅登记一次截图清理，计时器 unref 并在停�
     return handle;
   }, clearInterval(handle) { timers.delete(handle); } });
   await f.core.start();
+  const initial = [...timers].filter(handle => handle.interval === 3600_000);
   await f.core.start();
-  assert.equal(f.core.health().scheduler.timers.filter(name => name === 'screenshot-cleanup').length, 1);
-  const handles = [...timers].filter(handle => handle.unreferenced && handle.interval === 3600_000);
-  assert.equal(handles.length, 1);
+  const names = f.core.health().scheduler.timers;
+  const cleanups = ['screenshot-cleanup', 'boss-brain-cleanup'];
+  for (const task of cleanups) assert.equal(names.filter(name => name === task).length, 1, task);
+  const handles = [...timers].filter(handle => handle.interval === 3600_000);
+  assert.equal(handles.length, cleanups.length);
+  assert.deepEqual(handles, initial);
+  for (const handle of handles) assert.equal(handle.unreferenced, true);
   await f.core.stop();
-  assert.equal(timers.has(handles[0]), false);
+  for (const handle of handles) assert.equal(timers.has(handle), false);
 });
 
 test('确认截图刷新旧工作区、档案队列、飞书文字时间线及两端客户卡', async t => {

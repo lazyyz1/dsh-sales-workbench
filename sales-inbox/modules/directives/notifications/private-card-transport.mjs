@@ -1,15 +1,4 @@
-import { definitelyRejected, validMessageId, validOpenId } from './feishu-card.mjs';
-
-function rejected(error) {
-  // Token acquisition and connection timeouts can also carry definitelyNotSent.
-  const { diagnostic, cause } = error ?? {};
-  if ([error?.httpStatus, diagnostic?.httpStatus, error?.status].some(s => s === 200 || s === 408 || s === 504))
-    return false;
-  if ([error?.name, cause?.name, diagnostic?.causeName, error?.code, cause?.code, diagnostic?.causeCode,
-    error?.message, cause?.message].some(value => /TIMED?\s*OUT|ECONNRESET|ABORT|超时/i.test(value)))
-    return false;
-  return definitelyRejected(error);
-}
+import { definitelyRejected, permissionDenied, validMessageId, validOpenId } from './feishu-card.mjs';
 
 export async function sendPrivateFeishuCard({ feishu, openId, sendUuid, card, preSend, appId }) {
   if (!validOpenId(openId)) return { outcome:'blocked', errorCode:'OPEN_ID_UNMAPPED' };
@@ -38,7 +27,8 @@ export async function sendPrivateFeishuCard({ feishu, openId, sendUuid, card, pr
     if ((result?.code == null || result.code === 0) && validMessageId(messageId)) return { outcome:'sent', messageId };
   } catch (error) {
     if (blocked || error?.code === 'SANDBOX_BLOCKED') return { outcome:'blocked', errorCode:blocked || error.code };
-    if (rejected(error)) return { outcome:'failed', errorCode:'SEND_FAILED' };
+    if (permissionDenied(error)) return { outcome:'blocked', errorCode:'PERMISSION_DENIED' };
+    if (definitelyRejected(error)) return { outcome:'failed', errorCode:'SEND_FAILED' };
   }
   return { outcome:'unknown', errorCode:'DELIVERY_UNKNOWN' };
 }

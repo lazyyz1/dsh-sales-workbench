@@ -257,7 +257,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   });
   const autoPublish = () => readProfile().automation.autoPublishFeishuDossier;
   const sandbox = createSandbox({ readConfig: () => settings.get('sandbox'), storage, now, feishuReadOnly: portraitAcceptance });
-  const botEditable = () => !portraitAcceptance && !storage.readOnly && !sandbox.settings().enabled;
+  const automaticJobs = !portraitAcceptance && !storage.readOnly;
+  const botEditable = () => automaticJobs && !sandbox.settings().enabled;
   const ai = createAiShadow({ storage, now, logger, dateFor, limit: config.modelQuota, retries: 2, paused: () => pauseAi,
     alert: event => notices.modelPaused(event) });
   const fetchImpl = sandbox.guard(ai.wrapModel(rawFetch));
@@ -1182,7 +1183,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const readTools = createSalesReadTools({
     ...readDeps, mobileAuth: mobileLogin.mobileAuth, readTeamSession: cookie => office.readTeamSession(cookie),
   });
-  const directivesEnabled = () => sourceEnv.DSH_BOSS_DIRECTIVES === '1' && !storage.readOnly && !portraitAcceptance &&
+  const directivesEnabled = () => sourceEnv.DSH_BOSS_DIRECTIVES === '1' && automaticJobs &&
     sourceEnv.DSH_SALES_SANDBOX_LOCAL !== '1' && sourceEnv.DSH_SALES_SANDBOX !== '1';
   const directiveCards = createDirectiveFeishuCards({ storage, directory:accounts.directory, feishu, sandbox,
     publicOrigin:workbenchOrigin, enabled:directivesEnabled, now, logger,
@@ -1379,7 +1380,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   });
   let nextRecordingCleanupAt = 0;
   const scheduledFollowup = config.followupHarness || config.followupBridge || !portraitAcceptance && followup.automatic();
-  const intakeHostSync = eventFeed
+  const intakeHostSync = automaticJobs && eventFeed
     ? createIntakeHostSync({ storage: receptionIntakeStorage(storage, accounts, officeConfig), deals, now, tenantKey: () => companyIdentity()?.tenantKey,
       configuredCorps: () => [...configuredCorps(), readSyncConfig().corpId, ...(masterConfig.ownedCorpIds ?? [])],
       resolveOwner: (...args) => accounts.directory.leadOwner(...args),
@@ -1419,7 +1420,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     pauseAi:() => pauseAi || portraitAcceptance || config.pauseAi });
   const generate = createBrainAdapter({ sourceEnv, modelOptions, fetchImpl:sandbox.guard(rawFetch),
     generateBrainTurn:config.generateBrainTurn });
-  const briefEnabled = () => sourceEnv.DSH_BOSS_DAILY_BRIEF_PUSH === '1' && !storage.readOnly && !portraitAcceptance &&
+  const briefEnabled = () => sourceEnv.DSH_BOSS_DAILY_BRIEF_PUSH === '1' && automaticJobs &&
     sourceEnv.DSH_SALES_SANDBOX_LOCAL !== '1' && sourceEnv.DSH_SALES_SANDBOX !== '1';
   const dailyBriefAi = briefEnabled()
     ? createBossDailyBriefAi({
@@ -1437,7 +1438,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
         buildAiComment: dailyBriefAi.buildAiComment,
         now, logger, backfillCutoffHour:10 })
     : null;
-  const bossDmConfigured = !portraitAcceptance && !storage.readOnly &&
+  const bossDmConfigured = automaticJobs &&
     sourceEnv.DSH_SALES_SANDBOX_LOCAL !== '1' && sourceEnv.DSH_SALES_SANDBOX !== '1' &&
     feishuBossBrainEntryEnabled(sourceEnv);
   if (bossDmConfigured) {
@@ -1464,8 +1465,10 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       now, logger,
     });
   }
-  const scheduler = createScheduler([
-    ['boss-brain-cleanup', 60 * 60_000, brainStore.cleanup, '老板大脑过期会话清理失败', { unref:true, immediate:true }],
+  const scheduler = createScheduler(storage.readOnly ? [] : [
+    ...(automaticJobs ? [
+      ['boss-brain-cleanup', 60 * 60_000, brainStore.cleanup, '老板大脑过期会话清理失败', { unref:true, immediate:true }],
+    ] : []),
     ...(bossDraftCards ? [['feishu-boss-draft-patch', 5000, stopped => bossDraftCards.tick(stopped), '飞书交办预览卡刷新失败', { unref:true, immediate:true }]] : []),
     ...(bossDmQueue ? [['feishu-boss-dm', 1000, stopped => bossDmQueue.tick(stopped), '飞书老板私聊处理失败', { unref:true, immediate:true }]] : []),
     ...(!portraitAcceptance && !feishuTargets.legacyEnabled() ? [
@@ -1473,7 +1476,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
         '军师知识库同步失败', {unref:true, immediate:true}],
     ] : []),
     ...(intakeHostSync ? [['intake-consumer', 30000, cohortSync.syncOnce, '进客事件同步失败']] : []),
-    ...(journal?.tasks ?? []),
+    ...(portraitAcceptance ? [] : journal?.tasks ?? []),
     ...(!portraitAcceptance ? [['office-offboarding', 60000, stopped => botEditable() && offboarding.tick(stopped), '员工离职任务待重试']] : []),
     ...(config.workPulseBridge && !portraitAcceptance ? [['work-pulse-attachments', 60000, async stopped => {
       if (!pauseDaily && reportServices().dailyConfigured && !sandbox.settings().enabled) await dailyUpload.retryAttachments(stopped);
@@ -1489,7 +1492,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       // 整轮扫描共用一次读缓存：跟进状态、成交评级里的全局查询每轮只算一次（不加时 361 位客户约 50 秒，加了约 1 秒）
       ['ai-table-sync', 120000, stopped => !sandbox.settings().enabled && withReadProjection(() => aiTable.sync(stopped)), '客户跟进总表增量同步失败'],
     ] : []),
-    ...(platform.hasSubscribers ? [['platform-outbox', 2000, platform.drain, '平台事件投递失败']] : []),
+    ...(!portraitAcceptance && platform.hasSubscribers ? [['platform-outbox', 2000, platform.drain, '平台事件投递失败']] : []),
     // Each slot has its own timer so a slow request or speaker model cannot block the others.
     ...(!config.audioBridge && !portraitAcceptance && !(config.doubaoAsr && pauseAi)
       ? Array.from({ length: recordings.workerCount }, (_, index) => [
@@ -1524,7 +1527,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     ...(scheduledFollowup ? [
       ['customer-followup', 6000, runFollowup, '客户跟进档案任务暂时无法处理'],
     ] : []),
-    ...(!legacyDaemon && !eventFeed ? [['wecom-api-sync', 5000, daemon.tick, '企微同步失败']] : []),
+    ...(!legacyDaemon && !eventFeed && (!portraitAcceptance || intakeEnabled()) ? [['wecom-api-sync', 5000, daemon.tick, '企微同步失败']] : []),
     ...(capabilities.wecomApiSync === 'legacy-worker' && pollEnabled() ? [
       ['wecom-sync', 15000, () => pollEnabled() && daemon.ensure(), '企微同步器启动失败'],
     ] : []),
@@ -1550,7 +1553,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
         if (!(error instanceof RequestError)) throw error;
         logger.warn?.(error.message);
       }
-      mobileEvidence.start();
+      if (automaticJobs) mobileEvidence.start();
     } catch (error) {
       storage.close();
       release?.();
@@ -1562,15 +1565,18 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     recordings.resume();
     daemon.start();
     scheduler.start();
-    playbookService.start();
-    reviewWorker.start();
-    externalDelivery?.start();
-    const services = [...(config.alertDeliveryServices ?? [])];
-    if (onRedlineAlert) services.push({ retryPendingAlerts: mobileEvidence.services().redline.retryPendingAlerts });
-    if (services.length) alertDelivery = startAlertDeliveryLoop({
-      services, intervalMs: config.alertDeliveryIntervalMs, clock, now,
-      onError: error => logger.error('[sales-inbox] 告警重试失败', error),
-    });
+    // 这些任务独立持有计时器，不在 scheduler.health() 中。
+    if (automaticJobs) {
+      playbookService.start();
+      reviewWorker.start();
+      externalDelivery?.start();
+      const services = [...(config.alertDeliveryServices ?? [])];
+      if (onRedlineAlert) services.push({ retryPendingAlerts: mobileEvidence.services().redline.retryPendingAlerts });
+      if (services.length) alertDelivery = startAlertDeliveryLoop({
+        services, intervalMs: config.alertDeliveryIntervalMs, clock, now,
+        onError: error => logger.error('[sales-inbox] 告警重试失败', error),
+      });
+    }
     active = true;
     feishuBot.start();
     startup = platform.start();

@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { RequestError } from '../../core/request-error.mjs';
-import { label } from '../brain/tools/sales-roster.mjs';
+import { label, maskedIdentity } from '../brain/tools/sales-roster.mjs';
 import { boundedText, fields, invalid, readSnapshot } from '../mobile-api/shared.mjs';
 
 const notFound = () => new RequestError(404, '找不到此交办', { code:'DIRECTIVE_NOT_FOUND' });
@@ -22,6 +23,12 @@ const salesScope = `tenant_key=? AND department='sales' AND assignee_person_id=?
   AND confirmed_at IS NOT NULL AND status IN ('dispatched','accepted','completed','cancelled')`;
 const scope = sales => sales ? salesScope : ownerScope;
 const keys = ({ tenantKey, personId, salesEpoch }) => [tenantKey,personId,salesEpoch];
+function normalizeRestriction(snapshot) {
+  if (!snapshot) return null;
+  return { ...snapshot, fullDnd:!!snapshot.fullDnd, contactRestricted:!!snapshot.contactRestricted,
+    blockedChannels:[...new Set(snapshot.blockedChannels ?? [])].sort(),
+    warnings:[...(snapshot.warnings ?? [])].sort((a,b) => a.code.localeCompare(b.code)) };
+}
 export const draftGuardMessages = Object.freeze({
   RATE_LIMITED:'起草交办过于频繁，请稍后再试',
   DIRECTIVE_DRAFT_BACKLOG_LIMIT:'待确认交办草稿已达上限，请先确认下发或取消旧草稿',
@@ -151,6 +158,39 @@ export function createDirectiveBus({ storage, now, notifications, accounts, limi
     }));
   }
 
+  function identityRedacted(row, live) {
+    const name = accounts?.directory.get(row.assignee_person_id)?.name;
+    return !name || label(name) !== name || maskedIdentity(name) || maskedIdentity(row.context_label) ||
+      !!row.context_id && (!row.context_label || live.identityRedacted === true || maskedIdentity(live.label) || live.label !== row.context_label);
+  }
+
+  function inspectDraftForBoss(caller, id) {
+    return readSnapshot(storage, () => storage.read(db => {
+      const actor = principal(db,caller,false);
+      if (actor.channel === 'feishu_directive' || (actor.channel === 'feishu_dm' && !actor.directivesDraftAllowed))
+        throw invalidState();
+      const row = db.prepare(`SELECT * FROM directives WHERE id=? AND ${ownerScope}
+        AND status='draft' AND confirmed_at IS NULL`).get(id,...keys(actor));
+      if (!row) throw invalidState();
+      const directive = project(row,false,now());
+      const saved = normalizeRestriction(directive.restrictionSnapshot);
+      const adapter = department(row.department);
+      try {
+        const person = adapter.validateAssignee(db,actor.tenantKey,row.assignee_person_id);
+        if (person.salesEpoch !== row.assignee_epoch) throw assigneeChanged();
+        const live = context(adapter,db,actor.tenantKey,values(row));
+        const liveRestriction = normalizeRestriction(live.restrictionSnapshot);
+        return { directive, valid:true, identityRedacted:identityRedacted(row,live), liveRestriction, fullDnd:!!(saved?.fullDnd || liveRestriction?.fullDnd),
+          restrictionChanged:!isDeepStrictEqual(saved,liveRestriction) };
+      } catch (error) {
+        if (!(error instanceof RequestError) || !['DIRECTIVE_CONTEXT_INVALID','DIRECTIVE_ASSIGNEE_INVALID',
+          'DIRECTIVE_DND_BLOCKS_FOLLOWUP','DIRECTIVE_CHANNEL_BLOCKED'].includes(error.code)) throw error;
+        return { directive, valid:false, identityRedacted:true, reason:error.code, liveRestriction:null, restrictionChanged:true,
+          fullDnd:!!saved?.fullDnd || error.code === 'DIRECTIVE_DND_BLOCKS_FOLLOWUP' };
+      }
+    }));
+  }
+
   function write(op, caller, id, input, lease, fromCard = false) {
     const action = actions[op], sales = Boolean(action.sales);
     fields(input, ['idempotencyKey', ...(action.from ? ['expectedVersion'] : []), ...(action.fields ?? [])]);
@@ -212,10 +252,12 @@ export function createDirectiveBus({ storage, now, notifications, accounts, limi
         const data = draft ? draftFields({ ...(row && values(row)), ...input }) : values(row);
         const person = sales ? actor : adapter.validateAssignee(db, tenantKey, data.assigneePersonId);
         if (!draft && row.assignee_epoch !== person.salesEpoch) throw assigneeChanged();
-        const { label, restrictionSnapshot } = context(adapter, db, tenantKey, data, sales ? caller : undefined);
+        const live = context(adapter, db, tenantKey, data, sales ? caller : undefined);
+        const { label, restrictionSnapshot } = live;
         if (fromCard && op === 'confirm' && (restrictionSnapshot?.fullDnd || JSON.parse(row.restriction_snapshot_json)?.fullDnd))
           throw new RequestError(409, '全面勿扰客户仅支持在网页端二次确认，飞书卡片不可直接下发',
             { code:'DIRECTIVE_DND_ACK_REQUIRED' });
+        if (fromCard && op === 'confirm' && identityRedacted(row,live)) throw invalidState();
         if (fromCard && 'ackContactRestricted' in input) throw invalid();
         if (op === 'confirm' && restrictionSnapshot?.fullDnd && input.ackContactRestricted !== true)
           throw new RequestError(409, '请确认仅作内部核查', { code:'DIRECTIVE_DND_ACK_REQUIRED' });
@@ -276,7 +318,7 @@ export function createDirectiveBus({ storage, now, notifications, accounts, limi
     }
   }
 
-  return { registerDepartmentAdapter, validateDelivery,
+  return { registerDepartmentAdapter, validateDelivery, inspectDraftForBoss,
     listForBoss:(actor,filters) => list(actor,false,filters),
     createDraft:(actor,input,lease) => write('draft',actor,null,input,lease),
     editDraft:(actor,id,input) => write('edit',actor,id,input),

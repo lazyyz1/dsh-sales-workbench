@@ -4,7 +4,7 @@ import { purchaseProjection } from '../../../purchase-grading.mjs';
 import { bossDirectivesEnabled } from '../../brain/policy.mjs';
 import { readSnapshot } from '../../mobile-api/shared.mjs';
 import { contactRestrictions } from '../../shared/contact-restrictions.mjs';
-import { definitelyRejected, publicDomain, safeMd, validMessageId, validOpenId } from './feishu-card.mjs';
+import { definitelyRejected, permissionDenied, publicDomain, safeMd, validMessageId, validOpenId } from './feishu-card.mjs';
 
 const hour = new Intl.DateTimeFormat('en-GB', { timeZone:businessTimezone, hour:'2-digit', hourCycle:'h23' });
 function workingDay(at) {
@@ -34,17 +34,7 @@ export function buildOverdueReminderCard({ id, title, dueAt, actionType }, { pub
 
 const overdue = `d.department='sales' AND d.confirmed_at IS NOT NULL AND d.status IN ('dispatched','accepted')
   AND d.due_at IS NOT NULL AND d.due_at<?`;
-const retryable = `delivery_status IN ('pending','failed') AND message_id IS NULL AND attempts<3 AND next_attempt_at<=?`;
-
-// The transport marks some connection timeouts as definitelyNotSent. Reminders
-// take the conservative path for all timeouts, including token acquisition.
-function retryAllowed(error) {
-  const code = error?.diagnostic?.causeCode ?? error?.cause?.code ?? error?.code;
-  const name = error?.diagnostic?.causeName ?? error?.name;
-  if (['AbortError','TimeoutError'].includes(name) || ['ETIMEDOUT','ECONNRESET','UND_ERR_CONNECT_TIMEOUT',
-    'UND_ERR_HEADERS_TIMEOUT','UND_ERR_BODY_TIMEOUT'].includes(code)) return false;
-  return definitelyRejected(error);
-}
+const retryable = `delivery_status IN ('pending','failed') AND message_id IS NULL AND attempts<3 AND last_error IS NOT 'PERMISSION_DENIED' AND next_attempt_at<=?`;
 
 function event(db, row, status, at, error) {
   db.prepare(`INSERT INTO directive_events(directive_id,tenant_key,actor_type,event_type,detail_json,created_at)
@@ -152,7 +142,8 @@ export function createDirectiveOverdueReminders({ storage, accounts, sourceEnv =
   function finish(job, status, error = null, messageId = null) {
     write(db => {
       const at = now();
-      const next = status === 'failed' ? at + 15_000 * 2 ** (job.attempts-1) : at;
+      const next = error === 'PERMISSION_DENIED' ? Number.MAX_SAFE_INTEGER :
+        status === 'failed' ? at + 15_000 * 2 ** (job.attempts-1) : at;
       const saved = db.prepare(`UPDATE directive_overdue_reminders SET delivery_status=?,message_id=?,last_error=?,
         open_id=?,next_attempt_at=?,updated_at=?,lease_token=NULL,lease_until=NULL,attempts=attempts-?
         WHERE rowid=? AND lease_token=? AND delivery_status='sending' AND lease_until>? RETURNING *`)
@@ -193,7 +184,8 @@ export function createDirectiveOverdueReminders({ storage, accounts, sourceEnv =
       });
     } catch (error) {
       if (rejection) return reject(job,rejection);
-      if (retryAllowed(error)) return finish(job,'failed','SEND_FAILED');
+      if (permissionDenied(error)) return finish(job,'failed','PERMISSION_DENIED');
+      if (definitelyRejected(error)) return finish(job,'failed','SEND_FAILED');
       return finish(job,'unknown','DELIVERY_UNKNOWN');
     }
     const id = result?.data?.message_id;

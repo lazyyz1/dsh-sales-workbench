@@ -19,6 +19,7 @@ import { migrateCustomerIdentity } from '../scripts/migrate-customer-identity.mj
 import { createDailyUpload, dailyUploadFields } from '../sales-inbox/daily-upload.mjs';
 import { businessDate } from '../sales-inbox/sales-daily.mjs';
 import { createNotifications } from '../sales-inbox/wecom-notify.mjs';
+import { createEvidenceStore } from '../sales-inbox/modules/evidence-guard/evidence.mjs';
 
 const appId = 'fixture-app';
 const company = { tenantKey: 'fixture-tenant' };
@@ -358,7 +359,7 @@ test('people migration covers customer, chat, facts, grades, receipts, sources, 
   assert.equal(migratePeople(folder, { apply: true, links: [link] }).alreadyApplied, true);
   assert.deepEqual(bytesAt(folder), after);
 
-  const { accounts, route, team } = fixtureCore(folder);
+  const { accounts, route, team } = fixtureCore(folder, { env: { DSH_SALES_CONFIG_KEY: '21'.repeat(32) } });
   const p = accounts.directory.resolvePerson({ legacyOwnerId: oldWeCom });
   assert.equal(accounts.directory.resolvePerson({ legacyOwnerId: oldFeishu }).id, p.id);
   assert.equal(accounts.directory.resolvePerson({ feishuOpenId: 'boss' }).role, 'admin');
@@ -395,18 +396,36 @@ test('people migration covers customer, chat, facts, grades, receipts, sources, 
     } finally { db.close(); }
   }
   assert.deepEqual(readFileSync(join(folder, 'wecom-sync.state.json')), before['wecom-sync.state.json']);
-  const cards = await (await route('/api/sales/lead', request('/api/sales/lead'))).json();
+  const readCards = async () => (await route('/api/sales/lead', request('/api/sales/lead'))).json();
+  const cards = await readCards();
   assert.equal(cards.leads.length, 4);
   assert.equal(cards.localIdentityPending, 1);
-  assert.equal(cards.leads.find(row => row.id === local).chatFacts.count, 1);
+  assert.equal(cards.leads.find(row => row.id === local).chatFacts.count, 0);
+  // 本机旧客户没有企微企业归属。用同批已归属客户验证证据读取及两户隔离。
+  assert.equal(cards.leads.find(row => row.id === external).chatFacts.count, 0);
+  const evidence = storage.transaction(() => storage.read(db => createEvidenceStore(db).insertMessage({
+    tenantKey: company.tenantKey, corpId, customerId: external, direction: 'incoming',
+    content: '已确认的截图消息', source: 'screenshot_vlm', occurredAt: at, observedAt: at,
+  })));
+  assert.equal(evidence.inserted, true);
+  const withEvidence = await readCards();
+  assert.equal(withEvidence.leads.find(row => row.id === external).chatFacts.count, 1);
+  assert.equal(withEvidence.leads.find(row => row.id === local).chatFacts.count, 0);
   const daily = await (await route('/api/sales/daily', request('/api/sales/daily?view=personnel-preview&date=' + day))).json();
   assert.deepEqual(daily.rows.map(row => [row.id,row.wechatAdded]), [['WA-wwFixture-fixture%2Duser',1]]);
   const sales = await login(accounts, 'seller');
+  // 缺企业归属的历史卡不可办理。补上企业来源后仍待核身份，明确勿扰禁止主动计划、允许内部备注。
+  const denied = await team('daily', sales.cookie, { action: 'plan', id: local, note: '继续核对资料' });
+  assert.equal(denied.status, 404);
+  assert.equal((await denied.json()).code, 'CUSTOMER_NOT_FOUND');
+  storage.updateCustomer(local, row => ({ ...row, wecom: { local: true, corpId }, contactRestriction: '请勿扰' }));
+  assert.equal((await readCards()).leads.find(row => row.id === local).chatFacts.count, 0);
   const legacyPlanGrade = await team('daily', sales.cookie, { action: 'plan', id: local, grade: 'B', nextStep: '继续跟进', nextAt: '2026-12-31' });
   assert.equal(legacyPlanGrade.status, 409);
   assert.match((await legacyPlanGrade.json()).error, /购买事项的等级/);
   const unapproved = await team('daily', sales.cookie, { action: 'plan', id: local, nextStep: '继续跟进', nextAt: '2026-12-31' });
   assert.equal(unapproved.status, 409);
+  assert.equal((await unapproved.json()).code, 'CONTACT_RESTRICTED');
   const result = await team('daily', sales.cookie, { action: 'plan', id: local, note: '继续核对资料' });
   assert.equal(result.status, 200);
   const { lead: updated } = await result.json();

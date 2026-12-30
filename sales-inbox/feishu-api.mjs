@@ -9,7 +9,24 @@ export const isFeishuPermissionDenied = failure => failure?.status === 403 || fa
   permissionCodes.has(Number(failure?.code));
 const revisionCodes = new Set([1770021]);
 const connectionErrors = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH',
-  'ENETDOWN', 'UND_ERR_CONNECT_TIMEOUT', 'ERR_TLS_CERT_ALTNAME_INVALID', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'CERT_HAS_EXPIRED']);
+  'ENETDOWN', 'ERR_TLS_CERT_ALTNAME_INVALID', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'CERT_HAS_EXPIRED']);
+const clientCodes = new Set([400,401,403,404,409,422,429,10010,23001,230001,99992402,
+  ...expiredCodes,...permissionCodes,...frequencyCodes,...revisionCodes]);
+
+export function feishuInterrupted(error) {
+  const { cause, diagnostic } = error ?? {};
+  if (diagnostic?.stage === 'json' || error?.interrupted === true ||
+      [408,504].includes(error?.httpStatus ?? diagnostic?.httpStatus ?? error?.status)) return true;
+  return [error?.name,cause?.name,diagnostic?.causeName,error?.code,cause?.code,
+    diagnostic?.causeCode,error?.message,cause?.message]
+    .some(value => /TIMED?\s*OUT|ECONNRESET|ABORT|超时/i.test(value));
+}
+
+// Only explicit client rejections qualify. Never infer the business error class from a numeric prefix.
+export function feishuResponseRejected({ httpStatus, code, invalidToken, forbidden, limited, conflict }) {
+  if (httpStatus === 200) return Boolean(invalidToken || forbidden || limited || conflict || clientCodes.has(code));
+  return httpStatus >= 400 && httpStatus < 500 && httpStatus !== 408;
+}
 const typeNames = new Map([[1, 'text'], [2, 'number'], [3, 'select'], [4, 'select'], [5, 'datetime'], [7, 'checkbox'],
   [11, 'user'], [13, 'phone'], [15, 'url'], [17, 'attachment'], [18, 'link'], [19, 'lookup'], [20, 'formula'],
   [21, 'link'], [22, 'location'], [23, 'group_chat'], [1001, 'created_at'], [1002, 'updated_at'],
@@ -143,6 +160,7 @@ export function createFeishuApi({ appId: configuredAppId, appSecret, fetchImpl =
   let loadingToken;
   let lastTokenResult = null;
   const schemas = new Map();
+  let nextSchemaSweep = 0;
   const permissions = new Map();
 
   async function exchange(path, { method = 'GET', payload, rawBody, headers: extraHeaders, token, preSend, signal, retryLimit = 3 } = {}) {
@@ -161,53 +179,56 @@ export function createFeishuApi({ appId: configuredAppId, appSecret, fetchImpl =
         });
       } catch (error) {
         if (error.code === 'SANDBOX_BLOCKED') throw error;
-        const definitelyNotSent = connectionErrors.has(error.cause?.code ?? error.code);
+        const interrupted = feishuInterrupted(error);
+        const definitelyNotSent = !interrupted && connectionErrors.has(error.cause?.code ?? error.code);
         throw new FeishuApiError(502, definitelyNotSent ? '无法连接飞书开放平台，请检查网络。' : '飞书请求结果未确认。', {
-          definitelyNotSent, diagnostic: { ...requestDiagnostic(), stage: 'fetch',
+          interrupted, definitelyNotSent, hasMessageId:false, code:diagnosticToken(error.cause?.code ?? error.code),
+          diagnostic: { ...requestDiagnostic(), stage: 'fetch',
             causeCode: diagnosticToken(error.cause?.code ?? error.code),
             causeName: diagnosticToken(error.cause?.name ?? error.name) },
         });
       }
-      let body, diagnostic;
+      let body;
       const lengthHeader = response.headers.get('content-length');
       const declaredLength = lengthHeader && /^\d+$/.test(lengthHeader) ? Number(lengthHeader) : null;
       const copy = declaredLength == null ? response.clone?.() : null;
       try { body = await response.json(); }
       catch {
         const raw = copy && await copy.arrayBuffer().catch(() => null);
-        diagnostic = { ...requestDiagnostic(), stage: 'json', httpStatus: response.status,
+        const diagnostic = { ...requestDiagnostic(), stage: 'json', httpStatus: response.status,
           contentType: response.headers.get('content-type')?.split(';', 1)[0].trim().slice(0, 100),
           requestId: diagnosticToken(response.headers.get('x-tt-logid') || response.headers.get('x-request-id')),
           bodyLength: raw?.byteLength ?? declaredLength };
-        if (![401, 403, 429].includes(response.status)) throw Object.assign(invalidResponse(), { diagnostic });
-        body = { code: response.status };
+        throw Object.assign(invalidResponse(), { diagnostic, httpStatus:response.status,
+          hasMessageId:false, definitelyNotSent:false });
       } finally {
         if (copy && !copy.bodyUsed) void copy.body?.cancel().catch(() => {});
       }
       const code = typeof body?.code === 'number' ? body.code : undefined;
       const limited = response.status === 429 || frequencyCodes.has(code);
-      if (limited && attempt < retryLimit) {
+      const hasMessageId = body?.data?.message_id != null || body?.message_id != null;
+      const invalidToken = response.status === 401 || expiredCodes.has(code);
+      const forbidden = response.status === 403 || permissionCodes.has(code) || Boolean(body?.error?.permission_violations?.length);
+      const conflict = response.status === 409 || path.startsWith('/docx/') && revisionCodes.has(code);
+      const rejection = { httpStatus:response.status, code:code ?? response.status, invalidToken, forbidden, limited, conflict };
+      const definitelyNotSent = !hasMessageId && feishuResponseRejected(rejection);
+      if (limited && definitelyNotSent && attempt < retryLimit) {
         const hint = response.headers.get('retry-after') || response.headers.get('x-ogw-ratelimit-reset');
         const wait = hint && (Number.isFinite(Number(hint)) ? Number(hint) * 1000 : Date.parse(hint) - now());
         await sleep(Math.min(30000, Math.max(250 * 2 ** attempt, Number.isFinite(wait) ? wait : 0)));
         continue;
       }
       if (response.ok && code === 0) return body;
-      const invalidToken = response.status === 401 || expiredCodes.has(code);
-      const forbidden = response.status === 403 || permissionCodes.has(code) || Boolean(body?.error?.permission_violations?.length);
-      const conflict = response.status === 409 || path.startsWith('/docx/') && revisionCodes.has(code);
       const status = limited ? 429 : invalidToken ? 401 : forbidden ? 403 : conflict ? 409 : 502;
       const reason = limited ? '飞书请求频率过高，请稍后重试。'
         : invalidToken ? '飞书应用访问凭证已失效。' : forbidden ? '飞书应用访问权限不足。' : '飞书开放平台操作失败。';
       const missingScopes = forbidden && Array.isArray(body?.error?.permission_violations)
         ? body.error.permission_violations.map(v => v?.subject).filter(s => typeof s === 'string' && /^[a-z][a-z0-9_.:-]{2,90}$/.test(s)) : [];
       throw new FeishuApiError(status, reason + '（飞书错误码 ' + (code ?? response.status) + '）', {
-        httpStatus:response.status, hasMessageId:Boolean(body?.data?.message_id),
+        ...rejection, hasMessageId, definitelyNotSent,
         ...(missingScopes.length && { missingScopes }),
         ...(limited && { retrySeconds:Number(response.headers.get('retry-after') || response.headers.get('x-ogw-ratelimit-reset')) || 1 }),
         ...(response.status === 404 && { missing:true }),
-        code: code ?? response.status, invalidToken, forbidden, ...(diagnostic && { diagnostic }),
-        definitelyNotSent: limited || invalidToken || forbidden || conflict,
       });
     }
   }
@@ -230,7 +251,8 @@ export function createFeishuApi({ appId: configuredAppId, appSecret, fetchImpl =
         return cachedToken.value;
       } catch (error) {
         lastTokenResult = { ok: false, at: new Date(now()).toISOString(), message: error.message };
-        throw Object.assign(error, { definitelyNotSent: true });
+        throw Object.assign(error, { beforeMessageSend:true,
+          definitelyNotSent:!error.hasMessageId && !feishuInterrupted(error) });
       }
     }).finally(() => { loadingToken = undefined; });
     return loadingToken;
@@ -248,7 +270,7 @@ export function createFeishuApi({ appId: configuredAppId, appSecret, fetchImpl =
       try {
         return await exchange(path, { ...options, token });
       } catch (error) {
-        if (error.invalidToken && attempt === 0) {
+        if (error.invalidToken && error.definitelyNotSent && attempt === 0) {
           if (options?.retryInvalidToken === false) {
             if (cachedToken?.value === token) cachedToken = undefined;
             throw error;
@@ -410,10 +432,18 @@ export function createFeishuApi({ appId: configuredAppId, appSecret, fetchImpl =
 
   function fieldsFor(path, resource, refresh = false) {
     const previous = schemas.get(path);
-    if (!refresh && previous && previous.until > now()) return previous.promise;
-    const info = { until: now() + 60_000 };
+    const at = now();
+    if (!refresh && previous && previous.until > at) return previous.promise;
+    if (!previous && at >= nextSchemaSweep) {
+      nextSchemaSweep = at + 60_000;
+      for (const [key, entry] of schemas) {
+        if (entry.settled && entry.until <= at) schemas.delete(key);
+      }
+    }
+    const info = { until: at + 60_000, settled: false };
     info.promise = allPages(path + '/fields', { page_size: '100' }, resource, 'fields').then(fields => {
       if (fields.some(field => typeof field?.field_name !== 'string' || !tokenValue(field.field_id))) throw invalidResponse();
+      info.settled = true;
       return fields;
     }).catch(error => {
       if (schemas.get(path) === info) schemas.delete(path);

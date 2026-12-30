@@ -123,11 +123,10 @@ function resolveFeishuActor({ accounts, companyIdentity, explicitBoss, sourceEnv
     const person = directory.resolvePerson({ feishuTenant:tenantKey, feishuAppId:appId, feishuOpenId:openId });
     const personId = person?.id;
     const directivesDraftAllowed = feishuBossDirectivesEnabled(env,personId);
-    if ((callback && !directivesDraftAllowed) ||
-        (directivesDraftAllowed && typeof directory.feishuOpenIdFor !== 'function')) return null;
+    if ((callback && !directivesDraftAllowed) || typeof directory.feishuOpenIdFor !== 'function') return null;
     if (!feishuBossBrainEnabled(env,personId) || person.feishu_tenant !== tenantKey || person.status !== 'active' ||
         person.sales_removed || person.roster_dismissed || person.placeholder || person.company_departure_source ||
-        (directory.feishuOpenIdFor && directory.feishuOpenIdFor(personId,appId,tenantKey) !== openId)) return null;
+        directory.feishuOpenIdFor(personId,appId,tenantKey) !== openId) return null;
     const grant = currentBoss({ accounts, companyIdentity, explicitBoss, personId });
     if (!grant || grant.tenantKey !== tenantKey || grant.salesEpoch < 0 || grant.salesEpoch !== person.sales_epoch) return null;
     const boardActor = readOnlyBoardActor(grant, () => checked().personId);

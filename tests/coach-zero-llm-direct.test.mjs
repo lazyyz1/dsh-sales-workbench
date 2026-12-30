@@ -5,6 +5,7 @@ import { activeStreamsFor } from '../sales-inbox/modules/auth/active-streams.mjs
 import { RequestError } from '../sales-inbox/core/request-error.mjs';
 import { createMobileAiBudget } from '../sales-inbox/modules/mobile-api/ai-budget.mjs';
 import { buildKnowledgeIndex } from '../sales-inbox/modules/sidebar/knowledge-index.mjs';
+import { createCoachModel, verifyPrices } from '../sales-inbox/modules/sidebar/coach-model.mjs';
 import { createChatRoute } from '../sales-inbox/modules/sidebar/coach-route.mjs';
 import { chatReadRoutes, historyAnswer, reviewDraftPrices } from '../sales-inbox/modules/sidebar/coach-chat.mjs';
 import { reviewCoachKnowledge } from '../sales-inbox/feishu-reply-knowledge.mjs';
@@ -19,11 +20,13 @@ const menu = [
   ['长青学府', '单家 72800 元/家/年，两家及以上同期联报 65800 元/家/年'],
 ];
 
-function catalog(items = menu) {
-  const rows = items.map(([name, fee], i) => ({
-    headers:['产品名称','官方报价','备注'], cells:[name,fee,'不应出现在回答里的原文'],
-    section:'正式报价', anchor:'row'+i, firstCell:name, text:[name,fee,'不应出现在回答里的原文'].join('；'),
-  }));
+function catalog(items = menu, labeled=false) {
+  const headers=['产品名称','官方报价','备注'];
+  const rows = items.map(([name, fee, note=''], i) => {
+    const cells=[name,fee,note];
+    const text=(labeled ? cells.map((v,j)=>headers[j]+'：'+v) : cells).join('；');
+    return {headers,cells,section:'正式报价',anchor:'row'+i,firstCell:name,text};
+  });
   return buildKnowledgeIndex([{ key:'p', title:'产品目录', path:'官方报价', url:'https://offline.example/wiki/products',
     content:{ revision:1, rows } }], { product:'p', tenantKey:'tenant' });
 }
@@ -134,7 +137,6 @@ test('纯知识查价和目录在额度用尽时仍可直返，SSE、历史及�
 test('无报价的官方产品可列目录，不可报价格，非官方目录项不可混入', async t => {
   const f = setup(t);
   f.state.index = catalog([...menu,['成长营','仅有课程介绍']]);
-  f.state.sync = undefined;
   const {answer,meta} = await events(await f.post('产品目录'));
   assert.equal(answer.answerMode,'official_direct');
   assert.match(answer.text,/成长营/);
@@ -144,6 +146,43 @@ test('无报价的官方产品可列目录，不可报价格，非官方目录�
   await fallback(f,'成长营多少钱');
   f.state.transform = r => ({...r,priceCatalog:r.priceCatalog.map(p=>({...p,official:false}))});
   await fallback(f,'产品目录');
+});
+
+test('无同步快照或缺少有效同步时间时，查价和目录都回退模型',async t=>{
+  const f=setup(t);
+  for (const sync of [undefined,{state:'ready'},{state:'ready',syncedAt:f.now()}]) {
+    f.state.sync=sync;
+    for (const question of [price,'产品目录']) await fallback(f,question);
+  }
+});
+
+test('纯目录不泄露备注，价目和备注有未表达内容时单品及全目录价格均回退',async t=>{
+  const f=setup(t,{dailyLimit:80});
+  const [name,fee]=menu[0];
+  const note='不应出现在回答里的原文';
+  f.state.index=catalog([[name,fee,note]],true);
+  for (const question of ['产品目录','有哪些产品']) {
+    const r=await events(await f.post(question));
+    assert.equal(r.answer.answerMode,'official_direct');
+    assert.equal(r.answer.text,'现行产品有AI素养课。');
+    assert.ok(!JSON.stringify([r,await f.history(r.meta.conversationId)]).includes(note));
+  }
+  for (const condition of ['面向在校生，毕业生不可购买','须持有效学生证','限北京校区使用','限工作日使用',
+    '需另付材料费','2026年9月30日前有效','每周二晚开课','需自备笔记本','备注栏：不含教材费',note]) {
+    for (const row of [[name,fee+'，'+condition],[name,fee,condition]]) {
+      f.state.index=catalog([row],true);
+      for (const question of [price,'有哪些课程和价格']) {
+        await fallback(f,question);
+        assert.deepEqual(f.state.calls.slice(-2),['understanding','chat']);
+      }
+    }
+  }
+  for (const row of [[name,fee,' '.repeat(1500)+'限北京校区使用'],[name,fee,'单年级'],[name,fee+'，每周二晚开课']]) {
+    f.state.index=catalog([row]);
+    await fallback(f,price);
+  }
+  f.state.index=catalog(menu.map(row=>[...row,'无']),true);
+  assert.equal((await events(await f.post('有哪些课程和价格'))).answer.answerMode,'official_direct');
 });
 
 test('历史与同键重放按当前快照重新核价，失效或原回执异常必撤标识、遮价', async t => {
@@ -174,6 +213,11 @@ test('历史与同键重放按当前快照重新核价，失效或原回执异�
   f.advance(1);
   masked(await read());
   masked(await replay());
+  for (const sync of [undefined,{state:'ready'}]) {
+    f.state.sync=sync;
+    masked(await read());
+    masked(await replay());
+  }
   for (const state of ['partial','stale','unavailable']) {
     f.state.sync = { state, syncedAt:new Date(f.now()).toISOString() };
     masked(await read());
@@ -188,6 +232,8 @@ test('历史与同键重放按当前快照重新核价，失效或原回执异�
     row => { row.answer.stale = true; },
     row => { row.stale = true; },
     row => { row.meta.knowledgeSync.state = 'stale'; },
+    row => { delete row.meta.knowledgeSync.syncedAt; },
+    row => { delete row.meta.knowledgeSync; },
   ]) {
     const row = JSON.parse(original);
     mutate(row);
@@ -205,6 +251,103 @@ test('历史与同键重放按当前快照重新核价，失效或原回执异�
   assert.doesNotMatch(await denied.text(),/official_direct|6120|31200/);
   assert.deepEqual(f.state.calls,[]);
   assert.equal(f.usage(),0);
+});
+
+test('旧版已签直返即便原段指纹和金额仍匹配，遗漏价格栏或备注条件时历史与同键都须撤标遮价',async t=>{
+  const f=setup(t);
+  const input={requestId:'legacy'};
+  const {meta}=await events(await f.post(price,input));
+  const saved=JSON.parse(f.storage.read(db=>db.prepare('SELECT body FROM coach_chat_turns').get().body));
+  const [name,fee]=menu[0];
+  for (const row of [[name,fee,'须持有效学生证'],[name,fee+'，每周二晚开课']]) {
+    f.state.index=catalog([row]);
+    const index=await reviewCoachKnowledge(f.loadKnowledge,new Set(meta.knowledge.map(k=>k.url)),
+      {pricingSourceGuard:true,tenantKey:'tenant'});
+    // 模拟旧版裁掉限定后落库的回执，保证没有触发原段变更的 409 路径。
+    assert.equal(index.size,1);
+    saved.references[0][1]=index.keys().next().value;
+    f.write(db=>db.prepare('UPDATE coach_chat_turns SET body=?').run(JSON.stringify(saved)));
+    const replay=await events(await f.post(price,input));
+    assert.equal(replay.delta.text,replay.answer.text);
+    for (const item of [await f.history(meta.conversationId),replay.answer]) {
+      assert.equal(item.answerMode,undefined);
+      assert.equal(item.stale,true);
+      assert.deepEqual(item.priceVerification,{priceUnverified:true,citations:[]});
+      assert.doesNotMatch(item.text,/6120|31200/);
+      assert.equal(item.text.match(/［待核价］/g)?.length,2);
+    }
+  }
+  assert.deepEqual(f.state.calls,[]);
+});
+
+const limits=['限北京校区使用','仅北京校区可用','需另付材料费','需额外缴纳材料费','材料费另算','需额外付费',
+  '须持有效学生证','仅老学员可报','面向在校生，毕业生不可购买','限工作日使用','仅周末可用',
+  '2026年9月30日前有效','教材费另计','不含住宿费','不可叠加其他优惠'];
+const quoted='样例课程 3600元/人';
+test('价目和备注中的商业条件必须在本句完整保留，普通产品说明不影响核价',()=>{
+  function check(fee,note,answer,expected) {
+    const index=catalog([['样例课程',fee,note]],true);
+    const knowledge=index.search([],{question:'样例课程多少钱'}).candidates.map(k=>({...k,text:k.excerpt,catalog:index.products}));
+    const result=verifyPrices(answer,knowledge,['K1'],{strict:true});
+    assert.equal(result.priceVerification.priceUnverified,!expected,[fee,note,answer].join(' / '));
+    if (expected) assert.equal(result.text,answer);
+    else {
+      assert.match(result.text,/［待核价］/);
+      assert.deepEqual(result.priceVerification.citations,[]);
+    }
+  }
+  for (const term of limits) for (const note of [true,false]) {
+    const fields=note ? ['3600元/人',term] : ['3600元/人，'+term,''];
+    check(...fields,quoted+'。',false);
+    check(...fields,quoted+'。'+term+'。',false);
+    check(...fields,quoted+'，并非'+term+'。',false);
+    // 促销仍受独立的优惠承诺审核约束。
+    if (!term.includes('优惠')) check(...fields,quoted+'，'+term+'。',true);
+  }
+  check('3600元/人，面向在校生，毕业生不可购买','',quoted+'，面向在校生。',false);
+  check('3600元/人',' '.repeat(1500)+'限北京校区使用',quoted+'。',false);
+  check('3600元/人，包含七天陪练','适合希望长期学习的团队',quoted+'。',true);
+  check('3600元/人，课程包含工作日答疑','含课后答疑与电子讲义',quoted+'。',true);
+  check('3600元/人，面向希望改善招生的校长','课程介绍：练习招生流程',quoted+'。',true);
+  check('3600元/人','须提前三天预约',quoted+'。',false);
+  check('3600元/人','限北京校区使用，需另付材料费',quoted+'，限北京校区使用。',false);
+  const legacy=[{ref:'K1',text:quoted+'，限工作日使用。'}];
+  assert.equal(verifyPrices(quoted+'。',legacy,['K1']).priceVerification.priceUnverified,true);
+});
+
+test('官方查价回退内置模型时，跨帧增量、正文、草稿和旧回执复核均拦截遗漏的限制',async t=>{
+  const text=quoted+'。',refs=['K1'];
+  const frame=row=>'data: '+JSON.stringify({choices:[{delta:{content:JSON.stringify(row)+'\n'}}]})+'\n\n';
+  const generate=createCoachModel({
+    modelOptions:()=>({apiKey:'fixture',model:'fixture'}),sandbox:{check(){}},ai:{admit(){},settle(){}},
+    fetchImpl:async (_,init)=>{
+      const context=JSON.parse(JSON.parse(init.body).messages[1].content);
+      const data=context.mode==='understanding' ? frame({query:'样例课程',products:[],purpose:'lookup',
+        all:false,price:true,draft:false,custom:false,discovery:false,objection:false}) :
+        frame({text:text.slice(0,7),refs})+frame({text:text.slice(7),refs})+frame({drafts:[{text,refs}]});
+      return new Response(data+'data: [DONE]\n\n');
+    },
+  });
+  const f=setup(t,{generate});
+  for (const term of ['限北京校区使用','仅北京校区可用','需额外缴纳材料费','材料费另算','须持有效学生证','仅周末可用']) {
+    f.state.index=catalog([['样例课程','3600元/人',term]],true);
+    const result=await events(await f.post('样例课程多少钱'));
+    assert.equal(result.order.filter(e=>e==='delta').length,1);
+    assert.equal(result.delta.text,result.answer.text);
+    const legacy=JSON.parse(f.storage.read(db=>db.prepare('SELECT body FROM coach_chat_turns ORDER BY rowid DESC').get().body));
+    for (const item of [legacy.answer,...legacy.answer.drafts])
+      Object.assign(item,{text,refs,priceVerification:{priceUnverified:false,citations:refs}});
+    f.write(db=>db.prepare('UPDATE coach_chat_turns SET body=? WHERE rowid=(SELECT max(rowid) FROM coach_chat_turns)').run(JSON.stringify(legacy)));
+    for (const answer of [result.answer,await f.history(result.meta.conversationId)]) {
+      assert.equal(answer.answerMode,undefined);
+      assert.equal(answer.drafts.length,1);
+      for (const item of [answer,...answer.drafts]) {
+        assert.match(item.text,/［待核价］/);
+        assert.doesNotMatch(item.text,/3600/);
+        assert.deepEqual(item.priceVerification,{priceUnverified:true,citations:[]});
+      }
+    }
+  }
 });
 
 test('模型返回伪造标识与未核价数字不会进入 SSE 或历史', async t => {
@@ -315,7 +458,7 @@ test('4–8 歧义、冲突、无依据、非官方、失效、核价失败、�
 test('连续 30 次新请求端到端直返 P95 不超过 300ms，不占额度、不调用模型', async t => {
   const f = setup(t,{ dailyLimit:0 });
   const samples = [], queries = [price,'三天两夜线下营怎么收费','经营实操课报价是多少','产品目录','有哪些课程和价格',
-    'AI素养课的档位有哪些','AI素养课计费单位是什么','AI素养课适用条件','北极星联合校标准报价','有哪些产品'];
+    'AI素养课的档位有哪些','AI素养课计费单位是什么','AI素养课适用条件','北极星联合校标准报价','有哪些产品','长青学府多少钱'];
   let hits = 0;
   for (let i=0; i<30; i++) {
     const start = performance.now();

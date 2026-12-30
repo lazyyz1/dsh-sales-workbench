@@ -68,7 +68,7 @@ test('电脑端手动添加校验称呼、防连点、原样重试，改字段�
   gate.resolve(error('RATE_LIMITED', 429));
   await pending;
   assert.equal(f.calls.length, 1);
-  assert.match(text(draw()), /操作太频繁/);
+  assert.match(text(draw()), /操作过于频繁/);
   assert.equal(input(draw(), 'contact').props.value, card.contact);
   await submit(draw());
   const { path, method, json } = f.calls[0];

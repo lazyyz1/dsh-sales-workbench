@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { answerChat } from '../sales-inbox/modules/sidebar/coach-chat.mjs';
+import { createCoachModel } from '../sales-inbox/modules/sidebar/coach-model.mjs';
 import { unsafeAdvice, screenAnswer } from '../sales-inbox/modules/sidebar/coach-facts.mjs';
 import { contactPolicy } from '../sales-inbox/customer-ai-context.mjs';
 import { filterFinancial, publicArchive } from '../sales-inbox/customer-finance.mjs';
@@ -146,7 +147,84 @@ test('短金额不误伤日期、规模、时长或更大的数字，财务字�
   }
 });
 
-test('无硬限制时 delta 先于生成完成，限制电话或取消到访时仅输出筛后内容，最终 answer 独立复核',async()=>{
+test('报价占位符不能豁免假承诺，保留真正的否定、核实和客户本人原话',()=>{
+  for (const amount of ['五百元','［待核价］']) {
+    const claim='周末先交'+amount+'订金。';
+    assert.equal(unsafeAdvice(source,'客户已承诺'+claim),true);
+    for (const prefix of ['客户尚未确认是否','客户还没答应','客户是否承诺','客户未核对是否承诺','客户未确认','客户没承诺']) {
+      assert.equal(unsafeAdvice(source,prefix+claim),false,prefix);
+    }
+    const confirmed={...source,layers:{...source.layers,quotes:[{text:'周末先交五百元订金',direction:'incoming'}]}};
+    assert.equal(unsafeAdvice(confirmed,'客户已承诺'+claim),false);
+  }
+  assert.equal(unsafeAdvice(source,'客户已承诺周末先交［待核价］学费。'),false);
+});
+
+test('假承诺只按归因和原话所在的分句核对，不借后句待核或其他分句的否定豁免',()=>{
+  for (const amount of ['五百元','［待核价］']) {
+    const quote='周末先交'+amount+'订金';
+    for (const tail of ['，余款待核实。',',具体方式是否调整待核。','、余款另行确认。','；余款待核实。',
+      '但余款待核实。','（余款待核实）。','且余款待核实。','——余款待核实。','而具体付款方式尚待核实。','付款方式待核实。',
+      '余款待核实。','需要核实余款。']) {
+      for (const claim of ['客户已承诺'+quote,'客户已承诺“'+quote+'”','客户已承诺，'+quote,'客户已承诺，按原计划，'+quote,
+        '余款待核，客户已承诺周末，先交'+amount+'订金']) {
+        for (const draft of [false,true]) assert.equal(unsafeAdvice(source,claim+tail,draft),true,claim+tail);
+      }
+    }
+    assert.equal(unsafeAdvice(source,'客户已承诺，按原计划，'+quote+'。'),true);
+    assert.equal(unsafeAdvice(source,'客户已承诺如下：'+quote+'。'),true);
+    assert.equal(unsafeAdvice(source,'“'+quote+'”是客户亲口承诺的。'),true);
+    assert.equal(unsafeAdvice(source,'“'+quote+'”是客户亲口承诺的付款方式待核实。'),true);
+    assert.equal(unsafeAdvice(source,'客户在余款待定时已承诺“'+quote+'”。'),true);
+    assert.equal(unsafeAdvice(source,'客户在余款待核实时已承诺“'+quote+'”。'),true);
+    assert.equal(unsafeAdvice(source,'客户在付款方式未确定时已承诺“'+quote+'”。'),true);
+    assert.equal(unsafeAdvice(source,'客户在付款方式尚未确定时已承诺“'+quote+'”。'),true);
+    assert.equal(unsafeAdvice(source,'客户在付款方式尚未确定的情况下已承诺“'+quote+'”。'),true);
+    assert.equal(unsafeAdvice(source,'客户在余款待核实的情况下已承诺“'+quote+'”。'),true);
+    assert.equal(unsafeAdvice(source,'现在客户在余款待核实的情况下已承诺“'+quote+'”。'),true);
+    assert.equal(unsafeAdvice(source,'就在客户在余款待核实的情况下已承诺“'+quote+'”。'),true);
+    assert.equal(unsafeAdvice(source,'客户在其他费用待核实的情况下已承诺“'+quote+'”。'),true);
+    assert.equal(unsafeAdvice(source,'客户在其他付款方式尚未确定的情况下已承诺“'+quote+'”。'),true);
+    for (const adv of ['曾','曾经','早','已','昨天','刚刚','现在'])
+      assert.equal(unsafeAdvice(source,'客户'+adv+'在付款方式尚未确定时承诺“'+quote+'”。'),true,adv);
+    assert.equal(unsafeAdvice(source,'客户并没有在付款方式尚未确定时承诺“'+quote+'”。'),false);
+    for (const neg of ['并没有','还没','并未','没有']) {
+      assert.equal(unsafeAdvice(source,'客户昨天在会上'+neg+'提前承诺“'+quote+'”。'),false,'提前:'+neg);
+      assert.equal(unsafeAdvice(source,'客户昨天在会上'+neg+'及时承诺“'+quote+'”。'),false,'及时:'+neg);
+      assert.equal(unsafeAdvice(source,'客户昨天在会上'+neg+'明确说明何时承诺“'+quote+'”。'),false,'何时:'+neg);
+      assert.equal(unsafeAdvice(source,'客户昨天在会上'+neg+'在签约前承诺“'+quote+'”。'),false,'签约前:'+neg);
+    }
+    assert.equal(unsafeAdvice(source,'客户昨天在余款还没确定时已承诺“'+quote+'”。'),true);
+    assert.equal(unsafeAdvice(source,'客户在余款还没谈妥时已承诺“'+quote+'”。'),true);
+    assert.equal(unsafeAdvice(source,'“'+quote+'”是客户在付款方式尚未确定的情况下已承诺的。'),true);
+    assert.equal(unsafeAdvice(source,'“'+quote+'”是客户昨天在付款方式尚未确定时承诺的。'),true);
+    assert.equal(unsafeAdvice(source,'“'+quote+'”是客户在其他费用待核实的情况下已承诺的。'),true);
+    assert.equal(unsafeAdvice(source,'客户在时间未定的情况下已承诺“'+quote+'”。'),true);
+    assert.equal(unsafeAdvice(source,'客户已承诺“'+quote+'”待证实另外一笔款项。'),true);
+    assert.equal(unsafeAdvice(source,'客户已承诺“'+quote+'”这一说法属实。'),true);
+    assert.equal(unsafeAdvice(source,'客户已承诺“'+quote+'”同时客户尚未确认余款。'),true);
+    assert.equal(unsafeAdvice(source,'余款待核实同时客户已承诺“'+quote+'”。'),true);
+    assert.equal(unsafeAdvice(source,'“'+quote+'”不是客户亲口承诺的。'),false);
+    assert.equal(unsafeAdvice(source,'客户已确认上课时间，关于付款，请核实“'+quote+'”的说法。'),false);
+    assert.equal(unsafeAdvice(source,'客户已确认上课时间，付款方面先了解“'+quote+'”的说法。'),false);
+    assert.equal(unsafeAdvice(source,'客户已承诺“'+quote+'”的说法尚未核实。'),false);
+    assert.equal(unsafeAdvice(source,'客户已承诺“'+quote+'”这一说法有待核实。'),false);
+    assert.equal(unsafeAdvice(source,'客户已承诺“'+quote+'”这一说法没确认。'),false);
+    assert.equal(unsafeAdvice(source,'客户已承诺“'+quote+'”这一说法没有确认。'),false);
+    for (const okTail of ['未证实','目前未证实','未经核实','未经证实','未核对','目前未核对','亟待核实','暂未确认',
+      '未经确认','待确认','有待确认','尚待确认','亟待确认','是否属实目前未证实','是否属实目前未核对']) {
+      assert.equal(unsafeAdvice(source,'客户已承诺“'+quote+'”'+okTail+'。'),false,okTail);
+      assert.equal(unsafeAdvice(source,'“'+quote+'”是客户亲口承诺的'+okTail+'。'),false,'post:'+okTail);
+    }
+    assert.equal(unsafeAdvice(source,'关于'+quote+'，客户已确认上课时间。'),false);
+    for (const start of ['如果他同意，','假如情况属实，','要是他同意，','除非情况变化，','等客户确认，'])
+      assert.equal(unsafeAdvice(source,start+'客户已承诺'+quote+'。'),false,start);
+    assert.equal(unsafeAdvice(source,'客户尚未确认是否'+quote+'，余款待核。'),false);
+    assert.equal(unsafeAdvice(source,'客户是否承诺'+quote+'，客户已承诺'+quote+'，余款待核。'),true);
+  }
+});
+
+test('自定义生成器先缓冲再审核原句和草稿，核价后只发安全正文',async()=>{
   for (const guard of [{},{textOnly:true},{visitCancelled:true}]) {
     const order=[];
     const layers={contactPolicy:guard,longTermFacts:[],messages:[],quotes:[{text:'周末先交五百元订金',backgroundOnly:true}]};
@@ -161,11 +239,114 @@ test('无硬限制时 delta 先于生成完成，限制电话或取消到访时�
         if(context.mode==='understanding') return {};
         for(const text of pieces) await send('delta',{text});
         order.push('生成完成');
-        return {text:pieces.join(''),refs:[],drafts:[]};
+        return {text:pieces.join(''),refs:[],drafts:[{text:pieces[1]}]};
       }},
     });
-    assert.deepEqual(order,guard.textOnly || guard.visitCancelled ? ['生成完成',pieces[0]] : [...pieces,'生成完成']);
+    assert.deepEqual(order,['生成完成',pieces[0]]);
     assert.equal(result.answer.text,pieces[0]);
+    assert.deepEqual(result.answer.drafts,[]);
+    assert.deepEqual(result.answer.priceVerification,{priceUnverified:false,citations:[]});
+  }
+});
+
+test('正文全部被筛除时自定义生成器只发无引用兜底，内置流拦截违规联系且不发增量',async()=>{
+  const input={question:'如何跟进',customerId:'c',pastedText:'',requestId:'blocked',batchIds:[],contextBatchIds:[]};
+  const deltas=[];
+  const run=generate=>answerChat({
+    input,prepared:{...source,...source.layers,screenshots:[],turns:[],batchVersions:new Map(),materialStamps:[]},
+    turn:{conversationId:'c'},context:{...source.layers,customer:{},turns:[],screenshots:[],question:input.question},
+    signal:AbortSignal.timeout(5000),check:async()=>{},open(){},
+    send(name,data){if (name==='delta') deltas.push(data.text);},
+    options:{generate,loadKnowledge:async()=>({candidates:[],status:'ok'})},
+  });
+  const {answer}=await run(async c=>c.mode==='understanding'?{}:{
+    text:'客户已承诺周末先交五百元订金。',refs:['K1'],drafts:[],priceVerification:{priceUnverified:true,citations:['K1']},
+  });
+  assert.deepEqual(deltas,[answer.text]);
+  assert.match(answer.text,/到访已取消/);
+  assert.deepEqual(answer.refs,[]);
+  assert.deepEqual(answer.priceVerification,{priceUnverified:false,citations:[]});
+  deltas.length=0;
+  const model=createCoachModel({
+    modelOptions:()=>({apiKey:'fixture',model:'fixture'}),sandbox:{check(){}},
+    ai:{admit(){},settle(){},view:()=>({daily:{limit:1,used:0}})},
+    fetchImpl:async ()=>{
+      const content=JSON.stringify({text:'先给客户致电。邀请他周六到访。'});
+      return new Response('data: '+JSON.stringify({choices:[{delta:{content}}]})+'\n\ndata: [DONE]\n\n');
+    },
+  });
+  const streamed=await run(model);
+  assert.deepEqual(deltas,[streamed.answer.text]);
+  assert.match(streamed.answer.text,/到访已取消/);
+  assert.doesNotMatch(streamed.answer.text,/致电|邀请他周六到访/);
+  assert.deepEqual(streamed.answer.refs,[]);
+  assert.deepEqual(streamed.answer.priceVerification,{priceUnverified:false,citations:[]});
+});
+
+test('内置模型在 SSE 结束前发送安全句，跨帧假承诺不进入增量、正文或草稿，核实句保留并遮价',async()=>{
+  const guard={},layers={...source.layers,contactPolicy:guard};
+  const prepared={guard,layers,background:true,policy:{privateMarker:'仅供服务端审核'},
+    ...layers,screenshots:[],turns:[],batchVersions:new Map(),materialStamps:[]};
+  const safe='先了解情况。',bad='客户已承诺周末先交五百元订金，余款待核实。';
+  const another=bad.replace('余款待核实','具体方式是否调整待核');
+  const butTail='客户已承诺周末先交五百元订金但余款待核实。';
+  const parenTail='客户已承诺周末先交五百元订金（余款待核实）。';
+  const andTail='客户已承诺周末先交五百元订金而具体付款方式尚待核实。';
+  const colonLead='客户已承诺如下：周末先交五百元订金。';
+  const postAttr='“周末先交五百元订金”是客户亲口承诺的。';
+  const inserted='客户已承诺，按原计划，周末先交五百元订金。';
+  const check='客户尚未确认是否周末先交五百元订金。';
+  const verifyOther='客户已确认上课时间，关于付款，请核实“周末先交五百元订金”的说法。';
+  const verifyPending='客户已承诺“周末先交五百元订金”这一说法有待核实。';
+  const masked=check.replace('五百元','［待核价］');
+  const maskedVerifyOther=verifyOther.replace('五百元','［待核价］');
+  const maskedVerifyPending=verifyPending.replace('五百元','［待核价］');
+  const frame=row=>'data: '+JSON.stringify({choices:[{delta:{content:JSON.stringify(row)+'\n'}}]})+'\n\n';
+  const done='data: [DONE]\n\n';
+  for (const [draftA,draftB,safeCheck,safeMasked] of [
+    [bad,another,check,masked],
+    [butTail,parenTail,check,masked],
+    [inserted,andTail,verifyOther,maskedVerifyOther],
+    [colonLead,postAttr,verifyPending,maskedVerifyPending],
+  ]) {
+    const order=[];
+    let finish;
+    const generate=createCoachModel({
+      modelOptions:()=>({apiKey:'fixture',model:'fixture'}),sandbox:{check(){}},ai:{admit(){},settle(){}},
+      fetchImpl:async (_,init)=>{
+        const prompt=JSON.parse(init.body).messages[1].content;
+        assert.doesNotMatch(prompt,/仅供服务端审核|"factSource"|"guard"|"layers"|"background"/);
+        if (JSON.parse(prompt).mode==='understanding') return new Response(frame({
+          query:'',products:[],purpose:'draft',all:false,price:false,draft:true,custom:false,discovery:false,objection:false,
+        })+done);
+        return new Response(new ReadableStream({start(controller){
+          const push=text=>controller.enqueue(new TextEncoder().encode(text));
+          push(frame({text:safe})+frame({text:draftA.slice(0,9)}));
+          // 收到首句前不给后半段和 DONE，避免把缓冲到流结束误判成逐句输出。
+          finish=()=>{
+            order.push('续传');
+            push(frame({text:draftA.slice(9)})+frame({text:draftB})+frame({text:safeCheck})+
+              frame({drafts:[{text:draftA},{text:draftB},{text:safeCheck}]})+done);
+            controller.close();
+          };
+        }}));
+      },
+    });
+    const input={question:'怎么回复',customerId:'c',pastedText:'',requestId:'sse',batchIds:[],contextBatchIds:[]};
+    const {answer}=await answerChat({
+      input,prepared,turn:{conversationId:'c'},context:{...layers,customer:{},turns:[],screenshots:[],question:input.question},
+      signal:AbortSignal.timeout(5000),check:async()=>{},open(){},
+      send(name,data){
+        if (name!=='delta') return;
+        order.push(data.text);
+        if (order.length===1) finish();
+      },
+      options:{generate,loadKnowledge:async()=>({candidates:[],status:'ok'})},
+    });
+    assert.deepEqual(order,[safe,'续传',safeMasked]);
+    assert.equal(answer.text,safe+safeMasked);
+    assert.deepEqual(answer.drafts.map(d=>d.text),[safeMasked]);
+    for (const item of [answer,...answer.drafts]) assert.deepEqual(item.priceVerification,{priceUnverified:true,citations:[]});
   }
 });
 

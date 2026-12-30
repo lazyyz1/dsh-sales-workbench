@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { publicHttpsOrigin } from '../../../core/trusted-web.mjs';
+import { isFeishuPermissionDenied, feishuInterrupted, feishuResponseRejected } from '../../../feishu-api.mjs';
+import { validOpenId, validMessageId } from '../../shared/feishu-identifiers.mjs';
 
 const headers = {
   dispatched:['blue','📌 收到新的上级交办'],
@@ -58,19 +60,25 @@ export function buildDirectiveCard(directive, { publicOrigin } = {}) {
   return { schema:'2.0', config:{update_multi:true}, header:{template,title:{tag:'plain_text',content}}, body:{elements} };
 }
 
-export const validOpenId = value => typeof value === 'string' && /^ou_[A-Za-z0-9_-]{1,125}$/.test(value);
-export const validMessageId = value => typeof value === 'string' && /^om_[A-Za-z0-9_-]{1,125}$/.test(value);
+export { validOpenId, validMessageId };
+
+export function permissionDenied(error) {
+  if (!error || error.hasMessageId || feishuInterrupted(error)) return false;
+  const status = error.httpStatus ?? error.diagnostic?.httpStatus ?? error.status;
+  // A permission code inside a gateway failure is not a reliable rejection.
+  return status === 403 || ((status == null || status === 200) && isFeishuPermissionDenied(error));
+}
 
 export function definitelyRejected(error) {
-  if (error?.hasMessageId || error?.httpStatus === 200) return false;
-  // FeishuApiError.status can be a local 502 for an interrupted HTTP 200 or a timeout.
-  if (error?.definitelyNotSent) return true;
-  const code = error?.cause?.code ?? error?.code;
-  if (['ENOTFOUND','ECONNREFUSED'].includes(code)) return true;
-  if (error?.diagnostic?.stage === 'fetch' || ['AbortError','TimeoutError'].includes(error?.name) ||
-      ['ECONNRESET','UND_ERR_HEADERS_TIMEOUT'].includes(code)) return false;
-  const status = error?.httpStatus ?? error?.diagnostic?.httpStatus ?? error?.status;
-  return status >= 400 && status < 600 && status !== 408;
+  if (!error || error.hasMessageId || feishuInterrupted(error)) return false;
+  const code = error.diagnostic?.causeCode ?? error.cause?.code ?? error.code;
+  if (error.beforeMessageSend || ['ENOTFOUND','ECONNREFUSED'].includes(code)) return true;
+  // The API wrapper uses a local 502 even for a failed connection or an HTTP 200 rejection.
+  const httpStatus = error.httpStatus ?? error.diagnostic?.httpStatus;
+  if (httpStatus != null) return feishuResponseRejected({ ...error, httpStatus });
+  if (error.diagnostic?.stage === 'fetch') return error.definitelyNotSent === true;
+  if (error.status != null) return feishuResponseRejected({ ...error, httpStatus:error.status });
+  return error.definitelyNotSent === true;
 }
 
 function event(db, row, type, at, detail = {}) {
@@ -101,7 +109,7 @@ export function createDirectiveFeishuCards({ storage, directory, feishu, publicO
 
   const write = work => storage.transaction(() => storage.read(work));
   const due = `next_attempt_at<=? AND (
-    (delivery_status IN ('pending','failed') AND message_id IS NULL AND attempts<3) OR
+    (delivery_status IN ('pending','failed') AND message_id IS NULL AND attempts<3 AND last_error IS NOT 'PERMISSION_DENIED') OR
     (delivery_status='sent' AND message_id IS NOT NULL AND synced_card_version<target_card_version AND attempts<6))`;
 
   function recover() {
@@ -158,6 +166,7 @@ export function createDirectiveFeishuCards({ storage, directory, feishu, publicO
 
   function failed(job, error) {
     const patch = job.message_id !== null;
+    if (!patch && permissionDenied(error)) return reject(job,'PERMISSION_DENIED');
     if (!patch && !definitelyRejected(error)) {
       logger.warn?.('[sales-inbox] 交办卡片送达结果未知，停止自动重发',job.directive_id);
       return finish(job,{status:'unknown',type:'feishu_delivery_unknown',error:'DELIVERY_UNKNOWN'});
@@ -191,7 +200,7 @@ export function createDirectiveFeishuCards({ storage, directory, feishu, publicO
     const path = '/im/v1/messages' + (patch ? '/'+job.message_id : '?receive_id_type=open_id');
     const payload = patch ? {content} : {content,receive_id:job.open_id,msg_type:'interactive',uuid:job.send_uuid};
     // Token acquisition is asynchronous. Recheck the lease and grants immediately before the HTTP write.
-    let rejection, started = false;
+    let rejection;
     const preSend = () => {
       if (blocked()) throw Object.assign(new Error('Delivery paused'),{definitelyNotSent:true});
       const current = storage.read(db => readCurrent(db,job));
@@ -203,7 +212,6 @@ export function createDirectiveFeishuCards({ storage, directory, feishu, publicO
         payload.content = render(current.row);
         version = current.row.card_version;
       }
-      started = true;
     };
     let result;
     try {
@@ -212,7 +220,7 @@ export function createDirectiveFeishuCards({ storage, directory, feishu, publicO
       });
     } catch (error) {
       if (rejection) return reject(job,rejection);
-      return failed(job,!started && error?.definitelyNotSent ? {definitelyNotSent:true} : error);
+      return failed(job,error);
     }
     const messageId = patch ? job.message_id : result?.data?.message_id;
     if (!validMessageId(messageId)) return failed(job);

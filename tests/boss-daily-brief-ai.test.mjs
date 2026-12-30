@@ -48,10 +48,16 @@ test('仅按字段与类型投影公共数字和覆盖状态，私有字段及�
   assert.doesNotMatch(JSON.stringify(briefAi.sanitizePublicBriefInput(input)),/private/);
 });
 
-const comment = '新增好友12户，全池上传率为2.2%，建议优先核实未上传材料。';
+const pick = (metricId,extra = {}) => ({ metricId,direction:'verify',suggestionType:'review',...extra });
+const selection = (...items) => JSON.stringify({ items });
+const chooseNew = pick('periodFlow.newCustomers');
+const choice = selection(chooseNew,pick('currentStock.customerPool.fullPoolUploadRate',
+  { direction:'attention',suggestionType:'coverage' }));
+const comment = '2026-12-29，请核实新增好友12户，建议核对相关记录。2026-12-29，请关注全池上传率2.2%，建议核实材料覆盖情况。';
 test('数量、金额与上传率各自精确匹配，日期和切日时间不提供经营数字', () => {
   const payload = briefAi.sanitizePublicBriefInput(sample());
-  for (const text of [comment,'12-29新增12户，成交金额99.99元。','2026-12-29按22:00切日，在池上传率10.0%。',
+  for (const text of [comment,'新增好友12户，全池上传率为2.2%，建议优先核实未上传材料。',
+    '12-29新增12户，成交金额99.99元。','2026-12-29按22:00切日，在池上传率10.0%。',
     '建议优先核实重点客户的跟进情况。']) {
     assert.equal(briefAi.verifyPublicBriefComment(' '+text+' ',payload),text);
   }
@@ -72,6 +78,22 @@ test('拒收个人称谓、联系方式、内部编号、标记、链接和超�
   for (const value of [null,{},'','太短','12，12，12，12。']) assert.equal(briefAi.verifyPublicBriefComment(value,payload),null);
 });
 
+test('逐指标核对数值和单位，日期仅接受本业务日或批次日，拒绝昵称', () => {
+  const input = briefAi.sanitizePublicBriefInput(sample());
+  input.periodFlow.dealsConfirmed = 2;
+  input.cohortSection.batchDate = '2026-12-28';
+  const verify = text => briefAi.verifyPublicBriefComment(text,input);
+  for (const text of ['本日成交12单，请核对后续进展。','建议小明及时核实进线情况。',
+    ...['小美','小陈','老王','阿强'].map(name => '建议'+name+'及时核实进线情况。'),
+    ...['新增2户','进线2户','有效沟通12户','电话6通','预约2次','成交2户','逾期2户','全池上传率10.0%',
+      '在池上传率2.2%','12-27新增12户','2025-12-29新增12户','2026-12-27成交2单'].map(s => s+'，建议核实进度。')])
+    assert.equal(verify(text),null,text);
+  for (const date of ['2026-12-28','2026-12-29','12-28','12-29']) {
+    const text = date+'成交2单，建议核实进度。';
+    assert.equal(verify(text),text);
+  }
+});
+
 function fixture(t, options = {}) {
   const folder = mkdtempSync(join(tmpdir(),'brief-ai-'));
   const storage = initializeWorkbench(folder);
@@ -84,7 +106,7 @@ function fixture(t, options = {}) {
   const deps = { storage, sourceEnv, ai, sandbox, pauseAi:() => false, hasModel:() => true,
     modelOptions:() => ({ model:'test' }), generateBrainTurn:params => {
       calls.push({ ...params, inTransaction:db.isTransaction });
-      return options.turn ? options.turn(params) : { content:comment, usage:{ total_tokens:42 } };
+      return options.turn ? options.turn(params) : { content:choice, usage:{ total_tokens:42 } };
     } };
   const create = extra => briefAi.createBossDailyBriefAi({ ...deps,...extra }).buildAiComment;
   return { storage, db, calls, sourceEnv, ai, sandbox, create,
@@ -154,6 +176,73 @@ function version(i, tenant = tenantKey, date = day) {
   return b;
 }
 
+test('拒绝越界指标、未知覆盖、重复键及模型自填内容，统一 parse_rejected 且不熔断', async t => {
+  let content;
+  const f = fixture(t,{ turn:() => ({ content }) });
+  enable(f);
+  f.sourceEnv.DSH_BOSS_DAILY_BRIEF_AI_DAILY_LIMIT = '50';
+  const build = f.create();
+  const invalid = [comment,'{}',selection(),selection(chooseNew,chooseNew),
+    selection(chooseNew,pick('periodFlow.effectiveComm'),pick('periodFlow.dealsConfirmed')),
+    selection(pick('periodFlow.appointments')),selection(pick('bossDirectives.stock.overdue')),
+    selection(pick('unknown')),selection({ ...chooseNew,direction:'小明' }),
+    selection({ ...chooseNew,suggestionType:'constructor' }),selection({ ...chooseNew,value:12 }),
+    selection({ ...chooseNew,direction:['verify'] }),JSON.stringify({ items:[chooseNew],text:'提醒' }),
+    selection(chooseNew).replace('"items":','"items":[],"items":'),
+    selection(pick('currentStock.workItems.scheduledPlans.overduePlans'))];
+  for (const coverage of ['unavailable','disabled']) {
+    const b = version(invalid.length);
+    b.periodFlow.coverage.acquisitions = coverage;
+    content = selection(chooseNew);
+    assert.equal(await build(b),null);
+  }
+  for (const [index,bad] of invalid.entries()) {
+    content = bad;
+    assert.equal(await build(version(index)),null,bad);
+  }
+  const receipts = f.receipts.entries().map(([,row]) => row);
+  assert.equal(receipts.length,invalid.length+2);
+  for (const row of receipts) assert.equal(row.failureKind,'parse_rejected');
+  assert.equal(f.ai.isPaused(),false);
+  content = choice;
+  assert.equal(await build(sample()),comment);
+  assert.match(f.calls.at(-1).messages[0].content,/仅输出严格 JSON/);
+});
+
+test('注册表覆盖所有公共数值，每项可独立渲染、复核，真实零值不受其他未知项影响', async t => {
+  let content;
+  const f = fixture(t,{ turn:() => ({ content }) });
+  enable(f);
+  f.sourceEnv.DSH_BOSS_DAILY_BRIEF_AI_DAILY_LIMIT = '60';
+  const build = f.create();
+  const data = sample();
+  const work = data.currentStock.workItems;
+  for (const group of ['materialPending','ownershipAndIntake','complianceAndRisk']) work[group] = {};
+  const input = briefAi.sanitizePublicBriefInput(data);
+  const ids = [];
+  function populate(obj,path = '') {
+    for (const [key,value] of Object.entries(obj)) {
+      const id = path ? path+'.'+key : key;
+      if (key === 'coverage') { for (const source of Object.keys(value)) value[source] = 'ok'; }
+      else if (value && typeof value === 'object') populate(value,id);
+      else if (value === null || typeof value === 'number') {
+        ids.push(id);
+        obj[key] = key.endsWith('Rate') ? 0.125 : key === 'saleAmount' ? 19.99 : 0;
+      }
+    }
+  }
+  populate(input);
+  assert.deepEqual(briefAi.BRIEF_AI_METRICS.map(m => m.id).sort(),ids.sort());
+  for (const [i,m] of briefAi.BRIEF_AI_METRICS.entries()) {
+    input.periodFlow.newCustomers = i;
+    content = selection(pick(m.id,{ direction:'highlight',suggestionType:'progress' }));
+    const result = await build({ ...input,meta:data.meta });
+    const expected = day+'，重点留意'+m.name+m.format(m.read(input))+m.unit+'，建议核实后续进展。';
+    assert.equal(result,expected,m.id);
+    assert.equal(briefAi.verifyPublicBriefComment(result,input),result);
+  }
+});
+
 test('独立额度按租户和业务日隔离，已缓存版本不扣费，限额零与非法配置分别处理', async t => {
   const f = fixture(t);
   enable(f);
@@ -167,7 +256,7 @@ test('独立额度按租户和业务日隔离，已缓存版本不扣费，限�
   assert.equal(await build(version(2)),null);
   assert.equal(await build(version(1)),comment);
   assert.equal(await build(version(1,'other')),comment);
-  assert.equal(await build(version(1,tenantKey,'2026-12-30')),comment);
+  assert.equal(await build(version(1,tenantKey,'2026-12-30')),comment.replaceAll(day,'2026-12-30'));
   assert.equal(f.calls.length,3);
   limit(undefined);
   for (let i=2;i<=10;i++) assert.equal(await build(version(i)),comment);
@@ -193,13 +282,18 @@ test('缓存按业务日清理过期和超量旧版本，重新核验命中的�
   const entries = f.cache.entries();
   assert.equal(entries.length,256);
   assert.ok(entries.every(([,item]) => item.businessDate > '2026-12-14'));
-  const [key] = entries.find(([,item]) => item.businessDate === day);
+  const [key,saved] = entries.find(([,item]) => item.businessDate === day);
+  f.cache.set(key,{ ...saved, comment:'建议进一步核对暂无依据的新客。' });
+  assert.equal(await build(sample()),null);
+  f.cache.set(key,{ businessDate:day, comment });
+  assert.equal(await build(sample()),null);
   f.cache.set(key,{ businessDate:day, comment:'新增好友999户，请核实来源。' });
   assert.equal(await build(sample()),null);
   assert.equal(f.calls.length,1);
 });
 
-const advice = '建议优先核实同批新客的材料覆盖情况。';
+const advice = '2026-12-29，请核实成交0单，建议核对相关记录。';
+const adviceChoice = selection(pick('periodFlow.dealsConfirmed'));
 const heading = 'AI 公共经营短评（仅供参考）';
 function delivery(t, options = {}) {
   const f = fixture(t,options);
@@ -217,6 +311,8 @@ function delivery(t, options = {}) {
   }
   sourceEnv.DSH_BOSS_DAILY_BRIEF_PUSH = '1';
   sourceEnv.DSH_BOSS_DAILY_BRIEF_PUSH_EMPLOYEES = ids.join(',');
+  sourceEnv.DSH_BOSS_DIRECTIVES = '1';
+  sourceEnv.DSH_BOSS_DIRECTIVES_EMPLOYEES = ids.join(',');
   const sent = [];
   const deps = { storage, sourceEnv, sandbox, accounts, now, explicitBoss:id => office.employeeRoles[id]?.boss === 'boss',
     companyIdentity:() => ({ tenantKey }), enabled:() => true,
@@ -249,7 +345,7 @@ test('无点评时保留原文与五个卡片段落，有点评时只在末尾�
 });
 
 test('22:05 四封私聊复用一次，点评先于 payload_hash，发卡前复验，卡片哈希覆盖短评', async t => {
-  const f = delivery(t,{ bosses:4, turn:() => ({ content:advice }) });
+  const f = delivery(t,{ bosses:4, turn:() => ({ content:adviceChoice }) });
   const build = f.create();
   const order = [];
   await f.tick(async (brief,opts) => {
@@ -298,7 +394,7 @@ for (const [label,turn] of [
   ['模型结构异常',() => ({ content:{} })],
   ['伪造数字',() => ({ content:'新增好友999户，建议核对进线情况。' })],
   ['未知报零',() => ({ content:'新增好友0户，建议核对进线情况。' })],
-  ['非正常结束',() => ({ choices:[{ finish_reason:'length', message:{ content:advice } }] })],
+  ['非正常结束',() => ({ choices:[{ finish_reason:'length', message:{ content:adviceChoice } }] })],
 ]) {
   test(label+'仅省略点评，同版不重试，失败回执仅一次', async t => {
     const f = delivery(t,{ turn });
@@ -347,7 +443,7 @@ test('10 秒上限可缩短，忽略信号的模型超时后不阻断发卡，�
   assert.equal(f.calls.length,1);
   assert.equal(f.calls[0].signal.aborted,true);
   assert.equal(f.calls[0].signal.reason.name,'TimeoutError');
-  late.resolve({ content:advice });
+  late.resolve({ content:adviceChoice });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(await f.create()(f.brief),null);
   assert.equal(f.calls.length,1);

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { deliveryMatrix } from './fixtures/feishu-delivery-classification.mjs';
 import { setup, openOffice, check, send, json, origin } from './fixtures/boss-gateway.mjs';
 import { createMobileSessions } from '../sales-inbox/modules/auth/mobile-sessions.mjs';
 import { manualCustomerId } from '../sales-inbox/customer-keys.mjs';
@@ -169,10 +170,26 @@ test('确认只入队，按发信应用单发一次，接单和完成合并刷�
   assert.deepEqual(f.service.health().scheduler.timers,[]);
 });
 
-test('明确 503、限流、凭证过期、建连失败只用外层预算，复用 UUID，第三次停止', async t => {
+test('统一外发矩阵 · 交办首发卡', async t => {
+  const f = await fixture(t);
+  for (const { label,post,expected } of deliveryMatrix) {
+    const id = await f.dispatch();
+    f.hooks.message = post;
+    await f.tick();
+    const row = f.row(id);
+    assert.equal(row.delivery_status,expected === 'blocked' ? 'failed' : expected,label);
+    if (expected === 'blocked') assert.deepEqual([row.last_error,row.next_attempt_at],
+      ['PERMISSION_DENIED',Number.MAX_SAFE_INTEGER],label);
+    f.advance(180000);
+    await f.tick();
+    assert.equal(f.calls.filter(c => c.body.uuid === row.send_uuid).length,expected === 'failed' ? 2 : 1,label);
+  }
+});
+
+test('明确拒绝、限流、凭证过期、建连失败只用外层预算，复用 UUID，第三次停止', async t => {
   const f = await fixture(t);
   const id = await f.dispatch();
-  f.hooks.message = () => Response.json({code:1},{status:503});
+  f.hooks.message = () => Response.json({code:1},{status:422});
   await f.tick();
   const first = f.row(id);
   assert.equal(first.delivery_status,'failed');
@@ -186,7 +203,7 @@ test('明确 503、限流、凭证过期、建连失败只用外层预算，复�
   assert.deepEqual(f.calls.map(c=>c.body.uuid),[first.send_uuid,first.send_uuid]);
   assert.equal(f.row(id).delivery_status,'sent');
 
-  for (const code of [400,403,429,500,401,'ENOTFOUND','ECONNREFUSED']) {
+  for (const code of [400,429,404,401,'ENOTFOUND','ECONNREFUSED']) {
     const failed = await f.dispatch();
     f.hooks.message = () => {
       if (typeof code === 'number') return Response.json({code:1},{status:code});
@@ -214,7 +231,7 @@ test('超时、中止、响应断连、成功响应缺合法回执均为 unknown
       if (code==='bad') return Response.json({code:0,data:{message_id:'oc_wrong'}});
       if (code==='empty') return Response.json({code:0});
       if (code==='json') return new Response('broken');
-      if (code==='no-id') return Response.json({code:99991663});
+      if (code==='no-id') return Response.json({code:1255001});
       if (code==='ambiguous') return Response.json({code:1,data:{message_id:'om_received'}},{status:503});
       throw Object.assign(new Error('secret'),{name:code,code});
     };

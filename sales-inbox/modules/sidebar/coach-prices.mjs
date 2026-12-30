@@ -233,11 +233,12 @@ function prices(text, lookup, source, strict = false) {
 
 // 用同一个金额解析器识别问句中的价格指代，数字本身不能充当报价依据。
 const scan=text=>prices(text,()=>new Set(),undefined,true);
+export { scan as scanAmounts };
 export const hasAmountEvidence=item=>item.quoteFacts.length>0 || factEvidence([item],scan).size>0;
 export const customerAmounts=(context,options={})=>reportedValues(customerInputs(context,options.tenantKey),scan);
 
 export function mentionedAmounts(text) {
-  const amounts=prices(text,()=>new Set(),undefined,true);
+  const amounts=scan(text);
   return new Set(amounts.filter(a=>a.key!==null).map(a=>a.key));
 }
 
@@ -294,6 +295,44 @@ function priceCells(row,excerpt) {
   return ranges;
 }
 
+// 提取报价必须一并说明的限制。普通交付介绍（如课件范围、辅导次数、工作日答疑）不等于购买限制。
+const eligibility=/仅限|只限|限购|限报|专享|仅供|只供|仅对|只对|仅面向|只面向|仅适用|只适用|仅支持|只支持|仅接受|只接受|不适用|不可购买|不得购买|禁止购买|方可|才可|凭.{0,12}证|须持|需持|须出示|需出示|学生证|身份证|在校生|毕业生|新生专用|新客专用|老学员专用|(?:仅|只)(?:限|适用于?|对|面向|针对|在)?.{1,16}(?:校区|地区|区域|城市|门店|可用|使用|有效|报名|可报|购买|可购|可享|参与|开放)/;
+const placeOrTime=/(?<!不|无)限(?:于|定|时|在|.{1,16}(?:地区|区域|城市|校区|使用|购买|报名|可用|有效|门店))|(?:仅|只|限|限于|仅限|仅在|适用于?).{0,6}(?:工作日|节假日|周末)|(?:工作日|节假日|周末)(?:可用|有效|使用|适用|专享|限定)|有效期|有效至|截止|截至|到期|[前内]有效/;
+const extraCost=/另付|另计|另收|另缴|另购|另算|另交|另行(?:支付|付费|收费|购买|缴纳|结算)|单独(?:支付|付费|收费|购买|缴纳)|自理|自费|自备|附加费|额外(?:支付|付费|收取|收费|缴纳|补交|补缴|加收|承担|费用)|[不未](?:包)?含.{0,16}(?:费|款|税|食宿|交通|住宿|教材|资料|器材|考试)/;
+const purchaseRule=/不[可得能]?叠加|不得同享|不与.{0,16}同享|优惠|折扣|满减|不退|不可转让|须经|[须需](?:先|提前|预约|审核|提交|提供|缴纳|支付)|限首单|首单适用|按实.{0,6}结算|不可.{0,6}使用/;
+const conditionHeader=/适用(?:对象|范围|地区|校区|时段|条件|人群)|资格|限购|证件|有效期|截止|附加费|另计|不含|优惠条件|使用限制|购买条件|报价条件/;
+const compactTerm=value=>normalizeProduct(value).replace(/[*_~\x60]/g,'');
+const fragments=value=>compactTerm(String(value ?? '').replace(/\n/g,';')).split(/[,;。!?()|]/)
+  .map(part=>part.replace(/^(?:备注栏?|附注|说明):/,'')).filter(Boolean);
+
+function commercialTerms(row) {
+  const terms=new Set();
+  for (const [i,value] of (row.cells ?? [row.text ?? row.excerpt]).entries()) {
+    const header=row.headers?.[i] || '';
+    if (/^(?:产品编号与名称|产品名称|产品编号|课程名称|产品|课程)$/.test(header)) continue;
+    const priceOrNote=isPriceColumn(header) || /备注|附注/.test(header);
+    for (const part of fragments(value)) {
+      if (/^(?:无|暂无|无特殊要求|无限制|不限|无备注|[-—]+)$/.test(part)) continue;
+      if (conditionHeader.test(header)) {
+        // “北京”这样的列值不能脱离“适用校区”等表头复用。
+        terms.add(compactTerm(header)+':'+part);
+      } else if (eligibility.test(part) || placeOrTime.test(part) || extraCost.test(part) || purchaseRule.test(part) ||
+          priceOrNote && /不(?:包)?含|适用于|每周|需(?:要)?另|必须|^限|仅可|仅售|仅支持|不得|不可|仅在|需凭|以.{1,16}为准/.test(part)) {
+        terms.add(part);
+      }
+    }
+  }
+  return [...terms];
+}
+
+function preservesTerms(price,context) {
+  if (!price.conditions?.length) return true;
+  // 同句多款或多笔时无法可靠绑定。要求完整分句，不能用“并非限北京校区使用”等子串背书。
+  if (!context) return false;
+  const clauses=new Set(fragments(context));
+  return price.conditions.every(term=>clauses.has(term));
+}
+
 // 所属产品只确定“讲的是谁”。正文还须在金额附近明确标价，不能继承上级标题的报价语境。
 const priceLabel=/(?:价格|报价|标价|定价|售价|收费|学费|单价|标准价|核准价|报名费|授权费|起步价|起价|定金|预付|单家(?:企业)?(?:报名)?|联报|单年级|全阶)(?:[：:为是约\s]|每[家人所])*$/;
 export function catalogPrices(item, catalog, row=item) {
@@ -302,6 +341,7 @@ export function catalogPrices(item, catalog, row=item) {
   const lookup=productLookup([{catalog}]);
   const amounts=prices(item.excerpt,lookup,source);
   const cells=priceCells(row,item.excerpt);
+  const conditions=amounts.length ? commercialTerms(row) : [];
   const facts=[];
   for (const [i,price] of amounts.entries()) {
     // “举例测算”可覆盖同一句的几档数字，金额后的括号里则可能另列成本。
@@ -324,7 +364,7 @@ export function catalogPrices(item, catalog, row=item) {
     for (const product of members || price.products) {
       if (!catalog.some(p=>p.productId===product)) continue;
       const tier=[group,grade,count && count+'人'+(minimum?'及以上':''),kind,from && '起步价'].filter(Boolean).join('');
-      facts.push({product,key,group,grade,from,kind,count,minimum,tier,
+      facts.push({product,key,group,grade,from,kind,count,minimum,tier,...(conditions.length && {conditions}),
         project:from,per:price.per,units:price.units,workshop:catalog.find(p=>p.productId===product).name.endsWith('坊')});
     }
   }
@@ -411,7 +451,8 @@ function sourcePrices(knowledge,lookup) {
   return knowledge.flatMap(item=>{
     if (item.managed) return (item.quoteFacts || []).filter(p=>!p.conflict).map(p=>({...p,managed:true,ref:item.ref,
       inPerson:/线下/.test(item.text ?? item.excerpt) && p.units?.includes('人')}));
-    return prices(item.text || '',lookup,item).map(p=>({...p,product:[...p.products][0],ref:item.ref}));
+    const conditions=commercialTerms(item);
+    return prices(item.text || '',lookup,item).map(p=>({...p,conditions,product:[...p.products][0],ref:item.ref}));
   });
 }
 
@@ -430,7 +471,8 @@ export function usableKnowledge(knowledge,options={}) {
   return rows.filter(row=>versions.get(row.url?.split('#')[0])!==null);
 }
 
-function consistent(amount,price,context) {
+function consistent(amount,price,context,quoteContext) {
+  if (!preservesTerms(price,quoteContext)) return false;
   if (!price.managed) return !amount.kind || !price.kind || amount.kind===price.kind;
   if (amount.conflict || !fitsUnits(amount,price)) return false;
   if (['定金','预付','总价'].some(kind=>(amount.kind===kind)!==(price.kind===kind))) return false;
@@ -539,6 +581,7 @@ export function createPriceStream(knowledge,{strict=false,accept=()=>true,report
     const missing=[],citations=new Set();
     const eligible=p=>!refs || (!replay && p.managed) || refs.includes(p.ref);
     const summary=!draft && !lookup.mentions(plain).length && classroomSummary(plain,amounts,sources.filter(eligible));
+    const quoteContext=amounts.length===1 && lookup.mentions(plain).length<=1 ? plain : '';
     const prior=last;
     let lineProduct;
     if (plain.trim()) last=undefined;
@@ -606,12 +649,12 @@ export function createPriceStream(knowledge,{strict=false,accept=()=>true,report
               !/售价|报价|定价|价格|卖价|只要|只需|收费\s*[:：]?\s*$/.test(local) &&
               !/收费\s*[:：]?\s*$/.test(prefix)) proof=[ref];
         } else if (derived && !unknown && (id || !draft) && !outsider.test(plain) && !numericDiscount.test(plain)) {
-          const match=derivedEvidence(sources.filter(eligible),a,prefix,id,previous);
+          const match=derivedEvidence(sources.filter(p=>eligible(p) && preservesTerms(p,quoteContext)),a,prefix,id,previous);
           if (match?.length) proof=match;
         } else if (singleLimit.test(prefix)) {
           if (!draft && !unknown && !disallowed(prefix) && !/不是不|并非不/.test(prefix) && (!direct || targets.length===1)) {
             const jointPrice=jointWarning(rows,targets,a,tail.slice(a.annotation.length),plain,!!next);
-            if (jointPrice) {
+            if (jointPrice && preservesTerms(jointPrice,quoteContext)) {
               proof=[jointPrice.ref];
               lineProduct=jointPrice.product;
             }
@@ -635,7 +678,7 @@ export function createPriceStream(knowledge,{strict=false,accept=()=>true,report
                 if (p.count && !(p.minimum?spec.count>=p.count:spec.count===p.count && !spec.minimum)) return false;
                 // 多档产品明确对外报价时，不能默认享受联报或把年级授权当整套。
                 if (named && !sameCount && (p.grade && !spec.grade || p.group && parseInt(p.group)>=2 && !spec.group)) return false;
-                return consistent(spec,p,context);
+                return consistent(spec,p,context,quoteContext);
               });
               if (!selected) break;
               matches.push({product:selected.product,key:selected.key,ref:selected.ref,group:selected.group,

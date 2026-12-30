@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { deliveryMatrix } from './fixtures/feishu-delivery-classification.mjs';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { fixture } from './fixtures/b1-mobile.mjs';
@@ -97,6 +98,19 @@ test('2A 私聊独立名单默认关闭，缺项及非法名单整体拒绝，�
     assert.notEqual(brainSwitchHash(env),on);
     assert.equal(feishuBossBrainEntryEnabled(env),false);
     assert.equal(feishuBossBrainEnabled(env,'P-a'),false);
+  }
+});
+
+test('只读私聊与交办均要求反向映射存在且精确相符', t => {
+  const f = setup(t);
+  for (const channel of ['feishu_dm_readonly','feishu_directive']) {
+    f.env.DSH_FEISHU_BOSS_DIRECTIVES = channel === 'feishu_directive' ? '1' : '0';
+    const resolve = accounts => resolveBossChannel(channel,{ ...f.deps,...identity,accounts });
+    assert.ok(resolve(f.accounts));
+    for (const feishuOpenIdFor of [undefined,() => null,() => 'ou_other']) {
+      const directory = Object.create(f.accounts.directory,{ feishuOpenIdFor:{ value:feishuOpenIdFor } });
+      assert.equal(resolve({ ...f.accounts,directory }),null);
+    }
   }
 });
 
@@ -364,6 +378,25 @@ test('2B 令牌期间撤权、换绑、切日、离职、沙箱及关闭私聊�
   assert.equal(f.transactions.length,27);
 });
 
+test('统一外发矩阵 · 老板私聊回复', async t => {
+  const f = setup(t);
+  for (const { label,post,expected } of deliveryMatrix) {
+    f.state.post = post;
+    const before = f.posts.length;
+    f.handleIncoming(f.event());
+    await f.tick();
+    f.advance(180000);
+    await f.restart().tick();
+    assert.equal(f.row().status,expected,label);
+    const child = f.db.prepare('SELECT * FROM feishu_boss_dm_deliveries WHERE message_id=?').get(f.row().message_id);
+    if (expected === 'blocked') assert.deepEqual([child.last_error,f.row().last_error],
+      ['PERMISSION_DENIED','PERMISSION_DENIED'],label);
+    assert.deepEqual([child.kind,child.send_uuid,child.status,child.reply_message_id,child.lease_token,child.card_json],
+      ['summary',f.row().reply_uuid,expected,f.row().reply_message_id,null,null],label);
+    assert.equal(f.posts.length,before+1,label);
+  }
+});
+
 test('2B 回复租约到期、迟到回执、无效回执及超时转 unknown，禁止重发', async t => {
   const f = setup(t);
   for (const [post,status] of [
@@ -432,7 +465,12 @@ test('2B 旧库显式升级并可重复执行，旧网页数据保留，停用�
     CREATE TRIGGER brain_offboard AFTER UPDATE ON people BEGIN DELETE FROM brain_conversations WHERE person_id=OLD.id; END;
     CREATE TRIGGER brain_person_delete AFTER DELETE ON people BEGIN DELETE FROM brain_requests WHERE person_id=OLD.id; END;`);
   ensureBrainSchema(db);
+  db.exec('ALTER TABLE people ADD COLUMN company_departure_source TEXT');
   ensureBrainSchema(db);
+  const version = () => db.prepare('PRAGMA schema_version').get().schema_version;
+  const upgraded = version();
+  ensureBrainSchema(db);
+  assert.equal(version(),upgraded);
   for (const name of ['brain_requests','brain_conversations']) {
     const row = db.prepare('SELECT * FROM '+name).get();
     assert.equal(row.channel,'web');
@@ -441,7 +479,18 @@ test('2B 旧库显式升级并可重复执行，旧网页数据保留，停用�
   db.exec(`INSERT INTO feishu_boss_dm_tasks(tenant_key,app_id,message_id,event_id,chat_id,open_id,person_id,sales_epoch,
       question_text,status,reply_uuid,card_json,next_attempt_at,created_at,expires_at,updated_at)
     VALUES('t','a','om_a','e','oc_c','ou_a','P-a',1,'敏感问题','running','u','{}',0,0,1,0)`);
-  for (const patch of ["status='disabled'",'sales_removed=1','placeholder=1','roster_dismissed=1',
+  const insert = db.prepare(`INSERT INTO feishu_boss_dm_deliveries
+    (tenant_key,app_id,message_id,seq,kind,send_uuid,card_json,created_at,expires_at,action_token_hash,
+      status,reply_message_id,lease_token,lease_until,updated_at)
+    VALUES('t','a','om_a',?,'draft',?,'{}',0,100,'hash',?,?,?,?,0)`);
+  insert.run(0,'first','sent','om_ok',null,null);
+  insert.run(1,'second','sending',null,'lease',90);
+  insert.run(2,'third','pending',null,null,null);
+  db.exec(`INSERT INTO feishu_boss_draft_cards(tenant_key,app_id,open_message_id,directive_id,chat_id,issuer_person_id,
+    issuer_epoch,issuer_open_id,expected_version,action_token_hash,patch_status,patch_lease_token,patch_lease_until,
+    expires_at,created_at,updated_at)
+    VALUES('t','a','om_a','d','oc_c','P-a',1,'ou_a',1,'hash','patching','lease',1,1,0,0)`);
+  for (const patch of ["company_departure_source='feishu'","status='disabled'",'sales_removed=1','placeholder=1','roster_dismissed=1',
     'sales_epoch=2',"feishu_tenant='new'",null]) {
     db.exec('SAVEPOINT revoke');
     db.exec(patch ? 'UPDATE people SET '+patch : 'DELETE FROM people');
@@ -449,6 +498,14 @@ test('2B 旧库显式升级并可重复执行，旧网页数据保留，停用�
     assert.equal(row.status,'blocked');
     assert.equal(row.question_text,null);
     assert.equal(row.card_json,null);
+    const deliveries = db.prepare('SELECT * FROM feishu_boss_dm_deliveries ORDER BY seq').all();
+    assert.deepEqual(deliveries.map(r => r.status),['sent','unknown','blocked']);
+    assert.equal(deliveries[0].reply_message_id,'om_ok');
+    for (const r of deliveries)
+      assert.deepEqual([r.card_json,r.action_token_hash,r.lease_token,r.lease_until],[null,null,null,null]);
+    const card = db.prepare('SELECT * FROM feishu_boss_draft_cards').get();
+    assert.deepEqual([card.card_status,card.patch_status,card.patch_lease_token,card.patch_lease_until],
+      ['blocked','revoked',null,null]);
     assert.equal(db.prepare('SELECT count(*) n FROM brain_requests').get().n,0);
     assert.equal(db.prepare('SELECT count(*) n FROM brain_conversations').get().n,0);
     db.exec('ROLLBACK TO revoke; RELEASE revoke');

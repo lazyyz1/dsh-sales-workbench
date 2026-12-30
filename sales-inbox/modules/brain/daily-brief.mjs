@@ -18,6 +18,7 @@ import { toolEnabled } from '../read-tools/policy.mjs';
 import { READ_TOOLS } from '../read-tools/registry.mjs';
 import { validateArgs, validateScopeArgs } from '../read-tools/schema.mjs';
 import { resolveDailyBriefBoss } from './channel-auth.mjs';
+import { bossDirectivesEnabled } from './policy.mjs';
 
 const profile = { ...defaultBusinessProfile(), timezone:'Asia/Shanghai', daily:{ cutoff:'22:00' } };
 const iso = ms => new Date(ms).toISOString();
@@ -42,11 +43,16 @@ function plain(value) {
   return containsContact(text) ? '已脱敏' : [...text].slice(0,120).join('');
 }
 
-function directives({ db, tables, tenantKey, personId, epoch, at, window, names }) {
-  if (!tables.has('directives')) return {
-    coverage:'unavailable', stock:{ dispatched:null, accepted:null, overdue:null, totalOpen:null },
-    periodActivity:{ confirmedCount:null, completedCount:null, cancelledCount:null }, overdueItems:null,
+function emptyDirectives(coverage) {
+  return {
+    coverage, stock:{ dispatched:null, accepted:null, overdue:null, totalOpen:null },
+    periodActivity:{ confirmedCount:null, completedCount:null, cancelledCount:null },
+    overdueItems:coverage === 'disabled' ? [] : null,
   };
+}
+
+function directives({ db, tables, tenantKey, personId, epoch, at, window, names }) {
+  if (!tables.has('directives')) return emptyDirectives('unavailable');
   const where = `tenant_key=? AND issuer_person_id=? AND issuer_epoch=?
     AND confirmed_at IS NOT NULL AND confirmed_at<=? AND status<>'draft'`;
   const overdue = "status IN ('dispatched','accepted') AND due_at IS NOT NULL AND due_at<?";
@@ -337,7 +343,7 @@ function calculateBrief(input, sourceEnv, observationMode) {
     const period = periodFlow(args,board,directory,shotRows);
     const cohortSection = cohort(args,toolInput,directory,shotRows);
     const currentStock = stock(args,toolInput,directory,board?.customerPool);
-    const bossDirectives = directives(args);
+    const bossDirectives = bossDirectivesEnabled(sourceEnv,personId) ? directives(args) : emptyDirectives('disabled');
     const coverage = { intake, periodFlow:period.coverage, cohort:cohortSection.status,
       currentStock:currentStock.coverage, bossDirectives:bossDirectives.coverage };
     const meta = { schemaVersion:1, mode:'deterministic_readonly', observationMode, businessDate, lastCompletedBusinessDate,
@@ -349,7 +355,9 @@ function calculateBrief(input, sourceEnv, observationMode) {
 
 // Offline only. The CLI owns the copy checks, authorizer and transaction.
 export function buildBossDailyBrief(input) {
+  // P2-07: synthetic switches for the offline read-only copy only, never evidence of live grants.
   const sourceEnv = { DSH_SALES_READ_TOOLS:'1', DSH_SALES_READ_TOOLS_EMPLOYEES:input.actor.realActorId,
+    DSH_BOSS_DIRECTIVES:'1', DSH_BOSS_DIRECTIVES_EMPLOYEES:input.actor.realActorId,
     DSH_SALES_READ_TOOL_FOCUS:'1', DSH_SALES_READ_TOOL_WORK_ITEMS:'1', DSH_SALES_READ_TOOL_COHORT:'1',
     DSH_SALES_COHORT:'1', DSH_SALES_DISPOSITION:'1', DSH_SALES_DISPOSITION_APPLY:'1' };
   return calculateBrief(input,sourceEnv,'offline_readonly_copy');
@@ -426,10 +434,10 @@ function sections({ meta:m, periodFlow:f, cohortSection:c, currentStock:s, bossD
       `全池未上传 ${show(pool.unuploadedTotal)} · 在池未上传 ${show(pool.unuploadedActivePool)} · 免上传 ${show(pool.waived)} · 明确计划逾期 ${show(pool.explicitOverduePlans)}`,
       `逾期跟进计划 ${show(work?.scheduledPlans?.overduePlans)} · 今日到期 ${show(work?.scheduledPlans?.dueTodayPlans)} · 待核截图 ${show(work?.materialPending?.pendingScreenshots)} · 待核多人录音 ${show(work?.materialPending?.multiSpeakerAudioReviews)}`,
       `待认领 ${show(work?.ownershipAndIntake?.unclaimedHeld)} · 归属冲突 ${show(work?.ownershipAndIntake?.conflictHeld)} · 未结红线 ${show(work?.complianceAndRisk?.redlineOpen)}`],
-    ['本人本任期交办 · '+state(d.coverage),
+    ...(d.coverage === 'disabled' ? [] : [['本人本任期交办 · '+state(d.coverage),
       `业务日内确认 ${show(p.confirmedCount)} · 完成 ${show(p.completedCount)} · 撤回或取消 ${show(p.cancelledCount)}`,
       `当前未结 ${show(stock.totalOpen)} · 待接收 ${show(stock.dispatched)} · 已接收 ${show(stock.accepted)} · 逾期 ${show(stock.overdue)}`,
-      ...(d.overdueItems ?? []).map(i => `${escape(i.title)} · ${escape(i.assigneeName)} · 截止 ${local(i.dueAt)}`)],
+      ...(d.overdueItems ?? []).map(i => `${escape(i.title)} · ${escape(i.assigneeName)} · 截止 ${local(i.dueAt)}`)]]),
     ['口径与覆盖', '北京 22:00 切日，含起点、不含终点。新增含手动客资，刚结束业务日同批新客只统计企微进线。',
       '预约按客户同意时刻，成交按确认登记时刻。未上传不代表未联系。未知表示来源不足或受限。',
       ...(gaps.length ? ['流量覆盖不足（'+gaps.join('、')+'）'] : []),
@@ -450,7 +458,8 @@ export function formatBossDailyBriefText(brief, { aiComment } = {}) {
 export function buildBossDailyBriefCard(brief, { aiComment } = {}) {
   const parts = sections(brief,safeMd);
   if (aiComment) parts.push([commentTitle,aiComment]);
-  return { schema:'2.0', header:{ template:'blue', title:{ tag:'plain_text', content:'经营简报 · '+plain(brief.meta.businessDate) } },
+  return { schema:'2.0', config:{ enable_forward:false },
+    header:{ template:'blue', title:{ tag:'plain_text', content:'经营简报 · '+plain(brief.meta.businessDate) } },
     body:{ elements:parts.map(([title,...lines]) => ({
       tag:'markdown', content:['**'+title+'**',...lines].join('\n'),
     })) } };

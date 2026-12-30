@@ -6,6 +6,7 @@ import { scanTextRedlines } from '../evidence-guard/redline.mjs';
 import { chatInstructions, understandingInstructions, parseUnderstanding, tacticInstruction } from './coach-chat-intent.mjs';
 import { createPriceStream, customerAmounts, openingQuote, stripKnowledgeMarkers, usableKnowledge, verifyPrices } from './coach-prices.mjs';
 import { draftLabel, labelDrafts } from './coach-basis.mjs';
+import { screenAnswer, unsafeAdvice } from './coach-facts.mjs';
 export { catalogPrices, mentionedAmounts, verifyPrices } from './coach-prices.mjs';
 
 const draftLimit = 180;
@@ -270,7 +271,7 @@ function shortenDrafts(context,previous,suggestions,approve) {
 }
 
 // 先拼完整句，再按此句引用核价。不能在帧、JSON 行或数字中间放行。
-function chatParser(context, send, pricing) {
+function chatParser(context, send, pricing, factSource) {
   const { knowledge, intent } = context;
   const allowOutput=tacticOutputAllowed(context.internalTactics);
   const reports=customerAmounts(context,pricing);
@@ -283,12 +284,18 @@ function chatParser(context, send, pricing) {
   const needsDraft = intent.required || (context.replyMode && !context.customer && intent.draft);
   const maxBody=intent.required ? 110 : detailed ? Infinity : 400;
   let sentences=0,ended=false;
-  let buffer = '', answer = '', chars = 0, blockedText = false;
+  let buffer = '', answer = '', chars = 0, blockedText = false, filteredAdvice = false;
   const validRefs = list => Array.isArray(list) ? [...new Set(list.filter(ref => allowed.has(ref)))] : [];
   const stream=createPriceStream(knowledge,{...pricing,strict:true,reports,question:context.question,accept(text){
-    if (allowOutput(text) && !blockedAdvice(text)) return true;
-    blockedText=true;
-    return false;
+    if (!allowOutput(text) || blockedAdvice(text)) {
+      blockedText=true;
+      return false;
+    }
+    if (unsafeAdvice(factSource,text,false)) {
+      filteredAdvice=true;
+      return false;
+    }
+    return true;
   }});
   // 核价会在分号和换行切分。限长时先拼成完整句，一并提交文字、引用和核价状态。
   const pending=[];
@@ -317,6 +324,10 @@ function chatParser(context, send, pricing) {
           readerText(entries.map(e=>e.text).join('')).replace(/[;；]$/,'。');
       }
     }
+    if (unsafeAdvice(factSource,text,false)) {
+      filteredAdvice=true;
+      return;
+    }
     if (text.trim()) sentences++;
     for (const {refs:used,priceVerification} of entries) {
       for (const ref of used) refs.add(ref);
@@ -342,11 +353,12 @@ function chatParser(context, send, pricing) {
   const proposed=[];
   const basis={quotes:[],nextStep:undefined};
   function screenDraft(text,used) {
-    if (!text || [...text].length>500 || containsContact(text) || !allowOutput(text)) return;
+    if (!text || [...text].length>500 || containsContact(text) || !allowOutput(text) || unsafeAdvice(factSource,text,true)) return;
     const {hits}=scanTextRedlines(text);
     if (hits.some(hit=>hit.level==='P0')) return;
     const checked=verifyPrices(text,knowledge,used ?? [...allowed],{...pricing,strict:true,reports,
       productIds:intent.products,question:context.question,relatedTexts:[answer,...proposed.map(d=>d.text)]});
+    if (unsafeAdvice(factSource,checked.text,true)) return;
     if (scanUnauthorizedPromises(text).length) {
       if (!checked.priceVerification.priceUnverified) return;
       return {refs:[],text:'［待核价］',priceVerification:{priceUnverified:true,citations:[]}};
@@ -400,8 +412,16 @@ function chatParser(context, send, pricing) {
         const item=screenDraft(d.text,d.refs);
         return item && {...item,...(d.label && {label:d.label})};
       }).filter(Boolean);
-      if (!answer.trim() && !blockedText && needsDraft && drafts.length) {
+      if (!answer.trim() && !blockedText && !filteredAdvice && needsDraft && drafts.length) {
         answer='可以这样回。';
+        await send('delta',{text:answer});
+      }
+      if (!answer.trim() && filteredAdvice && !blockedText && factSource?.guard) {
+        const safe=screenAnswer(factSource,{text:'',drafts});
+        answer=safe.text;
+        drafts=safe.drafts;
+        refs.clear();
+        citations.clear();
         await send('delta',{text:answer});
       }
       if (!answer.trim()) throw blockedText ? blocked() : invalidOutput();
@@ -455,7 +475,7 @@ const screenedModels=new WeakSet();
 export const screensCoachStream = generate=>screenedModels.has(generate);
 
 export function createCoachModel({ modelOptions, fetchImpl, ai, sandbox, pricingSourceGuard, tenantKey }) {
-  const generate=async (context, signal, send, ready, pricing={pricingSourceGuard,tenantKey}) => {
+  const generate=async (context, signal, send, ready, pricing={pricingSourceGuard,tenantKey}, factSource) => {
     const { apiKey, model } = modelOptions();
     if (!apiKey) throw new Error('未配置模型');
     signal.throwIfAborted();
@@ -487,7 +507,7 @@ export function createCoachModel({ modelOptions, fetchImpl, ai, sandbox, pricing
         await response.body?.cancel();
         throw new Error('模型服务暂不可用');
       }
-      const parser = understanding ? understandingParser() : chat ? chatParser(context, send, pricing) :
+      const parser = understanding ? understandingParser() : chat ? chatParser(context, send, pricing, factSource) :
         general ? answerParser(context.knowledge,context.internalTactics) : sectionParser(context.knowledge, send,context.internalTactics);
       const items = await readCompletion(response.body, signal, parser);
       receipt.success = true;

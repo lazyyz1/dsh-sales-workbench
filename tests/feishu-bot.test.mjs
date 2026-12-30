@@ -4,6 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createFeishuBot } from '../sales-inbox/core/feishu-bot.mjs';
+import { validBotOpenId } from '../sales-inbox/core/feishu-bot-config.mjs';
+import { validOpenId, validMessageId } from '../sales-inbox/modules/shared/feishu-identifiers.mjs';
+import * as card from '../sales-inbox/modules/directives/notifications/feishu-card.mjs';
 import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
 import { createAiShadow } from '../sales-inbox/ai-shadow.mjs';
 import { dateInTimezone, instantForDate } from '../sales-inbox/business-clock.mjs';
@@ -15,6 +18,19 @@ import { offlineDailyUpload } from './fixtures/daily-upload-offline.mjs';
 import { actorContext, can } from '../sales-inbox/platform/authorization.mjs';
 import { workbenchFor } from '../sales-inbox/store/index.mjs';
 import { botEvent, discovered, fakeClock, fakeSockets, memoryStorage, signedEventRequest } from './fixtures/feishu-bot-offline.mjs';
+
+test('飞书机器人和交办卡片复用严格 ID 校验，保持原导出和后缀长度边界', () => {
+  assert.equal(validBotOpenId, validOpenId);
+  assert.equal(card.validOpenId, validOpenId);
+  assert.equal(card.validMessageId, validMessageId);
+  for (const [prefix, validate] of [['ou_', validOpenId], ['om_', validMessageId]]) {
+    assert.equal(validate(prefix + 'a'), true);
+    assert.equal(validate(prefix + 'Az0_-'.repeat(25)), true);
+    for (const value of [null, undefined, 1, true, [prefix + 'a'], { toString: () => prefix + 'a' },
+      prefix, prefix + 'a'.repeat(126), prefix + 'a.b', prefix + 'a/b', prefix + 'a ', prefix + '中文',
+      prefix === 'ou_' ? 'om_a' : 'ou_a']) assert.equal(validate(value), false);
+  }
+});
 
 const timezone = () => 'Asia/Shanghai';
 const dateFor = Object.assign(dateInTimezone, { instant: instantForDate });

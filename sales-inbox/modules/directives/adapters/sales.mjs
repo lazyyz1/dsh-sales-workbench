@@ -1,17 +1,17 @@
-import { resolveDrilldown } from '../../../../boss-board/drilldowns.mjs';
+import { resolveSalesDrilldown } from '../../shared/drilldowns.mjs';
 import { dateInTimezone } from '../../../business-clock.mjs';
 import { RequestError } from '../../../core/request-error.mjs';
 import { followupPool } from '../../../followup-pool.mjs';
 import { channelLimited, explicitPlanLimit, planPermission } from '../../../plan-contact.mjs';
 import { purchaseProjection } from '../../../purchase-grading.mjs';
-import { label } from '../../brain/tools/sales-roster.mjs';
+import { label, maskedIdentity } from '../../brain/tools/sales-roster.mjs';
 import { customerCompany } from '../../mobile-api/customer-company.mjs';
 import { invalid } from '../../mobile-api/shared.mjs';
 import { contactRestrictions } from '../../shared/contact-restrictions.mjs';
 
 const contextError = () => new RequestError(409, '客户或购买事项已变化，请核对主责和跟进范围', { code:'DIRECTIVE_CONTEXT_INVALID' });
 const channelError = () => new RequestError(409, '该交办不符合客户联系限制', { code:'DIRECTIVE_CHANNEL_BLOCKED' });
-const drilldown = ref => resolveDrilldown({ target:'sales.customer', ref }, 'sales');
+const drilldown = ref => resolveSalesDrilldown({ target:'sales.customer', ref }, 'sales');
 
 export function buildActionLinks({ id, actionType, contextId, status }) {
   const key = encodeURIComponent(id);
@@ -57,7 +57,8 @@ export function createSalesAdapter({ storage, accounts, configuredCorps, custome
       if (company.companyProof(lead).decision !== 'keep') throw contextError();
     }
     const today = dateInTimezone(now());
-    const saved = db.prepare("SELECT body FROM documents WHERE namespace='sales-grade-suggestions' AND key=?").get(id);
+    snapshot.gradeSuggestions ??= db.prepare("SELECT body FROM documents WHERE namespace='sales-grade-suggestions' AND key=?");
+    const saved = snapshot.gradeSuggestions.get(id);
     const rating = purchaseProjection(lead, saved && JSON.parse(saved.body), { today });
     const { fullDnd, textOnly, contactRestricted } = contactRestrictions(lead, rating, today);
     const history = input.status === 'cancelled' || input.status === 'completed';
@@ -82,7 +83,9 @@ export function createSalesAdapter({ storage, accounts, configuredCorps, custome
     const warnings = [];
     if (fullDnd) warnings.push({ code:'fullDnd', message:'全面勿扰，仅限内部核查，禁止对客联系。' });
     else if (phoneBlocked) warnings.push({ code:'textOnly', message:'客户拒绝电话，请仅使用许可的文字渠道。' });
-    return { label:label(lead.displayName) || label(lead.name), restrictionSnapshot:{
+    const rawCustomer = lead.displayName || lead.name;
+    const customerLabel = label(lead.displayName) || label(lead.name);
+    return { label:customerLabel, identityRedacted:customerLabel !== rawCustomer || maskedIdentity(customerLabel) || maskedIdentity(rawCustomer), restrictionSnapshot:{
       contactRestricted:contactRestricted || phoneBlocked, fullDnd, blockedChannels:fullDnd ? ['wechat','phone'] : phoneBlocked ? ['phone'] : [], warnings,
     } };
   }

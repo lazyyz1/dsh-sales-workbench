@@ -1,3 +1,5 @@
+import { salesDrilldownTargets, resolveSalesDrilldown } from '../sales-inbox/modules/shared/drilldowns.mjs';
+
 const safeRef = value => typeof value === 'string' && value.length > 0 && value.length <= 128 &&
   !/[\r\n\t\\]/.test(value) && !value.includes('..') && !value.startsWith('//');
 
@@ -8,35 +10,6 @@ const targets = new Map([
       webHref: '/work-pulse?report=' + encodeURIComponent(ref),
       harnessHash: '#work-pulse?report=' + encodeURIComponent(ref),
     } : null,
-  }],
-  ['sales.workbench', {
-    department: 'sales',
-    build: () => ({ webHref: '/sales/team', harnessHash: '#sales-mine' }),
-  }],
-  ['sales.customer', {
-    department: 'sales',
-    build: ref => safeRef(ref) ? {
-      webHref: '/sales/team?customer=' + encodeURIComponent(ref),
-      harnessHash: '#sales-mine?customer=' + encodeURIComponent(ref),
-    } : null,
-  }],
-  ['sales.quality', {
-    department: 'sales',
-    build: ref => safeRef(ref) ? {
-      webHref: '/sales/team?quality=' + encodeURIComponent(ref),
-      harnessHash: '#sales-mine?quality=' + encodeURIComponent(ref),
-    } : {
-      webHref: '/sales/team#sales-settings',
-      harnessHash: '#sales-settings',
-    },
-  }],
-  ['sales.daily', {
-    department: 'sales',
-    build: () => ({ webHref: '/sales/team#sales-reports', harnessHash: '#sales-reports' }),
-  }],
-  ['sales.team', {
-    department: 'sales',
-    build: () => ({ webHref: '/sales/team#sales-team', harnessHash: '#sales-team' }),
   }],
   ['hr.attendance', {
     department: 'hr',
@@ -49,6 +22,7 @@ const targets = new Map([
 
 export function resolveDrilldown(drilldown, expectedDepartment) {
   if (!drilldown || typeof drilldown !== 'object') return null;
+  if (salesDrilldownTargets.has(drilldown.target)) return resolveSalesDrilldown(drilldown, expectedDepartment);
   const spec = targets.get(drilldown.target);
   const pulseDepartment = drilldown.target === 'work-pulse.report' && ['am', 'production'].includes(expectedDepartment);
   if (!spec || (expectedDepartment && spec.department !== expectedDepartment && !pulseDepartment)) return null;
