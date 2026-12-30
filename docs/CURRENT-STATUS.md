@@ -1,13 +1,13 @@
 # 线上现状
 
 > 开发、排查或上线前先读这份。线上状态以这里记录的部署为准。每次部署或切换开关后都要更新。
-> 2026-12-30 14:53 复核。主工作台运行 **`32c224e`**（上线公司企微工作号资产治理 V3 全五期 Phase 1–5；已按批准于 14:52 通过独立 drop-in `30-wecom-governance.conf` 开启 Phase 1–4 四个治理开关 `DSH_SALES_WECOM_DIRECTORY_SYNC=1`、`DSH_SALES_WECOM_ACCOUNT_RETIRE=1`、`DSH_SALES_WECOM_PREAUTHORIZED_CLAIM=1`、`DSH_SALES_WECOM_SEAT_REASSIGN=1`，Phase 5 两项差异核对开关与既有 4 项新增飞书开关继续保持**默认关闭 `0`**），独立进线运行 `92f417f`。两套程序独立发布，夜间备份使用单独的服务覆盖配置。
+> 2026-12-30 15:20 复核。主工作台运行 **`c91644b`**（在 `32c224e` V3 五期基础上放宽预授权与在职换人扫码有效期至 24 小时并保留 5 分钟 M1 实时复核，优化管理台未认领排序/空号折叠/已预授权原位状态/目录分组与展开态记忆；`30-wecom-governance.conf` 已开启 Phase 1–4 四个治理开关，Phase 5 两项差异核对开关与既有 4 项新增飞书开关继续保持**默认关闭 `0`**），独立进线运行 `92f417f`。两套程序独立发布，夜间备份使用单独的服务覆盖配置。
 
 ## 一、线上版本与服务
 
 | 服务 | 目录 / 单元 | 线上版本 | 说明 |
 |---|---|---|---|
-| 主工作台（电脑、手机 H5、企微侧栏、老板看板与 AI 公司大脑、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`、`dsh-office-gateway.service` | **`32c224e`**（2026-12-30 14:36 部署；14:52 新增独立 drop-in `30-wecom-governance.conf` 开启 Phase 1–4 四个治理开关；Phase 5 两开关与 4 项新增飞书开关保持默认关闭） | 在 `5869df4` 基础上落地企微工作号资产治理 V3 全五期能力：① **永久生效的基础安全与兼容**：按北京时间 22 点与实际绑定任期 `[bound_at, unbound_at)` 修复历史日报全部读写鉴权并补全五类业务事实 `mixedOperators`；在 `customer-handoff`、`followup-pool`、`material-metadata` 与 `sales-customers-search` 4 处永久支持静默交接 `handoffKind` 不唤醒历史沉睡池；② **当前运行开关**：Phase 1–4 四项已开启（`DSH_SALES_WECOM_DIRECTORY_SYNC=1`、`DSH_SALES_WECOM_ACCOUNT_RETIRE=1`、`DSH_SALES_WECOM_PREAUTHORIZED_CLAIM=1`、`DSH_SALES_WECOM_SEAT_REASSIGN=1`），Phase 5 两项（`DSH_SALES_WECOM_OWNERSHIP_REVIEW`、`DSH_SALES_WECOM_TRANSFER_CHECK_JOB`）保持默认关闭；重建 `sales-inbox/client.js` 与 `mobile-client/dist/assets/app-423b497b.js`。 |
+| 主工作台（电脑、手机 H5、企微侧栏、老板看板与 AI 公司大脑、飞书机器人） | `/opt/dsh-sales-workbench` · `dsh-sales-core.service`、`dsh-office-gateway.service` | **`c91644b`**（2026-12-30 15:17 部署；沿用 `30-wecom-governance.conf` 开启 Phase 1–4 四个治理开关；Phase 5 两开关与 4 项新增飞书开关保持默认关闭） | 在 `32c224e` 基础上落地真实操作体验优化：① **24 小时扫码有效期**：将 Phase 3 预授权单与 Phase 4 在职换人单的 `authorized` 有效期由 30 分钟调整为 24 小时（扫码执行时仍严格执行 5 分钟 M1 实时证据复核与逐户版本校验，安全不变量零削弱），大厅扫码卡改为显示日期+时刻；② **管理台去噪与状态清晰化**：`office-admin.html`「未认领企微号」按客户数倒序排、仅对 `>0` 客户号展示「预授权承接」、折叠 0 客户空号、已预授权行原位显示员工与到期时间并隐藏误导文案/忽略按钮、授权通知展示完整中文详情；「公司企微工作号」记忆展开态、按钮增设 `.ops` 间距，并分层折叠非在用未绑定号。 |
 | 夜间备份 | `dsh-sales-backup.timer` 和 `dsh-sales-backup.service` | 12 月 23 日起使用[只报告模式](../deploy/linux/backup/README.md) | 独立保留历史归档，观察期暂停自动到期删除。 |
 | 独立企微进线（M1） | `/opt/dsh-sales-intake` · `dsh-sales-intake.service`（`127.0.0.1:8091`） | `92f417f`（2026-12-18 切表） | 负责企微客户联系轮询、接待核验和进线事件供给。发布目标与发布权已切至新客户总表（`XTgub7EhgaV1UNsmOxbcC4qlnFe` / `tblZCYUw01caeJ7P`） |
 | Work Pulse | `plugins/dsh-work-pulse/` · `dsh-work-pulse-core.service` 等 | `da3cca2`（**2026-12-22 12:36 已停用**） | 员工工作脉搏与日报。近期不使用，已停止并取消开机自启，数据和配置保留。恢复前先看下方停用记录 |
@@ -16,7 +16,7 @@
 
 ### 集成版本与分阶段启用范围
 
-本次先部署已验收提交 `32c224e`，待人工确认后再按阶段开启新开关、同步 `main` 与 GitHub 远端。运行版本以主机实际程序、开关和部署记录为准。独立 M1 保持 `92f417f`，事件消费开关独立管理。
+本次先部署已验收提交 `c91644b`，待人工确认后再同步 `main` 与 GitHub 远端。运行版本以主机实际程序、开关和部署记录为准。独立 M1 保持 `92f417f`，事件消费开关独立管理。
 
 | 范围 | 当前能力 | 下一步核对 |
 |---|---|---|
@@ -26,6 +26,18 @@
 | 登录与媒体 | 保留移动端同页回跳和大录音上传 | 在手机及电脑的已登录会话核对上传、重复提交、外部转写、回放和撤权 |
 
 ## 二、上线记录
+
+### 2026-12-30 15:17 · 主工作台 c91644b，预授权/换人扫码有效期放宽至 24 小时与管理台交互优化
+
+- **版本与内容**：生产程序由 `32c224e` 切至 `c91644b`（合入 `feat/wecom-admin-ux-and-24h-ttl @ ae0359a`，8 文件；`32c224e..c91644b` 增量发布包留档于 `/backup/sales-release-c91644b/release.bundle`，7,475 bytes，SHA-256 `e6b9a397b161a52ca6b36656750b64b8f07fd2810b500eac0d2a0c641c314d9f`）。既有配置与 `30-wecom-governance.conf` 开关未变动。
+  - **24 小时扫码有效期（`wecom-claim-orders.mjs`、`account-reassignment.mjs`、`office-lobby.html`、`docs/sales-v4-accounts.md`）**：预授权单与在职换人单 `authorized` 有效期由 30 分钟调整为 24 小时，保留 5 分钟 M1 实时证据复核与逐户版本/指纹校验不变量；大厅展示到期日期与时刻。
+  - **管理台体验修正（`deploy/linux/office-admin.html`）**：未认领企微号按客户数倒序、仅对 `>0` 客户号展示「预授权承接」、折叠 0 客户空号、已预授权行原位显示员工与到期时间并隐藏误导文案/忽略按钮、授权通知显示完整中文提示；「公司企微工作号」记忆展开态不随刷新折叠、按钮加 `.ops` 间距、将未绑定非在用号折叠至子面板。
+- **维护窗口与备份恢复点**：北京时间 15:16:52 确认 `inFlight=0` 后停网关与 Core，执行官方 `dsh-sales-backup.service` 全量快照（恢复点 `/backup/dsh-sales/20261230-151652`），15:17:14 完成原子切服（维护窗口 **21.62 秒**；前序版本保留于 `/opt/dsh-sales-workbench-prev-32c224e-c91644b`；M1 与 Caddy 未重启）。
+- **预检与实况验收（2026-12-30 15:20 复核）**：
+  - **Windows（Node 24.20.0）**：`verify.mjs --checks`、管理台 UI 合成校验与 10 组关联套件 **137/137 全通过（0 失败）**；
+  - **云端 Linux（Node 24.18.0，`dsh-sales`）**：`verify.mjs --checks` 与 7 组云端回归套件 **87/87 全通过（0 失败）**；
+  - **运行稳态与管理台实测**：4 服务全 `active`，Core 存储 `ready`、27 项定时任务正常、飞书机器人 `connected`（`failures=0`）、切服后 Core/网关错误日志均为 **0**；已在管理台完成实测：王硕旧主号 `DuanJuaiLuoDiFuNengJiaoPei` 已退役（`sure` 升为主号）、已注销测试号 `XiaoBaiXueaiRiJi`（2 户）已忽略、周佳玥 `sunshineQingTian`（84 户）预授权单已刷新为 24 小时有效（`12/31 15:18` 到期）。
+- **回退方式**：停 `dsh-office-gateway` 与 `dsh-sales-core`，另取当前库快照，换回 `/opt/dsh-sales-workbench-prev-32c224e-c91644b` 并重启两项服务。
 
 ### 2026-12-30 14:52 · 开关变更：启用 V3 Phase 1–4 四个治理开关（独立 drop-in `30-wecom-governance.conf`）
 
