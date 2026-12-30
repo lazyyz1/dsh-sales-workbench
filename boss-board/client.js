@@ -4199,48 +4199,7 @@ const bundle = {
         let cutoffTimer;
         setLoading(true);
         setError('');
-        fetchBoardJson('/api/boss-board/v1/board?range=' + range, controller.signal).then(async boardData => {
-          if (controller.signal.aborted) return;
-          if (!Array.isArray(boardData?.departments) || !boardData.period || boardData.range !== range)
-            throw new Error('看板数据不完整，请重试。');
-          const summary = boardData.boardSummaryOnly === true;
-          if (summary) {
-            brain.reset();
-            boardData = withoutSalesCohort(boardData);
-          }
-          const healthData = summary ? null : await fetchBoardJson('/api/boss-board/v1/departments', controller.signal).catch(error => {
-            if ([401,403].includes(error.status)) throw error;
-            return null;
-          });
-          if (controller.signal.aborted) return;
-          setAccessDenied(null);
-          if (!summary) brain.probe();
-          const expire = () => {
-            if (controller.signal.aborted) return;
-            setBoard({ ...withoutSalesCohort(boardData), cohortExpired: true });
-          };
-          const cutoff = cohortCutoff(boardData);
-          if (cutoff !== null && cutoff <= Date.now()) expire();
-          else {
-            setBoard(boardData);
-            if (cutoff !== null) cutoffTimer = setTimeout(expire, cutoff - Date.now());
-          }
-          setHealthList(Array.isArray(healthData?.departments) ? healthData.departments : []);
-          setHealthError(summary || Array.isArray(healthData?.departments) ? '' : '部门连接状态未更新，请刷新核对。');
-          setReceivedAt(new Date().toLocaleTimeString('zh-CN',{hour12:false}));
-          setSelectedTab(current => {
-            const visible = (boardData.departments || []).filter(d => d.status !== 'forbidden');
-            if (current === 'brain' && !summary) return current;
-            if (current && (current === 'overview' || visible.some(d => d.department === current))) return current;
-            const active = visible.filter(d => d.status !== 'unconfigured');
-            if (active.some(d => d.department === 'sales')) return 'sales';
-            if (active.length === 1) return active[0].department;
-            if (active.length > 1) return 'overview';
-            return visible[0]?.department || 'overview';
-          });
-          setLoading(false);
-        }).catch(failure => {
-          if (controller.signal.aborted) return;
+        const handleAuthFailure = failure => {
           clearSnapshot();
           setLoading(false);
           if (failure.status === 401 || failure.status === 403) {
@@ -4258,8 +4217,58 @@ const bundle = {
               loginHref: /^\/(?![\/\\])/.test(failure.payload?.loginHref) ? failure.payload.loginHref : '/office-login?next=%2Fboss-board',
             });
             if (failure.status === 401 && onSessionExpired) onSessionExpired();
-            return;
+            return true;
           }
+          return false;
+        };
+        fetchBoardJson('/api/boss-board/v1/board?range=' + range, controller.signal).then(boardData => {
+          if (controller.signal.aborted) return;
+          if (!Array.isArray(boardData?.departments) || !boardData.period || boardData.range !== range)
+            throw new Error('看板数据不完整，请重试。');
+          const summary = boardData.boardSummaryOnly === true;
+          if (summary) {
+            brain.reset();
+            boardData = withoutSalesCohort(boardData);
+          }
+          setAccessDenied(null);
+          const expire = () => {
+            if (controller.signal.aborted) return;
+            setBoard({ ...withoutSalesCohort(boardData), cohortExpired: true });
+          };
+          const cutoff = cohortCutoff(boardData);
+          if (cutoff !== null && cutoff <= Date.now()) expire();
+          else {
+            setBoard(boardData);
+            if (cutoff !== null) cutoffTimer = setTimeout(expire, cutoff - Date.now());
+          }
+          setReceivedAt(new Date().toLocaleTimeString('zh-CN',{hour12:false}));
+          setSelectedTab(current => {
+            const visible = (boardData.departments || []).filter(d => d.status !== 'forbidden');
+            if (current === 'brain' && !summary) return current;
+            if (current && (current === 'overview' || visible.some(d => d.department === current))) return current;
+            const active = visible.filter(d => d.status !== 'unconfigured');
+            if (active.some(d => d.department === 'sales')) return 'sales';
+            if (active.length === 1) return active[0].department;
+            if (active.length > 1) return 'overview';
+            return visible[0]?.department || 'overview';
+          });
+          setLoading(false);
+          if (!summary) {
+            fetchBoardJson('/api/boss-board/v1/departments', controller.signal).then(healthData => {
+              if (controller.signal.aborted) return;
+              setHealthList(Array.isArray(healthData?.departments) ? healthData.departments : []);
+              setHealthError(Array.isArray(healthData?.departments) ? '' : '部门连接状态未更新，请刷新核对。');
+            }).catch(error => {
+              if (controller.signal.aborted) return;
+              if (handleAuthFailure(error)) return;
+              setHealthList([]);
+              setHealthError('部门连接状态未更新，请刷新核对。');
+            });
+            brain.probe();
+          }
+        }).catch(failure => {
+          if (controller.signal.aborted) return;
+          if (handleAuthFailure(failure)) return;
           setAccessDenied(null);
           setError(/[一-鿿]/.test(failure.message) ? failure.message : '看板连接中断，请重试。');
         });

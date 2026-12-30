@@ -30,23 +30,29 @@ function apiError(error) {
 
 function staticAsset(file, contentType) {
   let cached;
-  return request => {
+  function load() {
     const { mtimeMs, size } = statSync(file);
     if (!cached || cached.mtimeMs !== mtimeMs || cached.size !== size) {
       const body = readFileSync(file);
-      const etag = '"' + createHash('sha256').update(body).digest('hex').slice(0, 16) + '"';
-      cached = { body, etag, mtimeMs, size };
+      const hash = createHash('sha256').update(body).digest('hex').slice(0, 16);
+      cached = { body, hash, etag: '"' + hash + '"', mtimeMs, size };
     }
+    return cached;
+  }
+  const serve = (request, { immutable = false } = {}) => {
+    const entry = load();
     const headers = {
       'content-type': contentType,
-      'cache-control': 'no-cache',
+      'cache-control': immutable ? 'private, max-age=31536000, immutable' : 'no-cache',
       'x-content-type-options': 'nosniff',
-      etag: cached.etag,
+      etag: entry.etag,
       vary: 'Accept-Encoding',
     };
-    if (request.headers.get('if-none-match') === cached.etag) return new Response(null, { status: 304, headers });
-    return new Response(request.method === 'HEAD' ? null : cached.body, { status: 200, headers });
+    if (request.headers.get('if-none-match') === entry.etag) return new Response(null, { status: 304, headers });
+    return new Response(request.method === 'HEAD' ? null : entry.body, { status: 200, headers });
   };
+  serve.info = load;
+  return serve;
 }
 
 export function loadConfiguredHttpDepartments(env = process.env, logger = console) {
@@ -118,10 +124,31 @@ export function createBossBoardPluginService({ getHost = () => null, httpProvide
     now,
   });
 
+  const clientAsset = staticAsset(join(HERE, 'client.js'), 'text/javascript; charset=utf-8');
+  const entryAsset = staticAsset(join(HERE, 'web-entry.js'), 'text/javascript; charset=utf-8');
   const staticFiles = new Map([
-    ['/boss-board-static/boss-board.js', staticAsset(join(HERE, 'client.js'), 'text/javascript; charset=utf-8')],
-    ['/boss-board-static/web-entry.js', staticAsset(join(HERE, 'web-entry.js'), 'text/javascript; charset=utf-8')],
+    ['/boss-board-static/boss-board.js', clientAsset],
+    ['/boss-board-static/web-entry.js', entryAsset],
   ]);
+  const hashedStaticPattern = /^\/boss-board-static\/(web-entry|boss-board)-([0-9a-f]{16})\.js$/;
+  const entryScriptTag = '<script defer src="/boss-board-static/web-entry.js"></script>';
+
+  function renderBoardHtml() {
+    const raw = readFileSync(join(HERE, 'web.html'), 'utf8');
+    if (!raw.includes(entryScriptTag)) return raw;
+    try {
+      const entryHash = entryAsset.info().hash;
+      const clientHash = clientAsset.info().hash;
+      const tags = [
+        `<link rel="preload" href="/boss-board-static/boss-board-${clientHash}.js" as="script">`,
+        `<script defer src="/boss-board-static/web-entry-${entryHash}.js"></script>`,
+        `<script defer src="/boss-board-static/boss-board-${clientHash}.js" data-boss-board-client="1"></script>`,
+      ].join('\n  ');
+      return raw.replace(entryScriptTag, () => tags);
+    } catch {
+      return raw;
+    }
+  }
 
   async function handleApi(request, actor) {
     if (!actor) {
@@ -140,6 +167,13 @@ export function createBossBoardPluginService({ getHost = () => null, httpProvide
     if (staticFiles.has(url.pathname)) {
       if (!['GET', 'HEAD'].includes(request.method)) return jsonResponse(405, { error: '操作方式不支持' });
       return staticFiles.get(url.pathname)(request);
+    }
+    const hashed = hashedStaticPattern.exec(url.pathname);
+    if (hashed) {
+      if (!['GET', 'HEAD'].includes(request.method)) return jsonResponse(405, { error: '操作方式不支持' });
+      const asset = hashed[1] === 'web-entry' ? entryAsset : clientAsset;
+      if (asset.info().hash !== hashed[2]) return jsonResponse(404, { error: '资源版本已更新，请刷新页面' });
+      return asset(request, { immutable: true });
     }
     if (url.pathname !== '/boss-board' && url.pathname !== bossBoardSummaryPath &&
         !bossBoardApiPaths.includes(url.pathname)) return jsonResponse(404, { error: '找不到此操作' });
@@ -161,7 +195,7 @@ export function createBossBoardPluginService({ getHost = () => null, httpProvide
     if (url.pathname === '/boss-board') {
       if (!['GET', 'HEAD'].includes(request.method)) return jsonResponse(405, { error: '操作方式不支持' });
       if (!canActor(actor, 'boss:board')) return jsonResponse(403, { error: '没有老板看板权限' });
-      const html = readFileSync(join(HERE, 'web.html'), 'utf8');
+      const html = renderBoardHtml();
       const headers = {
         'content-type': 'text/html; charset=utf-8',
         'cache-control': 'no-store',

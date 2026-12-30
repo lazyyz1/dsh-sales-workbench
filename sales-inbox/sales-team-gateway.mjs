@@ -509,8 +509,10 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       const mobileRoute = url.pathname.startsWith(MOBILE_API_PREFIX + '/') &&
         mobileApi.find(route => route.method === req.method && route.matcher.test(url.pathname));
       const oauthProvider = oauthRoute.exec(url.pathname)?.[1];
+      const hashedBossStatic = /^\/boss-board-static\/(?:web-entry|boss-board)-[0-9a-f]{16}\.js$/.test(url.pathname) &&
+        ['GET', 'HEAD'].includes(req.method);
       if (!(callbackEnabled && req.method === 'GET') &&
-          !salesPaths.get(url.pathname)?.includes(req.method) && !spa && !mobileRoute) return reply(res, 404, '找不到此操作');
+          !salesPaths.get(url.pathname)?.includes(req.method) && !spa && !mobileRoute && !hashedBossStatic) return reply(res, 404, '找不到此操作');
       const writing = req.method === 'POST' || req.method === 'PATCH' || req.method === 'DELETE';
       const emptyDelete = req.method === 'DELETE' && !req.headers['transfer-encoding'] && !Number(req.headers['content-length']);
       if (req.headers['sec-fetch-site'] === 'cross-site' && writing) return reply(res, 403, '请在销售工作台内操作');
